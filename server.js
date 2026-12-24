@@ -11,6 +11,7 @@ const { WebSocketServer } = require('ws');
 
 const chess = require('./game/chess');
 const ludo = require('./game/ludo');
+const cards = require('./game/cards');
 const uno = require('./game/uno');
 const truth = require('./game/truth');
 const questions = require('./game/questions');
@@ -18,23 +19,170 @@ const bot = require('./game/bot');
 const chessbot = require('./game/chessbot');
 const personachat = require('./game/personachat');
 const { createVerifier } = require('./game/auth');
-const { RoomManager, MAX_PLAYERS } = require('./game/rooms');
-const { validateMessage } = require('./game/validate');
+// 2026-11-07 (Sensei, Fase 1): server-side RTDB + accounts. The server
+// is the ONLY writer of account data (service account, bypasses the
+// deny-all client rules). Login wajib (Opsi A, 2026-11-19): every
+// human player has an account.
+const { createRtdbFromEnv } = require('./game/rtdb');
+const accounts = require('./game/accounts');
+// 2026-11-07 (Sensei, Fase 2): server-side coin/XP/stats awards at
+// game over — the single gate is gameOverPayload below.
+const gameover = require('./game/gameover');
+const daily = require('./game/daily');
+// 2026-11-07 (Sensei, Fase 4): atomic shop purchases — the client
+// sends only { kind, id }; the server charges the manifest price.
+const shop = require('./game/shop');
+// 2026-11-07 (Sensei, Fase 5): free daily spin + weekly leaderboard.
+// The spin prize is drawn server-side; the ranking is aggregated
+// server-side from RTDB — the client sends no numbers for either.
+const spin = require('./game/spin');
+const leaderboard = require('./game/leaderboard');
+// 2026-11-07 (Sensei, Fase 6): name colors + titles — allowlist ids
+// only, gated by level / achievements, stored in the account profile.
+const skins = require('./game/skins');
+// 2026-11-07 (Sensei): inbox — developer broadcasts + free gifts.
+// Messages live in RTDB (game/inbox.js); the client only ever reads
+// them over WS, never from RTDB directly.
+const inbox = require('./game/inbox');
+// 2026-11-25 (Sensei, Turnamen v2 Fase 1): pendaftaran + pencatatan
+// hasil + arsip. Records live in RTDB (game/tournaments.js); the
+// client only ever reads them over WS, never from RTDB directly.
+const tournaments = require('./game/tournaments');
+// 2026-11-07 (Sensei): maintenance mode — flag + schedule + test
+// whitelist in RTDB (game/maintenance.js). The admin toggles it from
+// the hidden cPanel, the schedule fires on a server tick, and the
+// hello/rejoin gate + cutoff keep players out while it is active.
+const maintenance = require('./game/maintenance');
+const { RoomManager, MAX_PLAYERS, SEATS } = require('./game/rooms');
+const { validateMessage, ARONA_STICKER_IDS } = require('./game/validate');
+// Voice chat (Sensei 2026-11-19, staging trial): WebRTC signaling
+// helpers — the server only relays offer/answer/ICE between seated
+// players of the same room. See game/voice.js for the feature flag.
+const voice = require('./game/voice');
+// 2026-11-07 (Sensei): avatar + frame cosmetics — id resolution for
+// snapshots (unknown ids -> null, never a crash).
+const { resolveAvatar, resolveFrame } = require('./game/cosmetics');
+// 2026-11-06 (Sensei, Fase 1): structured game-event log — JSON lines
+// to stdout + a per-room ring buffer served by GET /debug/logs.
+const { createLogger } = require('./game/logger');
+const logger = createLogger();
+// Debug endpoint key: when DEBUG_KEY is set, /debug/logs needs
+// ?key=<same value>. Unset = open (staging default); set it on
+// production if the endpoint ever ships there.
+const DEBUG_KEY = process.env.DEBUG_KEY || null;
+// 2026-11-07 (Sensei): admin inbox token — the developer sends inbox
+// messages (broadcasts + gifts) through POST /admin/inbox. The token
+// lives in the ADMIN_TOKEN env var (Fly secret, staging); unset =
+// the endpoint answers 403 and never accepts anything. The token is
+// never logged and never sent to a browser.
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || null;
+// 2026-12-11 (Sensei): lucky UNO draw — the verified Google account
+// with this email always draws a good card (wild4 > wild > draw2 >
+// skip > reverse > playable). Only the single-card draw is rigged;
+// penalty piles (+2/+4) stay normal. Resolved to a seat at session
+// start (seats are reshuffled every session), so the engine only
+// ever sees a seat index, never an email.
+const LUCKY_UNO_EMAIL = 'feiraalchemy@gmail.com';
+// 2026-11-07 (Sensei): maintenance mode — the schedule tick interval.
+// Env override exists only so tests can run fast.
+const MAINTENANCE_TICK_MS = parseInt(process.env.MAINTENANCE_TICK_MS, 10) || 15 * 1000;
+// 2026-11-07 (Sensei): the hidden cPanel path. The URL alone is NOT
+// the defence — the ADMIN_TOKEN (a 256-bit secret, lockout-guarded)
+// is; even if a scanner finds this path, without the token nothing
+// opens (see SECURITY.md §1). Never link this path from any public
+// page, and never write it in the public client.
+const ADMIN_HIDDEN_PATH = '/cpn-fjNs3yx41q4ckRShb5y4';
+// 2026-11-08 (Sensei): canonical production domain — a browser visit
+// to the Fly host is redirected (301, permanent) to noirarchive.cyou.
+// Only plain browser navigation (GET/HEAD) to the Fly host is
+// redirected. WebSocket upgrades never reach the HTTP handler (the
+// `ws` server owns the upgrade event), and the server endpoints
+// (/healthz, /maintenance, /admin/*, /debug/logs, the hidden cPanel
+// path) plus static subresources (/assets/*) are never redirected,
+// so health checks, admin, API traffic and same-origin manifest
+// fetches keep working on the Fly host. Other hosts (staging,
+// localhost) are untouched.
+const PROD_FLY_HOST = 'ayo-nge.fly.dev';
+const CANONICAL_DOMAIN = 'https://noirarchive.cyou';
+
+function requestHost(req) {
+  // Fly terminates TLS and forwards the original host; prefer
+  // X-Forwarded-Host when the proxy sets it, else the Host header.
+  const forwarded = (req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const host = forwarded || req.headers.host || '';
+  return host.split(':')[0].trim().toLowerCase();
+}
+
+function isServerEndpoint(pathname) {
+  return pathname === '/healthz'
+    || pathname === '/maintenance'
+    || pathname === '/debug/logs'
+    || pathname === ADMIN_HIDDEN_PATH
+    || pathname.startsWith('/admin/');
+}
+
+function maybeRedirectToCanonical(req, res, url) {
+  if (requestHost(req) !== PROD_FLY_HOST) return false;
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  // Defensive: a WebSocket upgrade must never be redirected.
+  if ((req.headers.upgrade || '').toLowerCase() === 'websocket') return false;
+  if (isServerEndpoint(url.pathname)) return false;
+  // 2026-11-08 (Sensei): static subresources under /assets/ are never
+  // redirected — the cPanel (served on the Fly host) fetches the
+  // avatar/frame manifests same-origin; a 301 to noirarchive.cyou is
+  // cross-origin and the browser blocks the response (CORS: Firebase
+  // sends no Access-Control-Allow-Origin), so the gift dropdowns stay
+  // empty. Page navigation (GET / etc.) still redirects.
+  if (url.pathname.startsWith('/assets/')) return false;
+  res.writeHead(301, { Location: CANONICAL_DOMAIN + url.pathname + url.search });
+  res.end();
+  return true;
+}
+// 2026-11-06 (Sensei, P2): Arona AI — shared secret between the game
+// server and the agent process (ai/agent.js). Unset = no AI can connect
+// (a hello carrying aiToken is refused); the secret is never logged
+// and never sent to a browser.
+const AI_TOKEN = process.env.AI_TOKEN || null;
 
 const PORT = parseInt(process.env.PORT, 10) || 3000;
-// Auth gate (Misi 2 Fase 4) — PARKED by Sensei (2026-10-21). The gate
-// only activates with FIREBASE_PROJECT_ID *and* REQUIRE_AUTH=1; otherwise
-// the server runs open (nickname-only) and progress lives on the client.
+// Auth (Fase 1, 2026-11-07; login WAJIB Opsi A, Sensei 2026-11-19):
+// the verifier is active whenever FIREBASE_PROJECT_ID is set, and
+// verifier-on now MEANS auth-required: a human hello without a valid
+// ID token is refused (see verifyRequiredToken). The Arona AI agent
+// proves its own shared secret instead and is exempt.
+// Without the env var there is nothing to verify against, so the
+// server runs guest-only (local dev / the test suite) and refuses
+// any token instead of trusting it blindly — staging + production
+// always set the env var, so the gate is always on there.
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || null;
-// Login gate PARKED (Sensei, 2026-10-21): token verification stays off
-// unless explicitly re-enabled with REQUIRE_AUTH=1.
-const tokenVerifier = (FIREBASE_PROJECT_ID && process.env.REQUIRE_AUTH === '1')
-  ? createVerifier(FIREBASE_PROJECT_ID)
-  : null;
+// TEST-ONLY seam (never set in staging/production): TEST_AUTH_PUBKEY
+// is a PEM public key. When present, the verifier trusts tokens
+// signed by the matching test keypair instead of fetching Google's
+// certs — the RS256 signature + iss/aud/exp checks still run, only
+// the trust root changes, so a forged or expired token is still
+// rejected. This exists so WS tests can log in with a verified uid
+// (game/auth.js was designed for injectable certs for exactly this);
+// without the env var the behaviour is byte-identical to before.
+const tokenVerifier = FIREBASE_PROJECT_ID ? createVerifier(FIREBASE_PROJECT_ID,
+  process.env.TEST_AUTH_PUBKEY
+    ? { fetchCerts: async () => ({ certs: { testkid: process.env.TEST_AUTH_PUBKEY }, maxAge: 3600 }) }
+    : undefined) : null;
 if (!tokenVerifier) {
-  console.warn('[auth] gerbang login MATI — login diparkir (mode nickname terbuka)');
+  console.warn('[auth] verifikasi token MATI (tanpa FIREBASE_PROJECT_ID) — mode tamu saja (dev/tes; JANGAN dipakai di staging/produksi)');
+}
+// RTDB client (Fase 1): live with the service account key, stub
+// (in-memory) without it. Stub mode is loudly labelled, never silent.
+const rtdb = createRtdbFromEnv(process.env);
+if (rtdb.mode === 'stub') {
+  console.warn('[rtdb] mode STUB (tanpa service account) — data akun hanya di memori, hilang saat restart');
+} else {
+  console.warn('[rtdb] mode LIVE — akun tersimpan di RTDB project ' + rtdb.projectId);
 }
 const TURN_TIMEOUT_MS = 60 * 1000;
+// Tournament pause cap (Sensei 2026-11-21, keputusan no. 1): a
+// referee pause lasts at most 5 minutes, then the game auto-resumes.
+// The env override exists only so tests can use a short cap.
+const PAUSE_MAX_MS = parseInt(process.env.PAUSE_MAX_MS, 10) || 5 * 60 * 1000;
 // Truth timing follows the engine contract (game/truth.js). The env
 // overrides exist only so the WS simulation can run fast; production
 // always uses the spec defaults.
@@ -59,14 +207,176 @@ const RECONNECT_GRACE_MS = parseInt(process.env.RECONNECT_GRACE_MS, 10) || 60 * 
 // over by a bot until the human returns or the game ends. The env
 // override exists only so tests can run fast.
 const TAKEOVER_MS = parseInt(process.env.BOT_TAKEOVER_MS, 10) || 18 * 1000;
-// Misi 9 (Sensei): after a multiplayer game ends, the room gets this
-// long to decide the next session before undecided players count as
-// "not continuing". The env override exists only for tests.
-const DECISION_MS = parseInt(process.env.DECISION_MS, 10) || 60 * 1000;
+// Ludo multiplayer AFK (Sensei 2026-11-05): 30s tanpa aksi saat giliran
+// -> bot mengambil alih; player bisa reclaim via 'ludo_reclaim'.
+// Env override exists only so tests can run fast.
+const LUDO_AFK_MS = parseInt(process.env.LUDO_AFK_MS, 10) || 30 * 1000;
+// All-bot grace (Sensei 2026-11-11): when the last organic player
+// leaves, the game waits this long before the 15s draw timer arms
+// (total 75s). Same length as the reconnect grace (one grace for
+// every way of losing the last human). Env override exists only so
+// tests can run fast, like ALL_BOT_END_MS.
+const ALL_BOT_GRACE_MS = parseInt(process.env.ALL_BOT_GRACE_MS, 10) || RECONNECT_GRACE_MS;
+// All-bot auto-end (Sensei 2026-11-06): a multiplayer session with no
+// organic player left ends as a draw within this window and the room is
+// emptied. Env override exists only so tests can run fast.
+const ALL_BOT_END_MS = parseInt(process.env.ALL_BOT_END_MS, 10) || 15 * 1000;
+// 2026-11-06 (Sensei): Ngintip — at most 10 spectators per room. The cap
+// itself is never shown to anyone; a full room only reports FULL.
+const MAX_SPECTATORS = Number(process.env.MAX_SPECTATORS) || 10;
+// Opsi B (Sensei 2026-11-05): dealer countdown — semua Ready, game
+// start setelah jeda ini. Env override exists only for tests.
+const COUNTDOWN_MS = parseInt(process.env.COUNTDOWN_MS, 10) || 5 * 1000;
+// Opsi B: leader takeover request auto-accepts if the leader does not
+// answer within this long. Env override exists only for tests.
+const LEADER_TAKEOVER_MS = parseInt(process.env.LEADER_TAKEOVER_MS, 10) || 30 * 1000;
+// Idle-room auto-kick (Sensei 2026-11-06): a lobby with no activity at
+// all for this long is emptied — every member still stuck there is
+// kicked, but the room itself stays a visible, joinable lobby (and the
+// leader-takeover flow is untouched). Any room action (join, leave,
+// color, ready, level, chat, ...) resets the timer; heartbeat pings
+// and client_log telemetry do NOT. A room with a live voice mic is
+// held, not kicked (Sensei 2026-11-19 — see kickIdleRoom). Env
+// override exists only so tests can run fast.
+const ROOM_IDLE_MS = parseInt(process.env.ROOM_IDLE_MS, 10) || 60 * 1000;
+// Tournament host-gone (Sensei 2026-11-22): after the referee's
+// reconnect grace expires, the room waits this long for the host to
+// come back (rejoin / ref_join) before the abandoned room is
+// destroyed. Total host absence before destroy: grace + this value
+// (60s + 5 min in production). Env override exists only so tests
+// can run fast.
+const TOURNAMENT_HOST_GONE_MS = parseInt(process.env.TOURNAMENT_HOST_GONE_MS, 10) || 5 * 60 * 1000;
 const MSG_PER_SEC = 20;
 
 const rooms = new RoomManager();
-const players = new Map(); // playerId -> {id, nickname, socket, roomCode, seat, connected, active}
+rooms.provisionPool(); // Opsi B: 4 named rooms per game, owned by the dealer
+const players = new Map(); // playerId -> {id, nickname, socket, roomCode, seat, connected, active, avatar, frame}
+
+// Single session (profile sync, Tahap D, 2026-11-07): one verified
+// uid may hold only ONE device session. uid -> { sessionId, playerId,
+// socket }. Guests (no uid) and Arona AI (isAI) never enter this map
+// and are never kicked. In-memory only — a restart drops all sessions,
+// exactly like rooms. A second tab on the SAME device shares the
+// device sessionId, so it rebinds instead of kicking (only the most
+// recently registered socket per uid is tracked).
+// Audit hash (Cacat 1 Fix 1, 2026-11-07, Sensei): a 12-hex SHA-256
+// prefix identifies a uid/sessionId in the log WITHOUT exposing the
+// raw value (SEC-02/SEC-06). Two equal values hash equal, so a
+// hello's sessionHash can be matched against a session_replaced
+// entry to prove where the second hello came from.
+const sidHash = (s) => (s ? crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 12) : null);
+const sessions = new Map();
+function registerSession(player, sessionId) {
+  if (!player.uid || player.isAI || !sessionId) return;
+  const prev = sessions.get(player.uid);
+  if (prev && prev.socket !== player.socket && prev.sessionId !== sessionId
+    && prev.socket && prev.socket.readyState === 1) {
+    // A different device just logged in with this uid: the old
+    // device is told why, then its socket is closed. Room cleanup
+    // runs through the normal 'close' path (handleDisconnect) —
+    // the kicked player is treated as an ordinary disconnect, with
+    // no new game logic (bot takeover / draw / destroy as usual).
+    // Audit (Cacat 1 Fix 1, 2026-11-07, Sensei): log the kick with
+    // HASHED ids only, so the next false-kick report can be traced
+    // from flyctl logs without exposing any raw uid/sessionId.
+    logger.log(null, 'session_replaced', {
+      uidHash: sidHash(player.uid),
+      prevSessionHash: sidHash(prev.sessionId),
+      newSessionHash: sidHash(sessionId),
+      prevSocketOpen: prev.socket && prev.socket.readyState === 1,
+    });
+    send(prev.socket, { type: 'session_replaced' });
+    try { prev.socket.close(); } catch { /* already gone */ }
+  }
+  sessions.set(player.uid, { sessionId, playerId: player.id, socket: player.socket });
+}
+function forgetSession(socket) {
+  for (const [uid, s] of sessions) {
+    if (s.socket === socket) sessions.delete(uid);
+  }
+}
+
+// 2026-11-06 (Sensei): Arona invite daily limit — 30 successful invites
+// per day (WIB calendar date), server-wide. In-memory only: a server
+// restart resets the counter (rooms die on restart too, so this matches
+// the server's existing durability). Env override exists only so tests
+// can use a small limit; production always uses 30.
+const AI_DAILY_INVITE_LIMIT = parseInt(process.env.AI_DAILY_INVITE_LIMIT, 10) || 30;
+const aiInviteDaily = { date: null, count: 0 };
+function aiInvitesLeft() {
+  const today = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10); // WIB
+  if (aiInviteDaily.date !== today) { aiInviteDaily.date = today; aiInviteDaily.count = 0; }
+  return Math.max(0, AI_DAILY_INVITE_LIMIT - aiInviteDaily.count);
+}
+
+// ---------------- maintenance mode ----------------
+// The maintenance state lives in RTDB (game/maintenance.js) so it
+// survives a restart — a restart must never silently reopen the
+// server. The cache is loaded once and refreshed by every admin save
+// and by the schedule tick.
+let maintenanceCache = null;
+async function getMaintenance() {
+  if (maintenanceCache) return maintenanceCache;
+  try {
+    maintenanceCache = await maintenance.loadMaintenance(rtdb);
+  } catch (e) {
+    console.error('[maintenance] gagal memuat state:', e.message);
+    maintenanceCache = maintenance.defaultMaintenance();
+  }
+  return maintenanceCache;
+}
+
+// Refuse a hello/rejoin while maintenance is active: send the public
+// maintenance view, then close the socket. Returns true when refused.
+// Arona AI is exempt: it authenticates with AI_TOKEN (not a player
+// account) and Sensei may invite it into a test room during
+// maintenance. Whitelisted test accounts pass through.
+async function refuseIfMaintenance(ws, uid, isAI) {
+  if (isAI) return false;
+  const state = await getMaintenance();
+  const now = Date.now();
+  if (!maintenance.isActive(state, now)) return false;
+  if (maintenance.isWhitelisted(state, uid)) return false;
+  send(ws, { type: 'maintenance', maintenance: maintenance.publicMaintenance(state, now) });
+  try { ws.close(); } catch { /* already gone */ }
+  return true;
+}
+
+// Cut off every connected player who may not stay during maintenance:
+// all of them get the maintenance view (so their marquee updates),
+// then non-whitelist, non-AI sockets are closed. A close runs the
+// normal disconnect path (handleDisconnect) — bot takeover / draw /
+// destroy as usual, with no new game logic.
+async function maintenanceCutoff() {
+  const state = await getMaintenance();
+  const pub = maintenance.publicMaintenance(state, Date.now());
+  for (const p of players.values()) {
+    if (!p.socket || p.socket.readyState !== 1) continue;
+    send(p.socket, { type: 'maintenance', maintenance: pub });
+    if (!p.isAI && !maintenance.isWhitelisted(state, p.uid)) {
+      try { p.socket.close(); } catch { /* already gone */ }
+    }
+  }
+}
+
+// The schedule tick: when a scheduled time arrives, persist
+// enabled=true (clearing the schedule so it fires exactly once),
+// refresh the cache, and cut off the players who must leave.
+// A tick error is logged, never a crash.
+async function maintenanceTick() {
+  try {
+    const state = await getMaintenance();
+    const now = Date.now();
+    if (!state.enabled && state.scheduledAt !== null && now >= state.scheduledAt) {
+      maintenanceCache = await maintenance.saveMaintenance(rtdb, { ...state, enabled: true, scheduledAt: null });
+      await maintenanceCutoff();
+    }
+  } catch (e) {
+    console.error('[maintenance] tick gagal:', e.message);
+  }
+}
+const maintenanceTimer = setInterval(() => { maintenanceTick(); }, MAINTENANCE_TICK_MS);
+maintenanceTimer.unref();
 
 // ---------------- helpers ----------------
 function send(ws, obj) {
@@ -74,8 +384,23 @@ function send(ws, obj) {
 }
 function sendError(ws, message) { send(ws, { type: 'error', message }); }
 function broadcast(room, obj, exceptId) {
+  // Ngintip (Sensei 2026-11-06): spectators watch the same session live,
+  // so public broadcasts (game_over, chat, uno_events) reach them too.
+  // Only current members hear room traffic: a player who left the game
+  // (leave_game / surrender) keeps their seat but has roomCode null,
+  // so they must not keep receiving game updates at the main menu.
+  for (const p of [...room.players, ...room.spectators]) {
+    if (p.id === exceptId || !p.connected || !p.socket) continue;
+    if (p.roomCode !== room.code) continue;
+    send(p.socket, obj);
+  }
+}
+// Voice chat: voice traffic goes to seated players ONLY — spectators
+// never hear voice state (broadcast() above would include them).
+function broadcastVoice(room, obj, exceptId) {
   for (const p of room.players) {
     if (p.id === exceptId || !p.connected || !p.socket) continue;
+    if (p.roomCode !== room.code) continue;
     send(p.socket, obj);
   }
 }
@@ -83,7 +408,32 @@ function getPlayerBySocket(ws) { return ws._playerId ? players.get(ws._playerId)
 
 // Display name (Misi 4C): while a bot holds a disconnected human's
 // seat, everyone sees the name + "bot" (Sensei's rule: "Noir bot").
-function dispName(p) { return p.takenOver ? `${p.nickname} bot` : p.nickname; }
+function dispName(p) { return p.takenOver && !p.isAI ? `${p.nickname} bot` : p.nickname; }
+
+// Turnamen v2 (Sensei 2026-11-25, Fase 1): the nickname snapshot
+// stored at registration is the ACCOUNT nickname (set from the
+// verified Google display name at hello) — the typed hello name
+// never overrides it. Falls back to the session nickname when no
+// account is attached (defense in depth; login wajib always has one).
+function accountNickname(player) {
+  return (player.account && player.account.profile && player.account.profile.nickname)
+    || player.nickname;
+}
+
+// 2026-11-07 (Sensei): avatar + frame for one player, resolved from the
+// manifests — bots and old clients carry none (null). Spread into every
+// snapshot that lists a player, so the client renders the slot.
+// Fase 6: name color + title ride along (allowlist ids from the
+// account, set only by the validated set_skins route — never from a
+// hello payload, so a forged display value can never reach a room).
+function cosmeticOut(p) {
+  return {
+    avatar: resolveAvatar(p && p.avatar),
+    frame: resolveFrame(p && p.frame),
+    nameColor: (p && p.nameColor) || 'default',
+    title: (p && p.title) || null,
+  };
+}
 
 // A seat is bot-driven when it is a real bot seat OR a human seat
 // currently taken over under Misi 4C.
@@ -94,21 +444,66 @@ const REASONS = {
   checkmate: 'Skakmat!', stalemate: 'Remis — stalemate', fifty: 'Remis — aturan 50 langkah',
   repetition: 'Remis — repetisi 3x', timeout: 'Waktu habis', resign: 'Menyerah',
   forfeit: 'Lawan keluar dari permainan', habis: 'Kartu habis!',
+  deck_habis: 'Seri — deck habis! Skor dari kartu tersedikit.',
   semua_keluar: 'Semua lawan keluar',
+  semua_bot: 'Semua pemain keluar — game berakhir seri',
   unlimited: 'Game Unlimited selesai — satu pemain tersisa!',
+  kicked: 'Pemain di-kick wasit',
 };
 
 function lobbySnapshot(room, forPlayer) {
+  // 2026-11-06 (Sensei, P2): is Arona available to invite? (connected
+  // and not in any room — the client hides the Invite button otherwise).
+  // Only a CONNECTED, free agent counts — a stale record from a
+  // restarted agent must not shadow the live one (it made aiOnline
+  // false forever after any agent restart).
+  const ai = [...players.values()].find((p) => p.isAI && p.connected && !p.roomCode);
   return {
-    type: 'lobby_update', code: room.code, game: room.game, status: room.status,
+    type: 'lobby_update', code: room.code, name: room.name, game: room.game, status: room.status,
     you: forPlayer ? forPlayer.id : null,
-    hostId: room.hostId,
+    leaderId: room.leaderId,
+    // Tournament (Sensei 2026-11-21): the room kind + title + whether
+    // the referee is currently watching. The referee's uid is never
+    // sent — only their presence.
+    isTournament: !!room.isTournament,
+    tournamentTitle: room.title || null,
+    refereePresent: room.spectators.some((p) => p.watchVia === 'referee' && p.connected),
+    // Tournament Fase 3: whether THIS socket is the room's referee —
+    // the client shows the referee panel/bar from this flag alone
+    // (deriving it from the player lists would be fragile: the
+    // game_state roster omits spectators entirely).
+    isReferee: forPlayer ? forPlayer.watchVia === 'referee' : false,
+    // Opsi B: Ready states + dealer countdown, so the lobby can render
+    // who is ready and the 5s standby.
+    ready: [...room.ready],
+    countdownEndsAt: room.countdownEndsAt,
+    // Opsi B: dealer countdown length (s) so the client can clamp the
+    // displayed seconds (device/server clock skew once showed "6").
+    countdownSecs: Math.ceil(COUNTDOWN_MS / 1000),
+    seats: SEATS[room.game],
+    unoMode: room.game === 'uno' ? room.unoMode : undefined,
+    unoUnlimited: room.game === 'uno' ? room.unoUnlimited : undefined,
+    // Ludo Jahat (Sensei 2026-11-09, Part 4): room mode for the lobby.
+    ludoMode: room.game === 'ludo' ? room.ludoMode : undefined,
+    // 2026-11-06 (Sensei, P3): Ludo bot fill (default true).
+    fillBots: room.game === 'ludo' ? room.fillBots !== false : undefined,
     maxPlayers: MAX_PLAYERS[room.game],
+    aiOnline: !!ai,
+    // 2026-11-06 (Sensei): invites left today (daily limit 30).
+    aiInvitesLeft: aiInvitesLeft(),
     truthSettings: room.game === 'truth' ? room.truthSettings : undefined,
-    // Misi 9: the lobby lists ALL room members; spectators are flagged
-    players: [...room.players, ...room.spectators].map((p) => ({
-      id: p.id, nickname: dispName(p), seat: p.seat, isBot: !!p.isBot,
+    // Misi 9: the lobby lists ALL room members; spectators are flagged.
+    // 2026-11-06 (bug Ludo tanpa bot): kursi kosong "inactive" disaring
+    // — mereka bukan pemain, hanya placeholder supaya seat-indexed.
+    players: [...room.players, ...room.spectators].filter((p) => !p.inactive).map((p) => ({
+      id: p.id, nickname: dispName(p), seat: p.seat, isBot: !!p.isBot, isAI: !!p.isAI,
+      ...cosmeticOut(p),
       takenOver: !!p.takenOver, spectating: p.inSession === false,
+      // Tournament (Sensei 2026-11-21): the referee badge in the lobby.
+      isReferee: p.watchVia === 'referee',
+      ready: room.ready.has(p.id),
+      // 2026-11-06 (Sensei): lobby zone color (null = not picked yet).
+      zoneColor: p.zoneColor || null,
     })),
   };
 }
@@ -130,19 +525,53 @@ function unoPlayDurationMs(room) {
 function gameSnapshot(room, player) {
   const base = {
     type: 'game_state', code: room.code, game: room.game, status: room.status,
-    you: player.id, hostId: room.hostId, deadline: room.deadline,
+    you: player.id, leaderId: room.leaderId, deadline: room.deadline,
+    // Tournament (Sensei 2026-11-21): the room kind + title + whether
+    // the referee is currently watching (uid never sent).
+    isTournament: !!room.isTournament,
+    tournamentTitle: room.title || null,
+    refereePresent: room.spectators.some((p) => p.watchVia === 'referee' && p.connected),
+    // Tournament Fase 3: whether THIS socket is the room's referee
+    // (see lobbySnapshot — the client shows the referee bar from this).
+    isReferee: player.watchVia === 'referee',
+    // Tournament pause (Sensei 2026-11-21, Fase 2): pauseEndsAt is
+    // the auto-resume moment (pause start + the 5-minute cap) — the
+    // client counts down to it; null while the game runs.
+    paused: !!room.paused,
+    pauseEndsAt: room.paused && room.pauseStartedAt ? room.pauseStartedAt + PAUSE_MAX_MS : null,
+    // 2026-11-06 (Fase 1): session id so a client screenshot / network
+    // trace can be matched against the same session in /debug/logs.
+    sessionId: room.sessionId || null,
     // Misi 9: spectators get the same board with a watch-only flag
     spectating: player.inSession === false,
-    players: room.players.map((p) => ({
-      id: p.id, nickname: dispName(p), seat: p.seat, isBot: !!p.isBot,
-      takenOver: !!p.takenOver,
+    // 2026-11-06 (bug Ludo tanpa bot): kursi kosong "inactive" disaring
+    // dari daftar pemain — mereka bukan pemain, hanya placeholder
+    // supaya room.players tetap seat-indexed (seat = color index).
+    players: room.players.filter((p) => !p.inactive).map((p) => ({
+      id: p.id, nickname: dispName(p), seat: p.seat, isBot: !!p.isBot, isAI: !!p.isAI,
+      ...cosmeticOut(p),
+      takenOver: !!p.takenOver, leftPermanently: !!p.leftPermanently,
+      // Tournament (Sensei 2026-11-21): a kicked seat keeps its
+      // placeholder in the roster — the client greys it out instead
+      // of showing it as a live player.
+      surrendered: !!p.surrendered, kicked: !!p.kicked,
       color: room.game === 'chess' ? chessColor(p.seat) : undefined,
       // a taken-over seat is present (the bot plays it), not "offline"
       connected: p.connected || !!p.takenOver,
     })),
+    // 2026-11-06 (Fase 4): the spectator list for the chat panel (eye
+    // icon) — id is needed so the leader can kick one by hand.
+    spectators: room.spectators.map((p) => ({ id: p.id, nickname: p.nickname, isReferee: p.watchVia === 'referee', ...cosmeticOut(p) })),
   };
   if (room.game === 'ludo' && room.ludo) {
     base.state = ludo.toClient(room.ludo.st, player.seat);
+    // Ludo cards (Sensei 2026-11-10): per-seat snapshot — my hand
+    // only, public hand counts, my own draw/reveal/defense options.
+    if (!room.ludo.cards) room.ludo.cards = cards.newCards();
+    base.state.cards = cards.toClient(room.ludo.cards, player.seat, player.inSession === false);
+    // 2026-11-06 (Sensei, P5): live game timer (server-owned start).
+    base.playStartedAt = room.ludo.startedAt || null;
+    base.playDurationMs = room.ludo.startedAt ? Date.now() - room.ludo.startedAt : null;
   } else if (room.game === 'chess') {
     base.state = chess.toClient(room.chess);
   } else if (room.game === 'truth' && room.truth) {
@@ -151,6 +580,15 @@ function gameSnapshot(room, player) {
   } else if (room.uno) {
     const u = room.uno;
     base.state = uno.toClient(u.st, player.seat);
+    // Tournament referee (Sensei 2026-11-21, keputusan no. 3): the
+    // referee sees EVERY player's hand. toClient(seat -1) already
+    // hides all hands (counts only) for spectators — the referee
+    // variant overrides `hands` with the full arrays, no engine
+    // change. The referee never plays, so playable flags stay false.
+    // Ordinary Ngintip spectators keep the counts-only view.
+    if (player.watchVia === 'referee') {
+      base.state.hands = u.st.hands.map((h) => h.slice());
+    }
     base.playStartedAt = u.startedAt || null;
     base.playDurationMs = unoPlayDurationMs(room);
     base.round = u.round;
@@ -158,19 +596,20 @@ function gameSnapshot(room, player) {
     base.giftEndsAt = room.giftEndsAt || null;
     base.scores = room.players
       .filter((p) => p.active !== false)
-      .map((p) => ({ nickname: dispName(p), points: room.scoreBoard[p.id] || 0 }));
+      .map((p) => ({ nickname: dispName(p), points: room.scoreBoard[p.id] || 0, ...cosmeticOut(p) }));
   }
   return base;
 }
 
 function sendLobby(room) {
   for (const p of [...room.players, ...room.spectators]) {
-    if (p.connected && p.socket) send(p.socket, lobbySnapshot(room, p));
+    if (p.connected && p.socket && p.roomCode === room.code) send(p.socket, lobbySnapshot(room, p));
   }
 }
 function sendGameState(room) {
   for (const p of room.players) {
     if (!p.connected || !p.socket) continue;
+    if (p.roomCode !== room.code) continue; // left the game, seat kept
     if (p.active !== false) send(p.socket, gameSnapshot(room, p));
     // a player who quit mid-session keeps a seat placeholder in the
     // roster but watches as a spectator (Misi 9)
@@ -182,14 +621,62 @@ function sendGameState(room) {
   }
 }
 
+// 2026-11-06 (Sensei, P5): final Ludo ranking — the game stops at the
+// first winner (4/4 home); the rest rank by pawns home, then total
+// board progress. Engine seat index == room.players index (seated by
+// color order in startLudoSession).
+function ludoRanking(room) {
+  const st = room.ludo.st;
+  return room.players.map((p, i) => ({
+    nickname: dispName(p),
+    ...cosmeticOut(p),
+    rank: 0, // filled after the sort
+    pawnsHome: ludo.homeCount(st, i),
+    captures: (st.captures || [0, 0, 0, 0])[i],
+    progress: st.players[i].tokens.reduce((s, t) => s + Math.max(0, t.progress), 0),
+    isBot: !!p.isBot,
+    // A surrendered seat keeps its board rank (no re-ranking) but is
+    // flagged here and pays 0 coins (gameover.js) — pawnsHome /
+    // progress stay as the true board state, not a score.
+    surrendered: !!p.surrendered,
+    // Tournament (Sensei 2026-11-21): the client tags a kicked seat
+    // "di-kick wasit" instead of "menyerah".
+    kicked: !!p.kicked,
+  })).sort((a, b) => b.pawnsHome - a.pawnsHome || b.progress - a.progress)
+    .map((r, idx) => ({ ...r, rank: idx + 1 }));
+}
+
 function gameOverPayload(room, result) {
+  // 2026-11-06 (Fase 1): one log line per game over, here — every
+  // broadcast site builds its payload through this function.
+  // 2026-11-08 (anti-exploit audit): the line carries durationMs +
+  // turns so a finished game describes itself in the log — the
+  // validator can be audited without pairing session_start.
+  const metrics = gameover.gameMetrics(room, Date.now());
+  logger.log(room, 'game_over', {
+    reason: result.reason,
+    durationMs: metrics.durationMs,
+    turns: metrics.turns,
+  });
   const payload = {
     type: 'game_over', game: room.game,
     result, reasonText: REASONS[result.reason] || result.reason,
-    // Misi 9: multiplayer rooms continue into the decision phase —
-    // the client shows the decision panel instead of the old modal.
-    decision: !room.isBotRoom,
+    // 2026-11-06 (Sensei): no decision phase anymore — a finished game
+    // shows results, each player confirms, and the room returns to its
+    // lobby. Rematch ("Main Lagi") survives only in solo bot rooms.
+    allowRematch: !!room.isBotRoom,
   };
+  if (result.leaverId) payload.leaverId = result.leaverId;
+  // Voluntary exit / surrender (Sensei 2026-11-11): every player who
+  // surrendered, by id — the client shows them at 0 points with a
+  // "menyerah" note. Per-player flags ride the score/ranking lists
+  // below; chess has no such list, so this array covers it.
+  payload.surrenderedIds = room.players.filter((p) => p.surrendered).map((p) => p.id);
+  // Tournament (Sensei 2026-11-21): every player the referee kicked —
+  // the client phrases them as "di-kick wasit" instead of "menyerah".
+  // Kicked players are also flagged surrendered (0 Coin/XP), so this
+  // array is display-only; the coins logic reads surrendered.
+  payload.kickedIds = room.players.filter((p) => p.kicked).map((p) => p.id);
   if (room.game === 'chess' && result.winnerColor) {
     const w = room.players.find((p) => chessColor(p.seat) === result.winnerColor);
     payload.winnerNickname = w ? dispName(w) : null;
@@ -198,13 +685,18 @@ function gameOverPayload(room, result) {
     payload.awards = result.awards;
     payload.scores = (room.truth ? room.truth.st.players : []).map((p) => {
       const rp = room.players.find((x) => x.id === p.id);
-      return { playerId: p.id, nickname: rp ? dispName(rp) : p.id, points: p.points };
+      const surrendered = !!(rp && rp.surrendered);
+      return { playerId: p.id, nickname: rp ? dispName(rp) : p.id, points: surrendered ? 0 : p.points, surrendered, kicked: !!(rp && rp.kicked), ...cosmeticOut(rp) };
     });
   }
   if (room.game === 'ludo') {
     payload.winnerSeat = result.winner;
     const w = room.players[result.winner];
     payload.winnerNickname = w ? dispName(w) : null;
+    // 2026-11-06 (Sensei, P5): final ranking + frozen game duration.
+    payload.playDurationMs = room.ludo && room.ludo.startedAt
+      ? Date.now() - room.ludo.startedAt : null;
+    payload.ranking = room.ludo ? ludoRanking(room) : [];
   }
   if (room.game === 'uno') {
     payload.playDurationMs = unoPlayDurationMs(room);
@@ -213,17 +705,22 @@ function gameOverPayload(room, result) {
     const w = room.players[result.winner];
     payload.winnerNickname = w ? dispName(w) : null;
     payload.scores = room.players
-      .filter((p) => p.active !== false)
-      .map((p) => ({ nickname: dispName(p), points: room.scoreBoard[p.id] || 0 }));
+      // Turnamen (Sensei 2026-11-21, Fase 3): kicked players stay
+      // visible in the results at 0 points with a "di-kick wasit" tag
+      // — the same treatment as a surrendered player. Their active
+      // flag is false, so the filter must let them through explicitly.
+      .filter((p) => p.active !== false || p.kicked)
+      .map((p) => ({ nickname: dispName(p), points: p.surrendered ? 0 : (room.scoreBoard[p.id] || 0), surrendered: !!p.surrendered, kicked: !!p.kicked, ...cosmeticOut(p) }));
     // Full round ranking (2026-11-01, Sensei): every player, earliest
     // finisher on top — drives the scrollable results popup.
     const scoring = result.scoring
-      || (room.uno && (result.reason === 'habis' || result.reason === 'unlimited')
+      || (room.uno && (result.reason === 'habis' || result.reason === 'unlimited' || result.reason === 'deck_habis')
         ? uno.scoreRound(room.uno.st) : null);
     if (scoring) {
       payload.ranking = scoring.ranking.map((e) => {
         const p = room.players[e.player];
-        return { nickname: p ? dispName(p) : '?', rank: e.rank, points: e.score, finished: e.finished };
+        const surrendered = !!(p && p.surrendered);
+        return { nickname: p ? dispName(p) : '?', rank: e.rank, points: surrendered ? 0 : e.score, finished: e.finished, surrendered, kicked: !!(p && p.kicked), ...cosmeticOut(p) };
       });
     }
     // Misi 10 unlimited: the ranking is the story — first finisher is
@@ -234,9 +731,44 @@ function gameOverPayload(room, result) {
       payload.loserNickname = l ? dispName(l) : null;
       payload.finished = room.uno.st.finished.map((f) => {
         const fp = room.players[f.player];
-        return { nickname: fp ? dispName(fp) : '?', rank: f.rank, points: f.score };
+        const surrendered = !!(fp && fp.surrendered);
+        return { nickname: fp ? dispName(fp) : '?', rank: f.rank, points: surrendered ? 0 : f.score, surrendered, kicked: !!(fp && fp.kicked), ...cosmeticOut(fp) };
       });
     }
+  }
+  // Fase 2 (2026-11-07): coin/XP/stats, server-side, once per game.
+  // The guard lives inside awardGameCoins (room.coinsAwarded, set
+  // synchronously before the first write) — every broadcast site
+  // builds its payload through this function, so a re-broadcast can
+  // never farm coins. Fire-and-forget: the payload must not wait on
+  // RTDB. Each logged-in player then gets their OWN fresh balance
+  // over their own socket (never inside the shared payload).
+  gameover.awardGameCoins(rtdb, room, result).then((awards) => {
+    for (const a of awards) {
+      if (a.player) a.player.account = a.full;
+      if (a.player && a.player.connected && a.player.socket) {
+        send(a.player.socket, {
+          type: 'account',
+          account: a.account,
+          earnedCoins: a.earned.coins,
+          earnedXp: a.earned.xp,
+          leveledUpTo: a.earned.levelsGained > 0 ? a.earned.newLevel : null,
+          achievementsUnlocked: a.newAchievements || [],
+        });
+      }
+    }
+  }).catch((e) => console.error('[coins] gagal memberi hadiah game:', e.message));
+  // Turnamen v2 (Sensei 2026-11-25, Fase 1): record the result of a
+  // game played in a v2 tournament room. Fire-and-forget like the
+  // coin award above — the payload must not wait on RTDB. The guard
+  // (room.v2MatchRecorded, set synchronously BEFORE the first async
+  // call — same discipline as room.coinsAwarded) makes a re-broadcast
+  // record nothing twice; the module also refuses a second result
+  // for the same match. Plain rooms (no tournamentId) skip this.
+  if (room.tournamentId && !room.v2MatchRecorded) {
+    room.v2MatchRecorded = true;
+    tournaments.recordMatchResult(rtdb, room, payload, Date.now())
+      .catch((e) => console.error('[turnamen-v2] gagal mencatat hasil:', e.message));
   }
   return payload;
 }
@@ -245,11 +777,33 @@ function gameOverPayload(room, result) {
 function clearTurnTimer(room) {
   if (room.timer) { clearTimeout(room.timer); room.timer = null; }
   room.deadline = null;
+  // NOTE: room.truthTimerFn is deliberately NOT cleared here — the
+  // tournament pause freezes the timer via clearTurnTimer and the
+  // resume path needs the stored callback back. A stale fn is
+  // harmless: resume only uses it when a timer was actually frozen
+  // (pausedRemainingMs !== null), and for truth games the timer is
+  // only ever armed by truthSetTimer, which always stores its fn.
+  // The fn is cleared when resume consumes it and when the game
+  // ends (clearPauseState in backToLobby).
 }
-function startTurnTimer(room) {
+// ms is optional (default: the full turn timeout) — the tournament
+// resume path re-arms the timer with the remaining time it froze.
+function startTurnTimer(room, ms) {
   clearTurnTimer(room);
-  room.deadline = Date.now() + TURN_TIMEOUT_MS;
-  room.timer = setTimeout(() => onTurnTimeout(room), TURN_TIMEOUT_MS);
+  const wait = ms === undefined ? TURN_TIMEOUT_MS : Math.max(0, ms);
+  room.deadline = Date.now() + wait;
+  room.timer = setTimeout(() => onTurnTimeout(room), wait);
+}
+
+// BUG #3 (2026-11-07): the turn timer must never die. When it fires
+// during a window/gift phase it re-arms as a 5s watchdog instead of
+// returning bare — a phase whose own clock never resolves can no
+// longer strand the game with no timer at all (clients showed 0 and
+// nothing moved until a reload).
+function startTurnWatchdog(room) {
+  clearTurnTimer(room);
+  room.deadline = Date.now() + 5000;
+  room.timer = setTimeout(() => onTurnTimeout(room), 5000);
 }
 
 function onTurnTimeout(room) {
@@ -262,14 +816,17 @@ function onTurnTimeout(room) {
     clearTurnTimer(room);
     const payload = gameOverPayload(room, { ...room.chess.over, winnerColor });
     broadcast(room, payload);
-    enterDecision(room);
+    endToLobby(room);
   } else if (room.game === 'ludo') {
     if (!room.ludo || room.ludo.st.over) return;
     ludoAutoStep(room);
   } else {
     const u = room.uno;
     if (!u || u.st.over) return;
-    if (u.st.negateWindow || u.st.giftPhase) return; // Misi 10: turn timer is paused during window phases
+    // BUG #3 (2026-11-07): the turn timer is paused during window
+    // phases, but it must never DIE there — re-arm as a 5s watchdog
+    // so a phase that never resolves on its own cannot strand the game.
+    if (u.st.negateWindow || u.st.giftPhase) { startTurnWatchdog(room); return; }
     const seat = u.st.turn;
     if (!u.active[seat]) { unoFixTurn(room); startTurnTimer(room); sendGameState(room); scheduleBotIfNeeded(room); return; }
     if (u.st.pendingDraw > 0) {
@@ -278,6 +835,8 @@ function onTurnTimeout(room) {
       const d = uno.drawCard(u.st, seat);
       if (d.ok && !d.lostTurn && u.st.drewThisTurn) uno.passTurn(u.st, seat);
     }
+    // 2026-11-06 (Sensei): a timeout auto-draw can exhaust the deck.
+    if (unoFinishIfOver(room)) return;
     unoFixTurn(room);
     startTurnTimer(room);
     sendGameState(room);
@@ -299,81 +858,110 @@ function unoFixTurn(room) {
 // UNO mid-game room departure (2026-11-01, Sensei): the leaver's seat is
 // taken over by a bot IN PLACE while at least one organic (human) player
 // remains in the game — same seat, same hand, the game continues
-// uninterrupted. Host ownership passes to a random remaining organic.
+// uninterrupted. Leadership passes to a random remaining organic.
 // With no organics left, the game ends with no winner and the session is
 // destroyed outright. Every path leaves the timers, turn order, and the
 // leaver's client in a clean state — no stuck player, room, or session.
 function unoPlayerLeavesRoom(room, player) {
   const u = room.uno;
+  voiceOnLeaveRoom(player, room);
   // Cancel any active window/gift phase first (same as forfeit).
+  // BUG #3 (2026-11-07): the turn timer was cleared when the window
+  // opened, so closing a phase here must restart it — otherwise the
+  // game is left timer-less (clients show 0, nothing moves).
+  const hadPhase = !!(u.st.negateWindow || u.st.giftPhase);
   if (u.st.negateWindow) uno.closeNegateWindow(u.st);
   if (u.st.giftPhase) uno.cancelGiftPhase(u.st);
   clearNegateTimer(room);
+  // Resume the turn when a phase was just closed: the game is still
+  // playing, no phase remains, and the turn timer is dead.
+  const resumeTurn = () => {
+    if (!hadPhase || room.status !== 'playing') return;
+    if (u.st.negateWindow || u.st.giftPhase) return;
+    startTurnTimer(room);
+  };
 
   const liveSeat = u.active[player.seat] && !player.takenOver;
-  const wasHost = room.hostId === player.id;
+  const wasLeader = room.leaderId === player.id;
   const leaverName = dispName(player);
   // Organics: humans still holding a live seat, excluding the leaver.
   const organics = room.players.filter((p) =>
     p.id !== player.id && !p.isBot && p.connected && u.active[p.seat]);
-  const passHost = () => {
-    if (wasHost && organics.length) {
-      room.hostId = organics[Math.floor(Math.random() * organics.length)].id;
+  const passLeader = () => {
+    if (wasLeader && organics.length) {
+      room.leaderId = organics[Math.floor(Math.random() * organics.length)].id;
     }
   };
 
   if (!liveSeat) {
     // Leaver holds no live seat (already finished / taken over): the seat
     // must stay in the roster until the session ends (engine indexes are
-    // seat-based), so just clear a dangling takeover clock, pass the host,
-    // and refresh the table.
+    // seat-based), so hand the seat to a dedicated placeholder bot in
+    // place (same seat index) and free the human's identity. BUG
+    // (2026-11-07): the old code left the HUMAN's own object in the
+    // roster — that object is persistent (Misi 4B), so the next
+    // sendGameState kept reaching the leaver's re-attached socket and
+    // dragged them back into the old room (stale room state).
     const tt = room.takeoverTimers.get(player.id);
     if (tt) { clearTimeout(tt); room.takeoverTimers.delete(player.id); }
-    passHost();
+    const idx0 = room.players.indexOf(player);
+    const placeholder = {
+      id: 'bot-' + crypto.randomUUID(),
+      nickname: leaverName,
+      isBot: true, socket: null, roomCode: room.code, seat: player.seat,
+      connected: true, active: true, inSession: true,
+    };
+    players.set(placeholder.id, placeholder);
+    if (idx0 >= 0) room.players[idx0] = placeholder;
+    player.takenOver = false;
+    player.leftPermanently = false;
+    passLeader();
+    if (hadPhase) { unoFixTurn(room); resumeTurn(); }
     if (rooms.get(room.code)) sendGameState(room);
+    if (hadPhase) scheduleBotIfNeeded(room);
+    checkAllBot(room);
     return;
   }
 
-  if (organics.length === 0) {
-    // No humans left: game ends with no winner, session destroyed.
-    // Everyone still around is kicked cleanly so no client watches a
-    // dead room.
-    if (room.botTimer) { clearTimeout(room.botTimer); room.botTimer = null; }
-    u.st.over = { winner: -1, reason: 'semua_keluar' };
-    room.status = 'over';
-    clearTurnTimer(room);
-    broadcast(room, gameOverPayload(room, u.st.over));
-    for (const p of [...room.players, ...room.spectators]) {
-      if (p.id === player.id) continue; // released by leave_room below
-      if (p.isBot) { players.delete(p.id); continue; }
-      p.roomCode = null;
-      if (p.socket) send(p.socket, { type: 'left_room' });
-    }
-    rooms.destroy(room.code);
-    return;
-  }
-
-  // A bot takes the seat: mutate in place so seat indexes, hands, and the
-  // scoreboard stay aligned; the bot brain drives it from here on.
+  // A bot takes the seat: hand it to a dedicated bot object in place
+  // (same seat index, so the engine stays aligned) and free the human's
+  // identity. BUG (2026-11-07): the old code mutated the HUMAN's own
+  // player object into a bot in place (isBot/nickname/socket) and left
+  // it in the roster — that object is persistent (Misi 4B), so the bot
+  // flags leaked into the next game and the next sendGameState dragged
+  // the leaver back into the old UNO room. Same pattern as the Ludo
+  // Bug #10 fix in forfeitPlayer.
   const usedNames = new Set(room.players.map((p) => p.nickname));
   const botName = bot.BOT_NAMES.find((n) => !usedNames.has(n)) || 'Bot Cadangan';
-  player.isBot = true;
-  player.socket = null;
-  player.connected = true;
+  const idx = room.players.indexOf(player);
+  const botPlayer = {
+    id: 'bot-' + crypto.randomUUID(),
+    nickname: botName,
+    isBot: true, socket: null, roomCode: room.code, seat: player.seat,
+    connected: true, active: true, inSession: true,
+  };
+  players.set(botPlayer.id, botPlayer);
+  if (idx >= 0) room.players[idx] = botPlayer;
   player.takenOver = false;
-  player.nickname = botName;
-  passHost();
+  player.leftPermanently = false;
+  passLeader();
   unoFixTurn(room);
+  resumeTurn();
   sendGameState(room);
   scheduleBotIfNeeded(room);
   broadcast(room, {
     type: 'chat', from: 'Sistem',
     text: `${leaverName} keluar — digantikan ${botName}!`,
   });
+  // All-bot auto-end (Sensei 2026-11-06): if this was the last human,
+  // the game ends as a draw within 15s instead of at once.
+  checkAllBot(room);
 }
 
 function forfeitPlayer(room, playerId, keepIdentity = false) {
+  logger.log(room, 'forfeit', { player: playerId });
   const player = room.players.find((p) => p.id === playerId);
+  voiceOnLeaveRoom(player, room);
   room.forfeitTimers.delete(playerId);
   if (room.status !== 'playing') {
     if (player) { rooms.removePlayer(room, playerId); if (!keepIdentity) players.delete(playerId); }
@@ -382,17 +970,58 @@ function forfeitPlayer(room, playerId, keepIdentity = false) {
   }
   if (room.game === 'chess') {
     const winnerColor = player && player.seat === 0 ? 'b' : 'w';
-    room.chess.over = { result: winnerColor === 'w' ? '1-0' : '0-1', reason: 'forfeit' };
+    // 2026-11-06: the payload carries the leaver's id so each client can
+    // phrase the forfeit line from its own point of view ("Kamu keluar..."
+    // for the leaver, "Lawan keluar..." for the winner and spectators).
+    room.chess.over = {
+      result: winnerColor === 'w' ? '1-0' : '0-1', reason: 'forfeit',
+      leaverId: player ? player.id : null,
+    };
     room.status = 'over';
     clearTurnTimer(room);
     broadcast(room, gameOverPayload(room, { ...room.chess.over, winnerColor }));
-    enterDecision(room);
+    endToLobby(room);
   } else if (room.game === 'truth') {
     // Truth survives a departure: the engine keeps the seat and the
     // turn timers auto-pass a ghost answerer, so the game plays out
     // for everyone who stayed.
     rooms.removePlayer(room, playerId);
     if (rooms.get(room.code)) sendGameState(room);
+  } else if (room.game === 'ludo') {
+    // Ludo multiplayer leave (Sensei 2026-11-05): PERMANENT — the bot
+    // takes over the seat for the rest of the game, no reclaim. (AFK
+    // and force-close are different: those stay reclaimable.)
+    // BUG #10 (2026-11-05): the old code marked the HUMAN's own player
+    // object takenOver/leftPermanently, but that object is persistent
+    // (Misi 4B) — the flags leaked into the next game and the seat was
+    // bot-driven from turn 1. Fix: hand the seat to a dedicated bot
+    // object in place (same seat index, so the engine stays aligned)
+    // and free the human's identity (both flags cleared).
+    if (player) {
+      const idx = room.players.indexOf(player);
+      const bot = {
+        id: 'bot-' + crypto.randomUUID(),
+        nickname: `${player.nickname} bot`,
+        isBot: true, socket: null, roomCode: room.code, seat: player.seat,
+        connected: true, active: true, inSession: true,
+      };
+      players.set(bot.id, bot);
+      if (idx >= 0) room.players[idx] = bot;
+      if (room.leaderId === player.id) {
+        const next = room.players.find((p) => !p.isBot)
+          || room.spectators.find((p) => !p.isBot);
+        room.leaderId = next ? next.id : null;
+      }
+      player.takenOver = false;
+      player.leftPermanently = false;
+      clearLudoAfk(room, playerId);
+    }
+    if (room.ludo && !room.ludo.st.over) {
+      // If it was their turn, the bot plays on via ludoSync.
+      ludoSync(room);
+    } else {
+      sendGameState(room);
+    }
   } else {
     const u = room.uno;
     // Misi 10: leaving mid-window cancels the phase safely — a window
@@ -418,7 +1047,7 @@ function forfeitPlayer(room, playerId, keepIdentity = false) {
         room.status = 'over';
         clearTurnTimer(room);
         broadcast(room, gameOverPayload(room, u.st.over));
-        enterDecision(room);
+        endToLobby(room);
       } else {
         sendGameState(room);
       }
@@ -431,6 +1060,75 @@ function forfeitPlayer(room, playerId, keepIdentity = false) {
     }
   }
   if (!keepIdentity) players.delete(playerId);
+  // The freed seat no longer belongs to this identity: clear the room
+  // binding on the object itself, so a stale roomCode can never block
+  // the player from joining another room (the identity is deleted
+  // above, but the object may still be referenced elsewhere).
+  if (player) player.roomCode = null;
+  // All-bot auto-end (Sensei 2026-11-06): a forfeit can leave the room
+  // bot-only — arm the 15s draw timer when no human remains.
+  if (rooms.get(room.code)) checkAllBot(room);
+}
+
+// Detach a player from their room through the normal leave path —
+// spectator drop, bot-room teardown, mid-game forfeit / UNO bot
+// takeover, or lobby removal — exactly like 'leave_room'. The
+// player's identity is NOT deleted here (Misi 4B: leaving detaches
+// from the room only); the caller owns the identity and any reply.
+// Voice chat: a player leaving the room must vanish from everyone's
+// voice channel — peers close the dead peer connection and clear the
+// seat mic icon. Idempotent: safe to call on every leave path
+// (detach, leave_game, surrender, kick, forfeit, grace expiry).
+// Call BEFORE the player's roomCode is cleared.
+function voiceOnLeaveRoom(player, room) {
+  if (!player || !player.voiceOn) return;
+  player.voiceOn = false; player.voiceMuted = false;
+  if (room && rooms.get(room.code)) {
+    broadcastVoice(room, { type: 'voice_peer_left', playerId: player.id }, player.id);
+  }
+}
+
+function detachFromRoom(player) {
+  const room = player.roomCode ? rooms.get(player.roomCode) : null;
+  voiceOnLeaveRoom(player, room);
+  if (!room) { player.roomCode = null; return; }
+  // 2026-11-06 (Sensei, bug penonton): a Ngintip spectator is NOT a
+  // session player — leaving must just drop them from
+  // room.spectators. The forfeit / UNO-bot-takeover paths below
+  // assume a seat in room.players, so they never removed a
+  // spectator; the server kept sending game_state and the client
+  // rendered the same room again (penonton "balik nonton").
+  const isSpectator = player.inSession === false
+    || room.spectators.some((p) => p.id === player.id);
+  if (isSpectator) {
+    rooms.removePlayer(room, player.id);
+    if (rooms.get(room.code) && room.status === 'playing') sendGameState(room);
+  } else if (room.isBotRoom) {
+    teardownBotRoom(room);
+  } else if (room.status === 'playing') {
+    // anggap forfeit langsung
+    const t = room.forfeitTimers.get(player.id);
+    if (t) { clearTimeout(t); room.forfeitTimers.delete(player.id); }
+    // UNO: a mid-game leaver's seat is taken by a bot while humans
+    // remain (2026-11-01, Sensei); other games keep forfeit rules.
+    if (room.game === 'uno') unoPlayerLeavesRoom(room, player);
+    else forfeitPlayer(room, player.id, true);
+  } else {
+    // Clear the leaver's room binding BEFORE the lobby broadcast,
+    // so the snapshot's aiOnline is correct: Arona leaving must make
+    // the Invite button reappear for the leader right away (bug
+    // 2026-11-06: sendLobby ran first, aiOnline stayed false, and no
+    // later update fixed it — the room then went idle).
+    player.roomCode = null;
+    rooms.removePlayer(room, player.id);
+    if (rooms.get(room.code)) {
+      sendLobby(room);
+    }
+  }
+  // 2026-11-06 (Sensei): an emptied room has nothing to watch —
+  // stop the idle timer instead of letting it fire on a ghost.
+  if (rooms.get(room.code) && rooms.memberCount(room) === 0) clearRoomIdle(room);
+  player.roomCode = null;
 }
 
 function handleDisconnect(player) {
@@ -438,6 +1136,7 @@ function handleDisconnect(player) {
   player.socket = null;
   const room = player.roomCode ? rooms.get(player.roomCode) : null;
   if (!room) { players.delete(player.id); return; }
+  logger.log(room, 'disconnect', { player: player.id });
   // Misi 4A: EVERY room type gets the same reconnect grace — a refresh or
   // a dropped connection must never destroy a seat instantly. Room types
   // differ only in what expireGrace() does when the player never returns.
@@ -449,31 +1148,24 @@ function handleDisconnect(player) {
   // are torn down at grace expiry instead.
   if (room.status === 'playing') armTakeover(room, player);
   if (room.status === 'lobby') sendLobby(room); else sendGameState(room);
-  // Misi 9: dropping during the decision phase counts as "not
-  // continuing" at once (Sensei) — membership itself is kept (as a
-  // spectator) unless the grace also expires.
-  if (room.status === 'decision' && room.decision) {
-    if (room.players.some((p) => p.id === player.id)) moveToSpectators(room, player);
-    noteDecisionOut(room, player.id);
-  }
+  // All-bot auto-end (Sensei 2026-11-06): if every human just dropped,
+  // the 15s draw timer starts now; a rejoin cancels it.
+  if (rooms.get(room.code)) checkAllBot(room);
 }
 
 function expireGrace(room, playerId) {
   room.forfeitTimers.delete(playerId);
   const player = players.get(playerId);
   if (!player || player.connected) return;
+  logger.log(room, 'grace_expired', { player: playerId });
+  // 2026-11-22 (Sensei): a tournament referee whose grace ran out is a
+  // host gone long — arm the host-gone clock (cancelled on rejoin /
+  // ref_join). Voluntary leaves never reach this function.
+  const wasReferee = room.isTournament && player.watchVia === 'referee';
   if (room.isBotRoom) {
     // bot room is a solo table: it ends together with its human
     teardownBotRoom(room);
     players.delete(playerId);
-    return;
-  }
-  if (room.status === 'decision') {
-    // Misi 9: never came back during the decision window — membership
-    // is released (their "out" was already recorded at disconnect).
-    rooms.removePlayer(room, playerId);
-    players.delete(playerId);
-    if (rooms.get(room.code)) sendDecision(room);
     return;
   }
   if (room.status === 'playing' && !room.players.some((p) => p.id === playerId)) {
@@ -481,21 +1173,32 @@ function expireGrace(room, playerId) {
     // the membership instead of engaging any session machinery.
     rooms.removePlayer(room, playerId);
     players.delete(playerId);
+    if (wasReferee) armHostGoneTimer(room);
     if (rooms.get(room.code)) sendGameState(room);
     return;
   }
   if (room.status === 'playing') {
-    // Misi 4C: NO mid-game forfeit anymore. The bot holds the seat
-    // until the player returns or the game ends, and the identity
-    // survives so a late rejoin can still reclaim the seat (this is
-    // what fixes the old "kartu jadi 0" destruction and the
-    // "room sudah mulai main" lockout after a long disconnect).
-    engageTakeover(room, playerId);
+    // 2026-11-09 (Sensei): a disconnected player who never returns
+    // within grace is REMOVED firmly — no bot-held seat forever.
+    // Rejoin inside grace still reclaims the seat (route rejoin
+    // clears forfeitTimers + releaseTakeover). UNO needs its own
+    // leave path: forfeitPlayer skips a seat the bot already took
+    // over (Misi 4C guard), so the ghost seat would stay active to
+    // game end — unoPlayerLeavesRoom swaps in a real bot and frees
+    // the identity, exactly like a manual leave. (Both paths arm
+    // checkAllBot at their tail, as before.)
+    if (room.game === 'uno') {
+      unoPlayerLeavesRoom(room, player);
+      players.delete(playerId);
+    } else {
+      forfeitPlayer(room, playerId);
+    }
     return;
   }
   // lobby / over: forfeitPlayer's non-playing branch releases the
   // seat and deletes the identity, as before.
   forfeitPlayer(room, playerId);
+  if (wasReferee) armHostGoneTimer(room);
 }
 
 // ---------------- Misi 4C: bot takeover of a disconnected seat ----------------
@@ -521,10 +1224,14 @@ function engageTakeover(room, playerId) {
 }
 
 // Start (or resume) bot play for a taken-over seat, per game type.
+// Ludo has no separate driver: scheduleLudoBot (via ludoSync's chain)
+// moves any seatDriven seat, so a taken-over seat just needs a nudge
+// when it is already its turn — without resetting the turn timer.
 function driveTakenSeat(room, player) {
   if (room.game === 'uno') scheduleBotIfNeeded(room);
   else if (room.game === 'chess') scheduleChessTakeover(room);
   else if (room.game === 'truth') scheduleTruthBots(room);
+  else if (room.game === 'ludo') { sendGameState(room); scheduleLudoBot(room); }
 }
 
 // The human is back: hand the seat back. Any bot move already
@@ -533,7 +1240,50 @@ function driveTakenSeat(room, player) {
 function releaseTakeover(room, player) {
   const tt = room.takeoverTimers.get(player.id);
   if (tt) { clearTimeout(tt); room.takeoverTimers.delete(player.id); }
+  // A surrendered seat is bot-driven for the rest of the game and can
+  // never be reclaimed (rejoin_game validates this too — this guard
+  // covers the disconnect-rejoin path as well).
+  if (player.surrendered) return;
+  // Permanent leave (Sensei 2026-11-05): the bot keeps the seat forever.
+  if (player.leftPermanently) return;
   if (player.takenOver) player.takenOver = false;
+}
+
+// ---------------- Ludo AFK (Sensei 2026-11-05) ----------------
+// Multiplayer Ludo only: a human who does not act within LUDO_AFK_MS of
+// their turn is taken over by a bot (takenOver=true). They can reclaim
+// with 'ludo_reclaim' — unless they left via the button (leftPermanently).
+// MODULE-LEVEL functions (QC 2026-11-05: nesting these inside another
+// function made them invisible to ludoSync/teardownBotRoom/ludoFinish).
+function clearLudoAfk(room, playerId) {
+  if (!room.ludoAfkTimers) return;
+  const t = room.ludoAfkTimers.get(playerId);
+  if (t) { clearTimeout(t); room.ludoAfkTimers.delete(playerId); }
+}
+function clearAllLudoAfk(room) {
+  if (!room.ludoAfkTimers) return;
+  for (const t of room.ludoAfkTimers.values()) clearTimeout(t);
+  room.ludoAfkTimers.clear();
+}
+function armLudoAfk(room, player) {
+  if (room.game !== 'ludo' || room.isBotRoom || room.status !== 'playing') return;
+  if (!player || player.isBot || player.takenOver || player.leftPermanently) return;
+  if (!room.ludoAfkTimers) room.ludoAfkTimers = new Map();
+  clearLudoAfk(room, player.id);
+  const t = setTimeout(() => engageLudoAfk(room, player.id), LUDO_AFK_MS);
+  room.ludoAfkTimers.set(player.id, t);
+}
+function engageLudoAfk(room, playerId) {
+  if (room.ludoAfkTimers) room.ludoAfkTimers.delete(playerId);
+  const player = room.players.find((p) => p.id === playerId);
+  if (!player || player.isBot || player.takenOver || player.leftPermanently) return;
+  if (!rooms.get(room.code) || room.status !== 'playing' || room.game !== 'ludo') return;
+  if (!room.ludo || room.ludo.st.over) return;
+  // Only AFK if it is still their turn (a stale timer is harmless).
+  if (room.ludo.st.turn !== player.seat) return;
+  player.takenOver = true;
+  sendGameState(room);
+  scheduleLudoBot(room);
 }
 
 // ---------------- Misi 9: room membership & sessions ----------------
@@ -557,99 +1307,480 @@ function moveToPlayers(room, player) {
   room.spectators.splice(i, 1);
   player.seat = room.players.length;
   player.inSession = true;
+  player.watchVia = null;
   room.players.push(player);
 }
 
-function decisionSnapshot(room) {
-  const d = room.decision;
-  return {
-    type: 'decision_update', code: room.code, game: room.game,
-    endsAt: d ? d.endsAt : null,
-    roster: d ? [...d.roster.entries()].map(([id, r]) => ({ id, nickname: r.nickname, state: r.state })) : [],
-    spectators: room.spectators.map((p) => ({
-      id: p.id, nickname: dispName(p), optedIn: d ? d.optIns.has(p.id) : false,
-    })),
-  };
-}
-
-function sendDecision(room) {
-  if (!room.decision) return;
-  const snap = decisionSnapshot(room);
-  for (const p of [...room.players, ...room.spectators]) {
-    if (p.connected && p.socket) send(p.socket, snap);
+// 2026-11-11 (Sensei, bug "tiba-tiba jadi penonton"): a reconnect can
+// leave a STALE spectator entry for the same identity in the room —
+// the rejoin path drops the transient hello identity from `players`
+// but never from `room.spectators`, so sendGameState keeps sending
+// that entry's spectating=true snapshot to the live socket AFTER the
+// real seat's spectating=false snapshot, and the spectator snapshot
+// wins in the client. Sweep the room's spectators for entries that
+// are the same identity as a seated player: same verified uid
+// (logged-in), or the same live socket (the transient identity was
+// created on this very connection). Only spectators are removed —
+// never room.players (dropping a seat mid-game would shift the
+// engine's seat indexes). Returns how many ghost entries were cut.
+function dedupeSpectatorGhosts(room, player) {
+  if (!room || !player) return 0;
+  let removed = 0;
+  for (let i = room.spectators.length - 1; i >= 0; i--) {
+    const s = room.spectators[i];
+    if (s.id === player.id) continue;
+    const sameUid = !!(player.uid && s.uid && s.uid === player.uid);
+    const sameSocket = !!(player.socket && s.socket && s.socket === player.socket);
+    if (!sameUid && !sameSocket) continue;
+    room.spectators.splice(i, 1);
+    removed++;
   }
+  if (removed > 0) logger.log(room, 'spectator_ghost', { player: player.id, removed });
+  return removed;
 }
 
-function decisionComplete(room) {
-  if (!room.decision) return true;
-  for (const r of room.decision.roster.values()) if (r.state === 'pending') return false;
+// ---------------- Tournament (Sensei 2026-11-21) ----------------
+// The referee is a special spectator (watchVia 'referee'): they watch
+// the game with every player's hand visible (UNO) and hold the
+// pause/kick/destroy powers. Their identity is the verified login uid
+// stored in room.refereeId — proven at room creation and at ref_join.
+// The per-message check below only needs the server-set role, because
+// watchVia is never taken from client input.
+function refereeOf(room) {
+  return room.spectators.find((p) => p.watchVia === 'referee') || null;
+}
+
+function isReferee(room, player) {
+  return !!player && player.watchVia === 'referee'
+    && room.spectators.some((p) => p.id === player.id);
+}
+
+// Shared guard for the ref_* messages: tournament room + the sender
+// is that room's referee. Sends the error itself; returns false when
+// the caller must stop.
+function requireReferee(room, player, ws) {
+  if (!room.isTournament) { sendError(ws, 'Ini bukan room turnamen'); return false; }
+  if (!isReferee(room, player)) { sendError(ws, 'Hanya wasit yang bisa melakukan ini'); return false; }
   return true;
 }
 
-// A session player is gone for decision purposes (voted out, left the
-// game, disconnected, left the room): mark the roster, tell everyone,
-// and resolve early when nobody is left undecided.
-function noteDecisionOut(room, playerId) {
-  if (!room.decision) return;
-  const r = room.decision.roster.get(playerId);
-  if (r && r.state === 'pending') r.state = 'out';
-  sendDecision(room);
-  if (decisionComplete(room)) resolveDecision(room);
+// Shared tail of every kick: cut the room binding and tell the
+// target's client to leave. The caller sets surrendered/kicked when
+// the seat placeholder stays in the roster (UNO/Ludo/Chess — the
+// flags zero the coins); Truth removes the player from the roster
+// instead, so absence alone pays 0 (see refKickTruth).
+function refKickCommon(room, target) {
+  voiceOnLeaveRoom(target, room);
+  target.roomCode = null;
+  if (target.socket) send(target.socket, { type: 'left_room', reason: 'kicked_by_referee' });
 }
 
-// The game just ended in a multiplayer room: open the decision phase.
-// Ghost seats (Misi 4C — taken over, human never returned) and stale
-// entries (players who already left the room mid-game) are released
-// first; they never enter the roster.
-function enterDecision(room) {
-  if (room.isBotRoom || room.status === 'decision') return;
-  if (!rooms.get(room.code)) return;
-  for (const p of [...room.players]) {
-    if ((p.takenOver && !p.connected) || p.roomCode !== room.code) {
-      rooms.removePlayer(room, p.id);
-      if (p.roomCode === room.code) { p.roomCode = null; players.delete(p.id); }
-      p.takenOver = false;
+// UNO kick (Sensei 2026-11-21): the hand returns to the deck and is
+// shuffled; the seat deactivates; the turn moves to the next active
+// seat. One active seat left = that player wins; none left = the
+// game ends with no winner. Mirrors forfeitPlayer's UNO branch —
+// except a kicked seat is NEVER bot-held (no takenOver guard: an
+// AFK seat the bot already drives is still kickable).
+function refKickUno(room, referee, target) {
+  const u = room.uno;
+  const seat = target.seat;
+  if (!u.active[seat]) { sendError(referee.socket, 'Pemain itu sudah keluar dari game'); return; }
+  if (uno.isFinished(u.st, seat)) { sendError(referee.socket, 'Pemain itu sudah finis'); return; }
+  // Misi 10: leaving mid-window cancels the phase safely (same as
+  // forfeit) — the turn timer died with the phase, so it restarts
+  // below when the game continues.
+  const hadPhase = !!(u.st.negateWindow || u.st.giftPhase);
+  if (u.st.negateWindow) uno.closeNegateWindow(u.st);
+  if (u.st.giftPhase) uno.cancelGiftPhase(u.st);
+  clearNegateTimer(room);
+  for (const c of u.st.hands[seat]) u.st.deck.push(c);
+  u.st.hands[seat] = [];
+  uno.shuffle(u.st.deck);
+  u.active[seat] = false;
+  target.active = false;
+  target.surrendered = true; // 0 Coin/XP (coinsForEntry checks this first)
+  target.kicked = true;
+  refKickCommon(room, target);
+  unoFixTurn(room);
+  const remaining = u.active.map((a, i) => (a ? i : -1)).filter((i) => i >= 0);
+  logger.log(room, 'ref_kick', { by: referee.id, target: target.id, game: 'uno' });
+  broadcast(room, { type: 'chat', from: 'Sistem', text: `${dispName(target)} di-kick wasit — kartunya kembali ke deck.` });
+  if (remaining.length <= 1 && !u.st.over) {
+    u.st.over = { winner: remaining[0] ?? -1, reason: 'kicked' };
+    room.status = 'over';
+    clearTurnTimer(room);
+    broadcast(room, gameOverPayload(room, u.st.over));
+    endToLobby(room);
+    return;
+  }
+  if (hadPhase) startTurnTimer(room);
+  sendGameState(room);
+  scheduleBotIfNeeded(room);
+}
+
+// Ludo kick (Sensei 2026-11-21): every pawn leaves the board (the
+// seat empties); the turn skips the seat. One active seat left =
+// that player wins; none left = no winner. The engine already skips
+// inactive seats (nextPlayer/checkWinner), so the kick only has to
+// empty the seat and clean up any pending attack/defense/capture
+// naming it — then advance or resume the flow once.
+function refKickLudo(room, referee, target) {
+  const st = room.ludo.st;
+  const seat = target.seat;
+  const ps = st.players[seat];
+  if (!ps || !ps.active) { sendError(referee.socket, 'Pemain itu sudah keluar dari game'); return; }
+  target.surrendered = true; // 0 Coin/XP (coinsForEntry checks this first)
+  target.kicked = true;
+  refKickCommon(room, target);
+  // Empty the seat: pawns off the board, effects cleared.
+  ps.active = false;
+  for (const t of ps.tokens) t.progress = -1;
+  for (let i = 0; i < 4; i++) {
+    st.frozen[seat][i] = 0; st.burning[seat][i] = 0; st.chill[seat][i] = 0;
+    if (st.shield) st.shield[seat][i] = 0;
+  }
+  st.poisoned[seat] = 0; st.stunned[seat] = 0; st.boltLuck[seat] = 0; st.poisonHalved[seat] = 0;
+  if (st.pendingCapture && st.pendingCapture.seat === seat) st.pendingCapture = null;
+  // clearAttack also clears pendingMove — capture it first so a
+  // fizzled attack can resume the caster's move below.
+  const pending = st.pendingMove;
+  // A pending attack naming this seat: a caster kick forfeits the
+  // attack outright; a target kick drops the target (an attack with
+  // no targets left fizzles and the caster's move resumes).
+  let fizzledAttack = false;
+  if (st.attack) {
+    if (st.attack.caster === seat) {
+      ludo.clearAttack(st);
+    } else {
+      st.attack.targets = st.attack.targets.filter((t) => t.player !== seat);
+      if (!st.attack.targets.length) {
+        ludo.clearAttack(st);
+        fizzledAttack = true;
+      }
     }
   }
-  if (!rooms.get(room.code)) return;
-  const roster = new Map();
-  for (const p of room.players) {
-    // players who already quit the game mid-session sit this out as
-    // spectators — they are not owed a vote in the next session
-    if (p.inSession === false) continue;
-    roster.set(p.id, { nickname: p.nickname, state: 'pending' });
+  // A pending defense prompt naming this seat as victim: drop the
+  // victim; with no victims left the attack fizzles the same way.
+  const cd = room.ludo.cards;
+  if (cd && cd.pendingDefense && cd.pendingDefense.victims[seat] !== undefined) {
+    delete cd.pendingDefense.victims[seat];
+    if (!Object.keys(cd.pendingDefense.victims).length) {
+      cards.clearDefenseTimer(cd);
+      cd.pendingDefense = null;
+      ludo.clearAttack(st);
+      fizzledAttack = true;
+    }
   }
-  room.decision = { endsAt: Date.now() + DECISION_MS, roster, optIns: new Set() };
-  room.status = 'decision';
+  logger.log(room, 'ref_kick', { by: referee.id, target: target.id, game: 'ludo' });
+  broadcast(room, { type: 'chat', from: 'Sistem', text: `${dispName(target)} di-kick wasit — pionnya dikosongkan dari papan.` });
+  // The kicked seat's turn ends at once — it forfeits the rest of
+  // its turn (including any extra roll); endTurn skips inactive
+  // seats, so the next active player rolls.
+  if (st.turn === seat) ludo.endTurn(st);
+  else if (fizzledAttack && pending) ludoAfterMove(room, pending);
+  if (room.status !== 'playing' || st.over) return; // the resumed flow ended the game
+  const active = st.players.filter((p) => p.active);
+  if (active.length <= 1) {
+    if (active.length === 1) {
+      st.winner = st.players.indexOf(active[0]);
+      st.over = true;
+      st.phase = ludo.PHASE_OVER;
+      // Send the final board BEFORE the game-over modal, like
+      // ludoAfterMove does for a normal win.
+      sendGameState(room);
+      ludoFinish(room);
+    } else {
+      // No active seat left: no winner (draw), no coins — every
+      // player was kicked (all surrendered, so coinsForEntry pays 0).
+      room.status = 'over';
+      clearTurnTimer(room);
+      clearAllLudoAfk(room);
+      if (room.ludo.cards) cards.clearDefenseTimer(room.ludo.cards);
+      broadcast(room, gameOverPayload(room, { winner: null, reason: 'kicked' }));
+      endToLobby(room);
+    }
+    return;
+  }
+  ludoSync(room);
+}
+
+// Chess kick (Sensei 2026-11-21): no pieces can be returned — the
+// opponent wins, like a forfeit. (The scheme flags this as a
+// derivation Sensei has not confirmed specifically for chess.)
+function refKickChess(room, referee, target) {
+  const winnerColor = target.seat === 0 ? 'b' : 'w';
+  target.surrendered = true; // 0 Coin/XP (coinsForEntry checks this first)
+  target.kicked = true;
+  refKickCommon(room, target);
+  room.chess.over = {
+    result: winnerColor === 'w' ? '1-0' : '0-1', reason: 'kicked',
+    leaverId: target.id,
+  };
+  room.status = 'over';
   clearTurnTimer(room);
-  room.decisionTimer = setTimeout(() => resolveDecision(room), DECISION_MS);
-  sendDecision(room);
-  // a room where every session player is already gone resolves at once
-  if (!room.players.some((p) => p.connected)) resolveDecision(room);
+  logger.log(room, 'ref_kick', { by: referee.id, target: target.id, game: 'chess' });
+  broadcast(room, { type: 'chat', from: 'Sistem', text: `${dispName(target)} di-kick wasit — lawan menang.` });
+  broadcast(room, gameOverPayload(room, { ...room.chess.over, winnerColor }));
+  endToLobby(room);
 }
 
-// The decision window closed (everyone decided, or the timer fired):
-// build the next session from "in" voters + opted-in spectators, or
-// dissolve back to the room lobby when too few remain.
-function resolveDecision(room) {
-  if (room.decisionTimer) { clearTimeout(room.decisionTimer); room.decisionTimer = null; }
-  const d = room.decision;
-  if (!d) return;
-  room.decision = null;
-  const stayIds = new Set();
-  for (const [id, r] of d.roster) if (r.state === 'in') stayIds.add(id);
-  for (const id of d.optIns) stayIds.add(id);
-  for (const p of [...room.players]) if (!stayIds.has(p.id)) moveToSpectators(room, p);
-  for (const p of [...room.spectators]) if (stayIds.has(p.id)) moveToPlayers(room, p);
-  if (room.players.length >= 2) startSession(room);
-  else backToLobby(room);
+// Truth kick (Sensei 2026-11-21): the player leaves the rotation and
+// their points are void (0), like a surrender. The roster removal
+// mirrors forfeitPlayer's truth branch — the engine keeps the ghost
+// seat (turn timers auto-pass it) and the room keeps playing; only
+// when NO player remains does the game end with no winner (draw).
+function refKickTruth(room, referee, target) {
+  const st = room.truth.st;
+  const ep = st.players.find((p) => p.id === target.id);
+  if (!ep) { sendError(referee.socket, 'Pemain itu sudah keluar dari game'); return; }
+  ep.points = 0;
+  refKickCommon(room, target);
+  rooms.removePlayer(room, target.id);
+  logger.log(room, 'ref_kick', { by: referee.id, target: target.id, game: 'truth' });
+  broadcast(room, { type: 'chat', from: 'Sistem', text: `${dispName(target)} di-kick wasit — poinnya hangus.` });
+  if (!rooms.get(room.code)) return; // defensive: the room is gone
+  if (room.players.length === 0) {
+    room.status = 'over';
+    room.truthStage = null;
+    clearTurnTimer(room);
+    clearTruthBotTimers(room);
+    broadcast(room, gameOverPayload(room, { reason: 'kicked', awards: null }));
+    endToLobby(room);
+    return;
+  }
+  sendGameState(room);
 }
 
-// No new session: the room returns to its lobby with every member a
-// plain member again (spectators merge back into the players list).
-function backToLobby(room) {
-  for (const p of [...room.spectators]) moveToPlayers(room, p);
-  for (const p of room.players) p.inSession = true;
+// Mid-game referee kick (Sensei 2026-11-21): the referee's kick is
+// NOT a forfeit and NOT a bot takeover — the seat empties per game
+// (§3.3): UNO cards return to the deck, Ludo pawns leave the board,
+// chess is a win for the opponent, truth voids the points. The
+// kicked player always scores 0 Coin/XP.
+function refKickPlaying(room, referee, target) {
+  if (room.game === 'uno') refKickUno(room, referee, target);
+  else if (room.game === 'ludo') refKickLudo(room, referee, target);
+  else if (room.game === 'chess') refKickChess(room, referee, target);
+  else if (room.game === 'truth') refKickTruth(room, referee, target);
+  else sendError(referee.socket, 'Game tidak dikenal');
+}
+
+// ---------------- Tournament pause (Sensei 2026-11-21, Fase 2) ----------------
+// The referee may freeze a game for at most 5 minutes (PAUSE_MAX_MS,
+// keputusan no. 1); the game auto-resumes when the cap hits. Every
+// game clock freezes: the turn timer (all games), the truth stage
+// timer (same handle + its stored callback), the UNO negate/gift
+// window, the Ludo defense prompt, bot think timers and Ludo AFK
+// timers. Disconnect behavior (reconnect grace, bot takeover) is NOT
+// frozen — it is independent of game flow, and a paused game must
+// not trap a disconnected seat.
+
+// Freeze every game clock, remembering each one's remaining time.
+function freezeRoomTimers(room) {
+  // Turn timer (all games) / truth stage timer (same handle).
+  // For truth, the stage callback stays in room.truthTimerFn —
+  // clearTurnTimer deliberately does not void it (see its note),
+  // so resume can re-arm the same stage with the frozen remaining.
+  if (room.timer) {
+    room.pausedRemainingMs = room.deadline ? Math.max(0, room.deadline - Date.now()) : null;
+    clearTurnTimer(room);
+  } else {
+    room.pausedRemainingMs = null;
+  }
+  // UNO negate window / gift phase (one handle, one endsAt at a time).
+  room.pausedNegate = null;
+  if (room.negateTimer) {
+    const endsAt = room.negateEndsAt || room.giftEndsAt;
+    room.pausedNegate = {
+      kind: room.negateEndsAt ? 'negate' : 'gift',
+      remainingMs: endsAt ? Math.max(0, endsAt - Date.now()) : 0,
+    };
+    clearNegateTimer(room);
+  }
+  // Ludo defense prompt (deadlineMs is stored on the prompt itself).
+  room.pausedDefense = null;
+  const cd = room.ludo && room.ludo.cards;
+  if (cd && cd.pendingDefense && cd.pendingDefense.timer) {
+    const pd = cd.pendingDefense;
+    room.pausedDefense = { remainingMs: Math.max(0, pd.deadlineMs - Date.now()) };
+    clearTimeout(pd.timer);
+    pd.timer = null;
+  }
+  // Bot think timers + Ludo AFK: freshly re-armed on resume (their
+  // remaining time is not worth preserving — a bot "thinking" for
+  // 2s more or less changes nothing).
+  if (room.botTimer) { clearTimeout(room.botTimer); room.botTimer = null; }
+  clearTruthBotTimers(room);
+  clearAllLudoAfk(room);
+}
+
+// Re-arm every frozen clock with its remaining time.
+function resumeRoomTimers(room) {
+  // Turn timer / truth stage timer.
+  if (room.pausedRemainingMs !== null && room.pausedRemainingMs !== undefined) {
+    if (room.game === 'truth' && room.truthTimerFn) {
+      const fn = room.truthTimerFn;
+      room.truthTimerFn = null; // consumed exactly once
+      truthSetTimer(room, room.pausedRemainingMs, fn);
+    } else {
+      startTurnTimer(room, room.pausedRemainingMs);
+    }
+  }
+  room.pausedRemainingMs = null;
+  // UNO negate window / gift phase.
+  if (room.pausedNegate) {
+    const p = room.pausedNegate;
+    room.pausedNegate = null;
+    if (p.kind === 'negate') armNegateTimer(room, p.remainingMs);
+    else armGiftTimer(room, p.remainingMs);
+  }
+  // Ludo defense prompt.
+  if (room.pausedDefense) {
+    const cd = room.ludo && room.ludo.cards;
+    const pd = cd && cd.pendingDefense;
+    if (pd) {
+      pd.deadlineMs = Date.now() + room.pausedDefense.remainingMs;
+      armDefenseTimer(room, pd, room.pausedDefense.remainingMs);
+    }
+    room.pausedDefense = null;
+  }
+  // Bots + Ludo AFK, freshly re-armed. (Chess AI is a no-op here:
+  // scheduleChessAiIfNeeded only runs in bot rooms, and tournament
+  // rooms are humans-only — called anyway so a future AI seat
+  // resumes correctly.)
+  if (room.game === 'uno') scheduleBotIfNeeded(room);
+  else if (room.game === 'ludo') {
+    scheduleLudoBot(room);
+    // AFK belongs to the turn holder only (see ludoSync's arming) —
+    // re-arm exactly that seat, fresh.
+    const st = room.ludo.st;
+    const cur = room.players[st.turn];
+    if (cur && !cur.isBot && !cur.takenOver && !cur.surrendered
+      && st.players[st.turn] && st.players[st.turn].active) armLudoAfk(room, cur);
+  } else if (room.game === 'chess') scheduleChessAiIfNeeded(room);
+  else if (room.game === 'truth') scheduleTruthBots(room);
+}
+
+// Drop all pause state (a game that ends while paused — kick or
+// surrender during the pause — leaves nothing behind for the next
+// match). Called from backToLobby; the live pause path clears its
+// own fields as it consumes them.
+function clearPauseState(room) {
+  if (room.pauseTimer) { clearTimeout(room.pauseTimer); room.pauseTimer = null; }
+  room.paused = false;
+  room.pauseStartedAt = null;
+  room.pausedRemainingMs = null;
+  room.pausedNegate = null;
+  room.pausedDefense = null;
+  room.truthTimerFn = null;
+}
+
+function pauseGame(room, referee) {
+  room.paused = true;
+  room.pauseStartedAt = Date.now();
+  freezeRoomTimers(room);
+  // The 5-minute cap (keputusan no. 1): the game auto-resumes when
+  // the cap hits — a referee who walks away cannot freeze a game
+  // forever. The callback re-checks: the game may have ended or
+  // been resumed by hand meanwhile.
+  if (room.pauseTimer) clearTimeout(room.pauseTimer);
+  room.pauseTimer = setTimeout(() => {
+    room.pauseTimer = null;
+    if (!rooms.get(room.code) || room.status !== 'playing' || !room.paused) return;
+    resumeGame(room, { auto: true });
+  }, PAUSE_MAX_MS);
+  logger.log(room, 'ref_pause', { by: referee.id });
+  broadcast(room, { type: 'chat', from: 'Sistem', text: 'Game dijeda wasit — maks 5 menit, lalu lanjut otomatis.' });
+  sendGameState(room);
+}
+
+function resumeGame(room, opts) {
+  if (!room.paused) return;
+  const auto = !!(opts && opts.auto);
+  if (room.pauseTimer) { clearTimeout(room.pauseTimer); room.pauseTimer = null; }
+  room.paused = false;
+  room.pauseStartedAt = null;
+  resumeRoomTimers(room);
+  logger.log(room, auto ? 'ref_auto_resume' : 'ref_resume', { room: room.code });
+  broadcast(room, { type: 'chat', from: 'Sistem', text: auto ? 'Waktu jeda habis — game lanjut otomatis.' : 'Wasit melanjutkan game.' });
+  sendGameState(room);
+}
+
+// ---------------- Opsi B: dealer (bot) ----------------
+// The dealer owns the room lifecycle: it starts the 5s countdown when
+// everyone is Ready, and starts the game when the countdown fires.
+// Countdown rules (Sensei 2026-11-05): it cancels when anyone
+// un-Readies, leaves, a new player joins, or the leader changes a
+// setting. There is no automatic kick — the leader kicks by hand.
+
+function allHumansReady(room) {
+  // Tournament (Sensei 2026-11-21): the referee never Readies — they
+  // are not a player, so they must not block the dealer countdown.
+  const humans = [...room.players, ...room.spectators].filter((p) => !p.isBot && !p.inactive && p.watchVia !== 'referee');
+  if (humans.length < 2) return false;
+  // 2026-11-06 (Sensei, bug: Ludo tanpa bot 2 pemain tidak start):
+  // Ludo tanpa bot TIDAK lagi butuh 4 manusia — game 2-3 pemain jalan
+  // dengan kursi kosong yang di-skip engine (active seats). Syarat
+  // tinggal: minimal 2 manusia, semua Ready.
+  return humans.every((p) => room.ready.has(p.id));
+}
+
+function startDealerCountdown(room, onFire) {
+  rooms.cancelCountdown(room);
+  room.countdownEndsAt = Date.now() + COUNTDOWN_MS;
+  room.countdownTimer = setTimeout(() => {
+    rooms.cancelCountdown(room);
+    if (!rooms.get(room.code)) return;
+    onFire();
+  }, COUNTDOWN_MS);
+  if (room.status === 'lobby') sendLobby(room);
+}
+
+// 2026-11-06 (Fase 1): cancel a running dealer countdown AND log it
+// — but only when a countdown is actually running. The internal
+// cancels (backToLobby, resetPoolRoom, startSession) stay silent:
+// the countdown is already over there, so a line would be noise.
+function cancelCountdownLogged(room, reason, player) {
+  if (!room.countdownTimer) return;
+  logger.log(room, 'countdown_cancel', { reason, player: player ? player.id : null });
+  rooms.cancelCountdown(room);
+}
+
+// Lobby: everyone Ready (min 2 humans) -> 5s countdown -> game starts.
+function maybeStartLobbyCountdown(room) {
+  if (room.isBotRoom || room.status !== 'lobby') return;
+  if (room.countdownTimer) return;
+  if (!allHumansReady(room)) return;
+  logger.log(room, 'countdown_start', { secs: Math.ceil(COUNTDOWN_MS / 1000) });
+  startDealerCountdown(room, () => dealerStartGame(room));
+}
+
+// Lobby countdown fired: the dealer starts a fresh session.
+function dealerStartGame(room) {
+  if (!rooms.get(room.code)) return;
+  if (room.status !== 'lobby' || room.isBotRoom) return;
+  if (room.players.length < 2) return;
+  rooms.cancelCountdown(room);
+  startSession(room);
+}
+
+// Opsi B: a pool room is never destroyed. When its session dies with
+// no humans left (or it is emptied any other way), reset it to a clean
+// empty lobby: drop bot players from the global map, clear the member
+// lists and all session state, so the next players find a fresh room.
+function resetPoolRoom(room) {
+  for (const p of [...room.players, ...room.spectators]) {
+    if (p.isBot) players.delete(p.id);
+    p.roomCode = null;
+    p.surrendered = false;
+  }
+  room.players = [];
+  room.spectators = [];
+  if (room.allBotTimer) { clearTimeout(room.allBotTimer); room.allBotTimer = null; }
+  if (room.allBotGraceTimer) { clearTimeout(room.allBotGraceTimer); room.allBotGraceTimer = null; }
+  if (room.botTimer) { clearTimeout(room.botTimer); room.botTimer = null; }
+  room.leaderId = null;
+  room.ready.clear();
+  rooms.cancelCountdown(room);
   room.uno = null;
   room.ludo = null;
   room.chess = null;
@@ -657,20 +1788,301 @@ function backToLobby(room) {
   room.truthStage = null;
   room.status = 'lobby';
   clearTurnTimer(room);
-  if (room.players.length === 0) { rooms.destroy(room.code); return; }
-  if (!room.players.some((p) => p.id === room.hostId)) room.hostId = room.players[0].id;
+  clearRoomIdle(room);
+}
+
+// No new session: the room returns to its lobby with every member a
+// plain member again (spectators merge back into the players list).
+function backToLobby(room) {
+  // Tournament pause (Sensei 2026-11-21, Fase 2): a game that ends
+  // while paused leaves no pause behind for the next match.
+  clearPauseState(room);
+  // 2026-11-06 (bug Ludo tanpa bot): buang placeholder kursi kosong —
+  // mereka hanya hidup selama session, jangan ikut ke lobby (dan jangan
+  // sampai kepilih jadi leader di bawah).
+  room.players = room.players.filter((p) => !p.inactive);
+  // Tournament (Sensei 2026-11-21): the referee NEVER becomes a
+  // player — they stay a spectator for the next match.
+  for (const p of [...room.spectators]) {
+    if (p.watchVia === 'referee') continue;
+    moveToPlayers(room, p);
+  }
+  // Voluntary leavers (leave_game / surrender) kept their seat during
+  // the game but are no longer members — drop them now instead of
+  // showing them as ghost lobby members. Their roomCode is null,
+  // which is exactly how they are told apart from members.
+  for (const p of [...room.players]) {
+    if (p.roomCode !== room.code) rooms.removePlayer(room, p.id);
+  }
+  for (const p of room.players) { p.inSession = true; p.surrendered = false; }
+  room.uno = null;
+  room.ludo = null;
+  room.chess = null;
+  room.truth = null;
+  room.truthStage = null;
+  room.status = 'lobby';
+  clearTurnTimer(room);
+  if (room.allBotGraceTimer) { clearTimeout(room.allBotGraceTimer); room.allBotGraceTimer = null; }
+  if (room.allBotTimer) { clearTimeout(room.allBotTimer); room.allBotTimer = null; }
+  room.ready.clear();
+  rooms.cancelCountdown(room);
+  if (room.players.length === 0) {
+    // Opsi B: pool rooms persist empty for the next players.
+    // A tournament room persists while its referee stays — the lobby
+    // waits for the next match's players (the referee's client needs
+    // the lobby snapshot to render it; leader is null until someone
+    // joins and becomes leader via addPlayer).
+    const tournamentAlive = room.isTournament && !!refereeOf(room);
+    if (!room.isPoolRoom && !tournamentAlive) rooms.destroy(room.code);
+    clearRoomIdle(room);
+    if (tournamentAlive) { room.leaderId = null; sendLobby(room); }
+    return;
+  }
+  if (!room.players.some((p) => p.id === room.leaderId)) room.leaderId = room.players[0].id;
+  // 2026-11-06 (Sensei): the idle window starts when the lobby phase
+  // starts — the confirm click after a game is client-side only, so the
+  // return itself counts as the room's last activity.
+  room.lastActivityAt = Date.now();
+  armRoomIdle(room);
   sendLobby(room);
 }
 
+// Game over (Sensei 2026-11-06): no decision phase anymore. The room
+// returns to its lobby with the surviving players; a rematch is decided
+// in the lobby via the normal Ready flow. Ngintip spectators are
+// detached — their watch ends with the game (their client shows the
+// results panel with a "cari tontonan lain" button).
+function endToLobby(room) {
+  for (const p of [...room.spectators]) {
+    if (p.watchVia !== 'ngintip') continue;
+    room.spectators.splice(room.spectators.indexOf(p), 1);
+    p.roomCode = null;
+  }
+  backToLobby(room);
+}
+
+// ---------------- Idle-room auto-kick (Sensei 2026-11-06) ----------------
+// A lobby that sees no activity at all for ROOM_IDLE_MS is emptied:
+// every member still stuck there is kicked, but the pool room itself
+// is never destroyed — it stays a visible, joinable lobby (and the
+// leader-takeover flow is untouched). The timer is room-wide: any
+// action by any member resets it for everyone. A live voice mic holds
+// the room instead (Sensei 2026-11-19): talking players are not idle.
+function clearRoomIdle(room) {
+  if (room.idleTimer) { clearTimeout(room.idleTimer); room.idleTimer = null; }
+}
+function armRoomIdle(room) {
+  clearRoomIdle(room);
+  if (room.status !== 'lobby') return;
+  if (rooms.memberCount(room) === 0) return;
+  // 2026-11-22 (Sensei): tournament lobbies are never idle-kicked —
+  // a referee waiting for players is normal, and the room must stand
+  // until the host destroys it or is gone long (host-gone timer).
+  if (room.isTournament) return;
+  room.idleTimer = setTimeout(() => kickIdleRoom(room), ROOM_IDLE_MS);
+}
+function touchRoom(room) {
+  room.lastActivityAt = Date.now();
+  if (room.status !== 'lobby') { clearRoomIdle(room); return; }
+  armRoomIdle(room);
+}
+// Messages that are NOT room activity: the 15s heartbeat ping, the 5s
+// client_log telemetry flush, and browsing the room/watch lists.
+const ROOM_IDLE_IGNORED = new Set(['ping', 'client_log', 'list_rooms', 'watch_list', 'list_tournament_rooms', 'claim_daily', 'claim_mission', 'buy_item', 'spin', 'leaderboard', 'set_skins', 'set_profile', 'inbox', 'inbox_read', 'claim_gift']);
+// Tournament pause (Sensei 2026-11-21): game moves rejected while a
+// game is paused. Everything else stays open — chat, ref_kick,
+// ref_resume, leave_game, surrender, leave_room, rejoin_game, voice.
+// (There is no uno_uno message: the UNO! shout rides in uno_play.)
+const PAUSED_MOVE_TYPES = new Set([
+  'chess_move',
+  'uno_play', 'uno_draw', 'uno_pass', 'uno_negate', 'uno_reset', 'uno_gift',
+  'ludo_roll', 'ludo_move', 'ludo_next', 'ludo_capture_choose', 'ludo_attack',
+  'ludo_card_draw', 'ludo_card_save', 'ludo_card_return', 'ludo_card_use',
+  'ludo_card_discard', 'ludo_card_defense', 'ludo_reclaim',
+  'truth_ask', 'truth_ask_question', 'truth_answer', 'truth_pass',
+  'truth_react', 'truth_kurang_greget', 'truth_next',
+]);
+function touchRoomFor(player, type) {
+  if (ROOM_IDLE_IGNORED.has(type)) return;
+  if (!player.roomCode) return;
+  const room = rooms.get(player.roomCode);
+  if (room) touchRoom(room);
+}
+function kickIdleRoom(room) {
+  room.idleTimer = null;
+  if (rooms.get(room.code) !== room) return; // room was destroyed meanwhile
+  if (room.status !== 'lobby') return;
+  if (rooms.memberCount(room) === 0) return;
+  if (room.isTournament) return; // defensive: armRoomIdle never arms one
+  // Defensive: the timer is re-armed on every action, so a fire means
+  // a full quiet window — but never kick on a stale timer.
+  if (Date.now() - room.lastActivityAt < ROOM_IDLE_MS) { armRoomIdle(room); return; }
+  // Voice chat (Sensei 2026-11-19): a live mic holds the room —
+  // players talking over voice are not idle even though no WS message
+  // flows (audio is peer-to-peer). Re-arm and check again next window;
+  // once every mic is off, muted, or gone, the next fire kicks as
+  // usual (the mute/leave message itself re-arms the timer, so the
+  // room then gets one normal quiet window).
+  const liveMics = voice.liveMicPlayers(room);
+  if (liveMics.length > 0) {
+    logger.log(room, 'idle_held_voice', { players: liveMics.map((p) => p.id) });
+    armRoomIdle(room);
+    return;
+  }
+  const kicked = [...room.players, ...room.spectators].map((p) => p.id);
+  logger.log(room, 'idle_kick', { kicked });
+  for (const p of [...room.players, ...room.spectators]) {
+    if (p.isBot) {
+      rooms.removePlayer(room, p.id);
+      players.delete(p.id);
+      continue;
+    }
+    if (p.connected && p.socket) send(p.socket, { type: 'left_room', reason: 'idle' });
+    rooms.removePlayer(room, p.id);
+    p.roomCode = null;
+  }
+  // The room stays: an empty pool lobby, still listed and joinable.
+  clearRoomIdle(room);
+}
+
+// ---------------- Tournament host-gone (Sensei 2026-11-22) ----------------
+// A tournament room is never auto-deleted — except when its host has
+// been disconnected for a long time. Armed once, in expireGrace, when
+// the referee's reconnect grace runs out; cancelled when the referee
+// comes back (rejoin / ref_join). On fire the abandoned room is
+// destroyed in any phase and every remaining member is told why.
+function clearHostGoneTimer(room) {
+  if (room.hostGoneTimer) { clearTimeout(room.hostGoneTimer); room.hostGoneTimer = null; }
+}
+function armHostGoneTimer(room) {
+  clearHostGoneTimer(room);
+  room.hostGoneTimer = setTimeout(() => destroyAbandonedTournament(room), TOURNAMENT_HOST_GONE_MS);
+}
+function destroyAbandonedTournament(room) {
+  room.hostGoneTimer = null;
+  if (rooms.get(room.code) !== room) return; // room was destroyed meanwhile
+  const ref = refereeOf(room);
+  if (ref && ref.connected) return; // the host came back meanwhile
+  logger.log(room, 'tournament_host_gone', {});
+  for (const m of [...room.players, ...room.spectators]) {
+    m.roomCode = null;
+    if (m.socket) send(m.socket, { type: 'left_room', reason: 'host_gone' });
+  }
+  rooms.destroy(room.code);
+}
+
+// ---------------- All-bot auto-end (Sensei 2026-11-06) ----------------
+// A multiplayer session with no organic (human, connected) player left
+// is pointless — bots playing alone occupy a pool room. The game ends
+// as a draw (no winner, no stats) once the grace below runs out and
+// the room is emptied. Spectators never count: they only watch.
+// Arona AI never counts (isAI): a room with only Arona + bots is
+// bot-only. A taken-over seat never counts either — its human is gone,
+// even though the seat is still bot-driven.
+function organicPlayers(room) {
+  return room.players.filter((p) => !p.isBot && !p.isAI && !p.takenOver && p.connected);
+}
+
+function checkAllBot(room) {
+  if (!room.isPoolRoom || room.isBotRoom) return;
+  if (room.status !== 'playing') return;
+  if (organicPlayers(room).length > 0) {
+    if (room.allBotTimer) { clearTimeout(room.allBotTimer); room.allBotTimer = null; }
+    if (room.allBotGraceTimer) { clearTimeout(room.allBotGraceTimer); room.allBotGraceTimer = null; }
+    return;
+  }
+  if (room.allBotTimer || room.allBotGraceTimer) return;
+  // No organic player left: 60s grace first (a disconnected human may
+  // rejoin, a voluntary leaver may press Rejoin), then the existing
+  // 15s draw timer. Total 75s — idempotent, never double-armed.
+  const totalSecs = Math.ceil((ALL_BOT_GRACE_MS + ALL_BOT_END_MS) / 1000);
+  broadcast(room, {
+    type: 'chat', from: 'Sistem',
+    text: `Tidak ada pemain lagi — game berakhir seri dalam ${totalSecs} detik kalau tidak ada yang kembali.`,
+  });
+  room.allBotGraceTimer = setTimeout(() => onAllBotGraceExpired(room), ALL_BOT_GRACE_MS);
+  logger.log(room, 'allbot_grace', { secs: Math.ceil(ALL_BOT_GRACE_MS / 1000) });
+}
+
+// The 60s grace ran out with still no organic player: arm the 15s
+// draw timer exactly like before (same broadcast, same timer).
+function onAllBotGraceExpired(room) {
+  room.allBotGraceTimer = null;
+  if (!rooms.get(room.code)) return;
+  if (room.status !== 'playing') return;
+  if (organicPlayers(room).length > 0) return; // someone came back
+  if (room.allBotTimer) return;
+  broadcast(room, {
+    type: 'chat', from: 'Sistem',
+    text: `Tidak ada pemain lagi — game berakhir seri dalam ${Math.ceil(ALL_BOT_END_MS / 1000)} detik.`,
+  });
+  room.allBotTimer = setTimeout(() => endAllBot(room), ALL_BOT_END_MS);
+  logger.log(room, 'allbot_armed', { secs: Math.ceil(ALL_BOT_END_MS / 1000) });
+}
+
+function drawResult(room) {
+  if (room.game === 'chess') return { result: '1/2-1/2', reason: 'semua_bot', winnerColor: null };
+  if (room.game === 'uno') return { winner: -1, reason: 'semua_bot' };
+  if (room.game === 'ludo') return { winner: -1, reason: 'semua_bot' };
+  return { awards: [], reason: 'semua_bot' }; // truth
+}
+
+function endAllBot(room) {
+  room.allBotTimer = null;
+  if (room.allBotGraceTimer) { clearTimeout(room.allBotGraceTimer); room.allBotGraceTimer = null; }
+  if (!rooms.get(room.code)) return;
+  if (room.status !== 'playing') return;
+  if (organicPlayers(room).length > 0) return; // someone came back
+  logger.log(room, 'allbot_end', { reason: 'semua_bot' });
+  const result = drawResult(room);
+  if (room.game === 'chess' && room.chess) room.chess.over = { ...result };
+  if (room.game === 'uno' && room.uno) room.uno.st.over = { ...result };
+  if (room.game === 'ludo' && room.ludo) room.ludo.st.over = { ...result };
+  if (room.game === 'truth') clearTruthBotTimers(room);
+  room.status = 'over';
+  clearTurnTimer(room);
+  broadcast(room, gameOverPayload(room, result));
+  // Opsi B: a pool room is never destroyed — reset it to an empty lobby
+  // for the next players instead (spectators are detached with it; their
+  // client already shows the results panel).
+  if (room.isPoolRoom) resetPoolRoom(room);
+  else rooms.destroy(room.code);
+}
+
 // Start a session with exactly the current room.players as the roster.
+// 2026-11-06 (Sensei): no decision phase — every start is a fresh lobby
+// start, so UNO scores always reset.
 function startSession(room) {
+  // 2026-11-06 (Sensei): a started game is not a lobby — the idle
+  // watchdog stops here and restarts in backToLobby when the game ends.
+  clearRoomIdle(room);
+  // BUG #10 (2026-11-05): a new session starts clean — AFK/permanent-
+  // leave flags from the previous session must not leak into it (a
+  // player who was AFK-taken-over in the previous game would otherwise
+  // start the next game bot-driven from turn 1).
+  for (const p of room.players) { p.takenOver = false; p.leftPermanently = false; p.surrendered = false; p.kicked = false; }
+  // A stale all-bot grace timer from the previous game must not fire
+  // into this one (its fire handler re-checks, but never arm stale).
+  if (room.allBotGraceTimer) { clearTimeout(room.allBotGraceTimer); room.allBotGraceTimer = null; }
+  if (room.allBotTimer) { clearTimeout(room.allBotTimer); room.allBotTimer = null; }
+  // 2026-11-06 (Fase 1): a fresh session id — every log line of this
+  // game carries it, so server and client traces can be matched.
+  room.sessionId = room.code + '-' + Date.now();
+  // Fase 2: a new game may earn coins again — the per-game award
+  // guard (room.coinsAwarded) resets here, nowhere else.
+  room.coinsAwarded = false;
+  room.ready.clear(); // Ready states are consumed by the start
+  rooms.cancelCountdown(room);
   if (room.game === 'uno') {
     // Destroy the old session outright, rebuild a new one on the same
     // room (room ID kept) — the unified starter (2026-11-01, Sensei).
-    startUnoSession(room, { prevRound: room.uno ? room.uno.round : 0 });
+    startUnoSession(room, { resetScores: true });
   } else if (room.game === 'chess') {
     while (room.players.length > 2) moveToSpectators(room, room.players[room.players.length - 1]);
     room.chess = chess.newGame();
+    // Anti-exploit (2026-11-08): server-owned game start for the
+    // coin validator (duration); plies come from history.length - 1.
+    room.chess.startedAt = Date.now();
     room.status = 'playing';
     for (const p of room.players) { p.inSession = true; armTakeover(room, p); }
     startTurnTimer(room);
@@ -679,34 +2091,44 @@ function startSession(room) {
     for (const p of room.players) p.inSession = true;
     const started = startTruthGame(room);
     if (!started.ok) backToLobby(room);
+  } else if (room.game === 'ludo') {
+    // 2026-11-06 (bug Ludo tanpa bot): kursi kosong diisi placeholder
+    // "inactive" (bukan bot) — startLudoSession selalu berhasil selama
+    // minimal 2 manusia; tidak ada lagi "bailed start" ke lobby.
+    if (!startLudoSession(room)) return;
   }
+  // 2026-11-06 (Fase 1): the roster is final here (bots filled in,
+  // seats ordered) — one line describing who plays what.
+  logger.log(room, 'session_start', {
+    game: room.game,
+    seats: room.players.map((p) => ({
+      id: p.id, nickname: p.nickname, seat: p.seat, zoneColor: p.zoneColor || null,
+    })),
+  });
+  // All-bot auto-end (Sensei 2026-11-06): defensive — a session can only
+  // start with humans Ready, but never let one start bot-only.
+  checkAllBot(room);
 }
 
-// Misi 9: "keluar game" mid-session — the player stops playing but
-// STAYS a room member (keluar room is a separate act, see leave_room).
-function quitSessionToSpectator(room, player) {
-  releaseTakeover(room, player);
-  player.inSession = false;
-  if (room.game === 'uno') {
-    // The seat must stay in the roster until the session ends (engine
-    // indexes are seat-based), so the UNO forfeit mechanics apply —
-    // but membership and identity survive, unlike a room departure.
-    forfeitPlayer(room, player.id, true);
-    if (rooms.get(room.code) && room.status === 'playing') sendGameState(room);
-  } else if (room.game === 'chess') {
-    forfeitPlayer(room, player.id, true); // ends the game -> decision phase
-  } else if (room.game === 'truth') {
-    // the truth engine ghosts a departed answerer on its own timers;
-    // the member simply steps out of the session roster
-    moveToSpectators(room, player);
-    if (rooms.get(room.code)) sendGameState(room);
-  }
+// A seat the requester can take back with rejoin_game: their own
+// taken-over, non-surrendered seat in a game still in progress.
+function hasRejoinableSeat(player, code) {
+  const room = rooms.get(code);
+  if (!room || room.status !== 'playing') return false;
+  return room.players.some((p) => p.id === player.id && p.takenOver && !p.surrendered);
 }
+
+// Misi 9: "keluar game" mid-session — REMOVED 2026-11-11 (Sensei):
+// leave_game no longer turns the player into a spectator. It is a
+// voluntary takeover now (see the leave_game case): the seat stays
+// bot-held in the roster and the player leaves the room, able to
+// rejoin with rejoin_game. The function is deleted, not left as dead
+// code — no other caller existed.
 
 // Misi 9: spectators watch; they never act inside the session.
 function mustBePlaying(player) {
   if (player.inSession === false) {
-    sendError(player.socket, 'Kamu sedang menonton — ikut game berikutnya lewat panel keputusan ya');
+    sendError(player.socket, 'Kamu sedang menonton — kalau mau main, masuk room yang slotnya masih available ya');
     return false;
   }
   return true;
@@ -717,11 +2139,19 @@ function mustBePlaying(player) {
 // DESTROYED outright — turn/bot/negate timers cleared, engine state
 // nulled — then a brand-new session is built on the SAME room object
 // (room ID / code kept). Every start path (lobby start, bot-room rematch,
-// decision-phase next session) routes through here, so a restart can
+// lobby rematch) routes through here, so a restart can
 // never inherit stale timers, an armed bot timeout, takeover flags, or
 // half-reset state — the old "sering stuck saat mulai lagi" source.
 // opts: { resetScores } — true only for a fresh lobby start;
 //       { prevRound } — round counter carried across sessions.
+// Lucky UNO seat (2026-12-11, Sensei): the seat index of the player
+// whose verified email is LUCKY_UNO_EMAIL, or -1 when that account
+// is not in the room. Room.players is seat-indexed after
+// shuffleSeats, so the array index IS the seat.
+function luckyUnoSeat(room) {
+  return room.players.findIndex((p) => p && p.email === LUCKY_UNO_EMAIL);
+}
+
 function startUnoSession(room, opts) {
   opts = opts || {};
   // --- teardown: destroy the session, keep the room ---
@@ -733,7 +2163,7 @@ function startUnoSession(room, opts) {
   rooms.shuffleSeats(room); // UNO: seat order reshuffled every session (Misi 2)
   const n = room.players.length;
   room.uno = {
-    st: uno.newGame(n, { mode: room.unoMode || 'normal', unlimited: !!room.unoUnlimited }),
+    st: uno.newGame(n, { mode: room.unoMode || 'normal', unlimited: !!room.unoUnlimited, luckySeat: luckyUnoSeat(room) }),
     active: new Array(n).fill(true),
     round: (opts.prevRound || 0) + 1,
     startedAt: Date.now(),
@@ -750,33 +2180,75 @@ function startUnoSession(room, opts) {
   scheduleBotIfNeeded(room);
 }
 
-function handleStartGame(player, room, data) {
-  if (room.hostId !== player.id) { sendError(player.socket, 'Hanya pembuat room yang bisa mulai'); return; }
-  if (room.status !== 'lobby') { sendError(player.socket, 'Game sudah berjalan'); return; }
-  if (room.game === 'uno') {
-    if (room.players.length < 2) { sendError(player.socket, 'UNO butuh minimal 2 pemain'); return; }
-    room.unoMode = (data && data.mode) || 'normal';
-    room.unoUnlimited = !!(data && data.unlimited);
-    startUnoSession(room, { resetScores: true });
-    return;
+// Start a Ludo session (Sensei 2026-11-05, fix QC Bug #2): the engine is
+// always 4 seats, so a multiplayer room with 2-3 humans gets bot fillers
+// for the empty seats (same names as the solo bot room). Extra members
+// beyond 4 watch as spectators. Bots are session fillers: removed and
+// re-created every game, never room members.
+function startLudoSession(room) {
+  for (const p of [...room.players]) {
+    if (p.isBot) { rooms.removePlayer(room, p.id); players.delete(p.id); }
   }
-  if (room.game === 'chess') {
-    if (room.players.length < 2) { sendError(player.socket, 'Tunggu lawan masuk dulu'); return; }
-    // Misi 9: a chess session is always exactly 2 — extra room members
-    // watch this session and can rotate in at the next decision phase.
-    while (room.players.length > 2) moveToSpectators(room, room.players[room.players.length - 1]);
-    room.chess = chess.newGame();
-    room.status = 'playing';
-  } else if (room.game === 'truth') {
-    if (room.players.length < 2) { sendError(player.socket, 'Truth butuh minimal 2 pemain'); return; }
-    const started = startTruthGame(room);
-    if (!started.ok) sendError(player.socket, started.error);
-    return;
+  while (room.players.length > 4) moveToSpectators(room, room.players[room.players.length - 1]);
+  // 2026-11-06 (Sensei): lobby zone colors — the engine colors seats by
+  // index (red 0, green 1, yellow 2, blue 3), so seat the players in
+  // color order and fill the leftover colors with same-color bots.
+  const COLOR_ORDER = ['red', 'green', 'yellow', 'blue'];
+  const BOT_NAMES = ['Komputer Merah', 'Komputer Hijau', 'Komputer Kuning', 'Komputer Biru'];
+  const seated = new Array(4).fill(null);
+  const activeColors = [];
+  for (const p of [...room.players]) {
+    const i = COLOR_ORDER.indexOf(p.zoneColor);
+    if (i < 0 || seated[i]) { moveToSpectators(room, p); continue; }
+    seated[i] = p;
   }
-  for (const p of room.players) armTakeover(room, p); // Misi 4C
-  startTurnTimer(room);
-  sendGameState(room);
+  for (let i = 0; i < 4; i++) {
+    if (seated[i]) { activeColors.push(COLOR_ORDER[i]); continue; }
+    // 2026-11-06 (Sensei, bug: Ludo tanpa bot 2 pemain tidak start):
+    // bot fill off — kursi kosong diisi placeholder "inactive", BUKAN
+    // bot. Placeholder menjaga room.players tetap seat-indexed (seat =
+    // color index) supaya room.players[st.turn] + snapshot konsisten,
+    // tapi disaring dari daftar pemain yang dikirim ke klien
+    // (lobbySnapshot + gameSnapshot) dan tidak pernah dapat giliran
+    // (engine skip via active seats) maupun AFK takeover.
+    if (room.fillBots === false) {
+      seated[i] = {
+        id: 'empty-' + COLOR_ORDER[i] + '-' + room.code,
+        nickname: '', inactive: true, isBot: false, socket: null,
+        roomCode: room.code, seat: i, connected: false, active: false,
+        zoneColor: COLOR_ORDER[i],
+      };
+      continue;
+    }
+    const bp = {
+      id: 'bot-' + crypto.randomUUID(),
+      nickname: BOT_NAMES[i],
+      isBot: true, socket: null, roomCode: room.code, seat: i, connected: true, active: true,
+      zoneColor: COLOR_ORDER[i],
+    };
+    players.set(bp.id, bp);
+    seated[i] = bp;
+    activeColors.push(COLOR_ORDER[i]);
+  }
+  room.players = seated;
+  room.players.forEach((p, idx) => { p.seat = idx; });
+  // 2026-11-06 (Sensei, P5): session start time — live timer + final duration.
+  // Ludo Jahat (Sensei 2026-11-09, Part 4): the room mode rides into the
+  // engine — 'normal' plays classic Ludo, 'jahat' enables attack blocks.
+  room.ludo = { st: ludo.newGame(activeColors, room.ludoMode || 'normal'), startedAt: Date.now(), rolls: 0, cards: cards.newCards() }; // rolls: anti-exploit coin validator (turns)
+  room.status = 'playing';
+  for (const p of room.players) { p.inSession = true; if (!p.inactive) armTakeover(room, p); }
+  // ludoSync (bukan manual startTurnTimer+sendGameState): it also arms
+  // the AFK timer for the first turn player (caught by ludo_server test).
+  ludoSync(room);
+  return true;
 }
+
+// Opsi B: handleStartGame dihapus — tidak ada lagi tombol "Mulai Main"
+// milik host. Dealer memulai game lewat dealerStartGame() (countdown
+// 5 detik setelah semua Ready) yang memanggil startSession(room,
+// { fresh: true }). Mode UNO dibaca dari room.unoMode/room.unoUnlimited
+// yang sudah diatur leader di lobby via 'set_uno_mode'.
 
 function countPieces(board) {
   let n = 0;
@@ -822,7 +2294,7 @@ function afterChessMove(room, r, meta) {
     sendGameState(room);
     broadcast(room, gameOverPayload(room, { ...r.status, winnerColor }));
     personaResultLine(room, winnerColor);
-    enterDecision(room);
+    endToLobby(room);
   } else {
     startTurnTimer(room);
     sendGameState(room);
@@ -1035,6 +2507,33 @@ function runChessTakeoverTurn(room) {
 
 // Shared tail of a successful UNO play (human or bot): scoring on a win,
 // otherwise advance the turn and broadcast the new state + engine events.
+// 2026-11-06 (Sensei): deck-exhausted draw — the engine ends the game
+// (st.over set, reason 'deck_habis') from drawCard. Any UNO path that
+// observes a freshly-set st.over must run the same game-over flow as a
+// normal win: score once, bank it, broadcast, back to lobby. The
+// room.status guard makes it safe to call after afterUnoPlay too.
+function unoFinishIfOver(room, events) {
+  const u = room.uno;
+  if (!u || !u.st.over || room.status !== 'playing') return false;
+  clearTurnTimer(room);
+  clearNegateTimer(room);
+  const scoring = uno.scoreRound(u.st);
+  u.st.over.scoring = scoring;
+  scoring.scores.forEach((s, i) => {
+    const p = room.players[i];
+    if (p) room.scoreBoard[p.id] = (room.scoreBoard[p.id] || 0) + s;
+  });
+  room.status = 'over';
+  const payload = gameOverPayload(room, u.st.over);
+  // Draw: no single winner — top scorer is the fewest-cards player.
+  const top = scoring.ranking[0];
+  payload.points = top ? top.score : 0;
+  if (events && events.length) payload.events = events;
+  broadcast(room, payload);
+  endToLobby(room);
+  return true;
+}
+
 function afterUnoPlay(room, player, r) {
   const u = room.uno;
   clearTurnTimer(room);
@@ -1057,7 +2556,7 @@ function afterUnoPlay(room, player, r) {
     if (note) payload.note = note;
     if (r.events && r.events.length) payload.events = r.events;
     broadcast(room, payload);
-    enterDecision(room);
+    endToLobby(room);
     return;
   }
   if (r.gameOver) {
@@ -1076,7 +2575,7 @@ function afterUnoPlay(room, player, r) {
     payload.points = scoring.scores[u.st.over.winner];
     if (r.events && r.events.length) payload.events = r.events;
     broadcast(room, payload);
-    enterDecision(room);
+    endToLobby(room);
     return;
   }
   if (r.finished) {
@@ -1113,6 +2612,48 @@ function clearNegateTimer(room) {
   room.giftEndsAt = null;
 }
 
+// Misi 10 window expiry, extracted (Sensei 2026-11-21, Tournament
+// Fase 2): the tournament resume path re-arms the same expiry after a
+// pause, so the body lives here instead of inside an anonymous
+// setTimeout closure.
+function expireNegateWindow(room) {
+  room.negateTimer = null;
+  room.negateEndsAt = null;
+  if (!rooms.get(room.code) || room.status !== 'playing' || !room.uno) return;
+  // BUG #3 (2026-11-07): the turn timer was cleared when the window
+  // opened, so it must be re-armed here even when the window was
+  // already closed by another path (closeNegateWindow false) — the
+  // old code re-armed only on truthy and left the game timer-less.
+  uno.closeNegateWindow(room.uno.st);
+  unoFixTurn(room);
+  startTurnTimer(room);
+  sendGameState(room);
+  scheduleBotIfNeeded(room);
+}
+
+function expireGiftPhase(room) {
+  room.negateTimer = null;
+  room.giftEndsAt = null;
+  if (!rooms.get(room.code) || room.status !== 'playing' || !room.uno) return;
+  const rr = uno.resolveGiftTimeout(room.uno.st);
+  sendGameState(room);
+  if (rr.events) broadcast(room, { type: 'uno_events', events: rr.events });
+  unoFixTurn(room);
+  startTurnTimer(room);
+  sendGameState(room);
+  scheduleBotIfNeeded(room);
+}
+
+function armNegateTimer(room, ms) {
+  room.negateEndsAt = Date.now() + ms;
+  room.negateTimer = setTimeout(() => expireNegateWindow(room), ms);
+}
+
+function armGiftTimer(room, ms) {
+  room.giftEndsAt = Date.now() + ms;
+  room.negateTimer = setTimeout(() => expireGiftPhase(room), ms);
+}
+
 function openNegateWindowFlow(room) {
   const u = room.uno;
   if (!u || !u.st.negateWindow) return;
@@ -1130,18 +2671,7 @@ function openNegateWindowFlow(room) {
     }
   }
   // no bot negated: humans get the 5-second window
-  room.negateEndsAt = Date.now() + 5000;
-  room.negateTimer = setTimeout(() => {
-    room.negateTimer = null;
-    room.negateEndsAt = null;
-    if (!rooms.get(room.code) || room.status !== 'playing' || !room.uno) return;
-    if (uno.closeNegateWindow(room.uno.st)) {
-      unoFixTurn(room);
-      startTurnTimer(room);
-      sendGameState(room);
-      scheduleBotIfNeeded(room);
-    }
-  }, 5000);
+  armNegateTimer(room, 5000);
 }
 
 function afterNegatePlayed(room, player, r) {
@@ -1176,19 +2706,7 @@ function afterNegatePlayed(room, player, r) {
     scheduleBotIfNeeded(room);
     return;
   }
-  room.giftEndsAt = Date.now() + 10000;
-  room.negateTimer = setTimeout(() => {
-    room.negateTimer = null;
-    room.giftEndsAt = null;
-    if (!rooms.get(room.code) || room.status !== 'playing' || !room.uno) return;
-    const rr = uno.resolveGiftTimeout(room.uno.st);
-    sendGameState(room);
-    if (rr.events) broadcast(room, { type: 'uno_events', events: rr.events });
-    unoFixTurn(room);
-    startTurnTimer(room);
-    sendGameState(room);
-    scheduleBotIfNeeded(room);
-  }, 10000);
+  armGiftTimer(room, 10000);
 }
 
 function handleUnoNegate(player, room, data) {
@@ -1282,6 +2800,8 @@ function handleUnoDraw(player, room) {
     sendError(player.socket, msgs[r.error] || 'Tidak bisa ambil kartu');
     return;
   }
+  // 2026-11-06 (Sensei): deck-exhausted draw — drawCard ended the game.
+  if (unoFinishIfOver(room, r.events)) return;
   clearTurnTimer(room);
   unoFixTurn(room);
   startTurnTimer(room);
@@ -1308,9 +2828,10 @@ function handleUnoNewRound(player, room) {
   if (room.game !== 'uno' || room.status !== 'over' || !room.uno) {
     sendError(player.socket, 'Belum ada ronde yang selesai'); return;
   }
-  // Misi 9: multiplayer rooms decide the next round together instead
+  // 2026-11-06 (Sensei): no decision phase — a multiplayer rematch is
+  // decided in the room lobby (Ready loop), never from here.
   if (!room.isBotRoom) {
-    sendError(player.socket, 'Ronde berikutnya diputuskan lewat panel keputusan ya');
+    sendError(player.socket, 'Ronde berikutnya diputuskan di lobby room ya');
     return;
   }
   // keluarkan pemain yang sudah tidak aktif, rapatkan seat
@@ -1344,6 +2865,10 @@ function truthSetTimer(room, ms, fn) {
   clearTurnTimer(room);
   room.deadline = Date.now() + ms;
   room.timer = setTimeout(() => { room.timer = null; fn(); }, ms);
+  // Tournament pause (Sensei 2026-11-21): remember the stage
+  // callback so a paused truth game can resume with the same stage
+  // and its remaining time.
+  room.truthTimerFn = fn;
 }
 
 function mcSay(room, text) { broadcast(room, { type: 'chat', from: 'MC', text }); }
@@ -1386,7 +2911,7 @@ function startTruthGame(room) {
     totalQuestions: s.totalQuestions === null ? undefined : s.totalQuestions,
   });
   if (!r.ok) return r;
-  room.truth = { st: r.state, mc: room.players.filter((p) => !p.isBot).length < 3 };
+  room.truth = { st: r.state, mc: room.players.filter((p) => !p.isBot).length < 3, startedAt: Date.now() }; // startedAt: anti-exploit coin validator (duration)
   room.status = 'playing';
   for (const p of room.players) armTakeover(room, p); // Misi 4C
   room.truthStage = 'spin';
@@ -1445,7 +2970,7 @@ function truthOnTurnClosed(room, events) {
   emitTruthEvents(room, events);
   if (finished) {
     broadcast(room, gameOverPayload(room, { awards: room.truth.st.awards }));
-    enterDecision(room);
+    endToLobby(room);
     return;
   }
   truthSetTimer(room, TRUTH_TIMING.spin, () => truthOpenAsk(room));
@@ -1461,10 +2986,18 @@ function truthGuard(player, room) {
 
 function handleTruthSetRules(player, room, data) {
   if (room.game !== 'truth') { sendError(player.socket, 'Ini bukan room Truth'); return; }
-  if (room.hostId !== player.id) { sendError(player.socket, 'Hanya pembuat room yang bisa set aturan'); return; }
+  // Tournament (Sensei 2026-11-21, keputusan no. 5): the rules are
+  // LOCKED since the room was created.
+  if (room.isTournament) { sendError(player.socket, 'Aturan turnamen terkunci sejak room dibuat'); return; }
+  if (room.leaderId !== player.id) { sendError(player.socket, 'Hanya leader room yang bisa set aturan'); return; }
   if (room.status !== 'lobby') { sendError(player.socket, 'Aturan hanya bisa diubah di lobby'); return; }
   if (data.totalQuestions !== undefined) room.truthSettings.totalQuestions = data.totalQuestions;
   if (data.explicitMode !== undefined) room.truthSettings.explicitMode = data.explicitMode;
+  // Opsi B: changing a setting resets everyone's Ready (a setting
+  // change must never trap players into a game they did not agree to)
+  // and cancels a running countdown.
+  room.ready.clear();
+  rooms.cancelCountdown(room);
   sendLobby(room);
 }
 
@@ -1573,7 +3106,17 @@ function scheduleTruthBots(room) {
       const delay = Math.min(2000 + Math.random() * 2000, TRUTH_TIMING.answer * 0.4);
       truthBotLater(room, delay, () => {
         const r = truth.submitAnswer(st, ans.id, bot.pickTruthAnswer());
-        if (r.ok) enterTruthReact(room, r.events);
+        if (r.ok) { enterTruthReact(room, r.events); return; }
+        // BUG #3 (2026-11-07): a failed bot answer must not idle the
+        // game until the 120s timeout — retry once while the same
+        // answerer is still waited on.
+        if (room.truth && room.status === 'playing' && st.phase === 'answering'
+          && st.current && st.current.answererId === ans.id) {
+          truthBotLater(room, 2000, () => {
+            const r2 = truth.submitAnswer(st, ans.id, bot.pickTruthAnswer());
+            if (r2.ok) enterTruthReact(room, r2.events);
+          });
+        }
       });
     }
     return;
@@ -1638,7 +3181,9 @@ function runBotTurn(room) {
     afterUnoPlay(room, p, { ...playAct.r, events });
     return;
   }
-  // draw-only turn (took the pile / drew a card, maybe passed)
+  // draw-only turn (took the pile / drew a card, maybe passed).
+  // 2026-11-06 (Sensei): a bot draw can exhaust the deck — end as a draw.
+  if (unoFinishIfOver(room, events)) return;
   clearTurnTimer(room);
   unoFixTurn(room);
   startTurnTimer(room);
@@ -1652,6 +3197,7 @@ function teardownBotRoom(room) {
   if (room.botTimer) { clearTimeout(room.botTimer); room.botTimer = null; }
   clearNegateTimer(room);
   clearTruthBotTimers(room);
+  clearAllLudoAfk(room);
   for (const p of [...room.players]) {
     if (p.isBot) { rooms.removePlayer(room, p.id); players.delete(p.id); }
   }
@@ -1665,159 +3211,60 @@ function teardownBotRoom(room) {
 function ludoBotThinkMs() {
   const fixed = parseInt(process.env.LUDO_BOT_THINK_MS || '', 10);
   if (Number.isFinite(fixed) && fixed >= 0) return fixed;
-  // 2.2s pauses so phase/action transitions are clear (Sensei 2026-11-03).
-  return 2200;
+  return 1500; // 1.5s between bot actions (Sensei 2026-11-04)
 }
-function ludoAnnounce(room, text, cardKind) {
-  broadcast(room, { type: 'ludo_announce', text, cardKind: cardKind || null });
-  // Persistent action log (Sensei 2026-11-03): kept in state so late
-  // joiners and re-renders see the full history.
-  const st = room.ludo && room.ludo.st;
-  if (st) {
-    st.log.push({ text, cardKind: cardKind || null, t: Date.now() });
-    if (st.log.length > 50) st.log = st.log.slice(-50);
-  }
+function ludoAnnounce(room, text) {
+  broadcast(room, { type: 'ludo_announce', text });
+}
+// Ludo cards: public card-use / draw banners (Sensei 2026-11-10).
+// Pushed as animation events so the client plays them IN ORDER —
+// after the attack/capture they answer, never before. The draw
+// banner carries ONLY the category (defense/booster): the face stays
+// private to the drawing player. The use banner carries the card id
+// so the client can show its SVG visual next to the text.
+function pushCardAnnounce(room, seat, card, kind) {
+  const name = dispName(room.players[seat]);
+  const text = kind === 'defense'
+    ? `${name} defense dengan kartu ${cards.CARD_NAMES[card]}!`
+    : `${name} memakai kartu ${cards.CARD_NAMES[card]}!`;
+  ludo.pushAnim(room.ludo.st, { kind: 'card_announce', player: seat, card, text });
+}
+function pushCardDrawAnnounce(room, seat, card) {
+  const category = cards.isDefense(card) ? 'defense' : 'booster';
+  ludo.pushAnim(room.ludo.st, {
+    kind: 'card_announce', player: seat, category,
+    text: `${dispName(room.players[seat])} dapat kartu ${category}!`,
+  });
 }
 function ludoSync(room) {
   if (!room.ludo || room.ludo.st.over) return;
-  const st = room.ludo.st;
-  // Ceremony phases ('end'/'standby') are broadcast-only; the phase
-  // timer drives the next beat. No turn timer, no bot during them.
-  if (st.phase === 'end' || st.phase === 'standby') {
-    sendGameState(room);
-    return;
-  }
-  // Confirm stopper: broadcast, auto-confirm for bots, 30s idle for humans.
-  if (st.phase === 'confirm') {
-    sendGameState(room);
-    ludoEnsureConfirmBot(room);
-    ludoArmIdleTakeover(room);
-    return;
-  }
   startTurnTimer(room);
   sendGameState(room);
   scheduleLudoBot(room);
-  ludoArmIdleTakeover(room);
-}
-// Idle takeover (Sensei 2026-11-03): if the current human actor sends
-// no game action for 30s, a bot takes over their seat so the game
-// keeps running. The 60s turn timer stays as a safety net. Takeover
-// is permanent for the game (the human can keep watching).
-const LUDO_IDLE_TAKEOVER_MS = 30 * 1000;
-function ludoArmIdleTakeover(room) {
-  if (room.ludo.idleTimer) { clearTimeout(room.ludo.idleTimer); room.ludo.idleTimer = null; }
-  const st = room.ludo && room.ludo.st;
-  if (room.game !== 'ludo' || room.status !== 'playing' || !st || st.over) return;
-  if (!['roll', 'move', 'attack', 'defense', 'swap', 'confirm'].includes(st.phase)) return;
-  const actor = (st.phase === 'defense' && st.pendingDefense) ? st.pendingDefense.defender : st.turn;
-  const p = room.players[actor];
-  if (!p || p.isBot || p.takenOver || !p.connected) return;
-  room.ludo.idleTimer = setTimeout(() => {
-    room.ludo.idleTimer = null;
-    if (rooms.get(room.code) !== room || room.status !== 'playing') return;
-    const s2 = room.ludo && room.ludo.st;
-    if (!s2 || s2.over) return;
-    const a2 = (s2.phase === 'defense' && s2.pendingDefense) ? s2.pendingDefense.defender : s2.turn;
-    if (a2 !== actor) return; // turn moved on; the fresh sync re-armed
-    const p2 = room.players[a2];
-    if (!p2 || p2.isBot || p2.takenOver || !p2.connected) return;
-    p2.takenOver = true;
-    ludoAnnounce(room, `${p2.nickname} tidak aktif selama 30 detik — diambil alih bot! 🤖`);
-    ludoSync(room); // actor is now a bot: disarms idle, schedules bot play
-  }, LUDO_IDLE_TAKEOVER_MS);
-}
-function clearLudoPhaseTimer(room) {
-  if (room.ludoPhaseTimer) { clearTimeout(room.ludoPhaseTimer); room.ludoPhaseTimer = null; }
-}
-// Client animation times (must match public/app.js: LUDO_STEP_MS=280,
-// LUDO_DICE_MS_OTHER=800). The turn ceremony waits for the client's
-// animation to finish before passing the turn, so animations never
-// overlap the next player's turn (Sensei 2026-11-03).
-const LUDO_ANIM_STEP_MS = 280;
-const LUDO_ANIM_DICE_MS = 800;
-const LUDO_ANIM_CAPTURE_MS = 1000;
-// TURN phase machine driver (Sensei 2026-11-03). A finished turn gets
-// visible beats: 'end' (finisher's turn closes) -> 'confirm' (turn
-// holder clicks confirm; others see "...") -> 'standby' (next player's
-// turn opens) -> 'roll' (action begins). Each beat is broadcast so
-// phase transitions are clear and never overlap logic.
-// animMs: estimated client animation time for the last action; the
-// 'end' beat lasts long enough for it to finish.
-// noMove: the turn ended with no legal moves (different confirm text).
-function ludoTurnTransition(room, animMs, noMove) {
-  const st = room.ludo && room.ludo.st;
-  if (!st || st.over) return;
-  clearLudoPhaseTimer(room);
-  clearTurnTimer(room); // previous player's 60s countdown stops here
-  if (room.ludo.confirmTimer) { clearTimeout(room.ludo.confirmTimer); room.ludo.confirmTimer = null; }
-  st.phase = 'end';
-  st.pendingConfirm = { noMove: !!noMove };
-  ludoSync(room); // 'end' beat
-  const endMs = Math.max(800, animMs || 800);
-  room.ludoPhaseTimer = setTimeout(() => {
-    room.ludoPhaseTimer = null;
-    if (rooms.get(room.code) !== room) return; // room destroyed meanwhile
-    const s2 = room.ludo && room.ludo.st;
-    if (!s2 || s2.over || s2.phase !== 'end') return;
-    // Confirm stopper (Sensei 2026-11-03): the turn holder must click
-    // confirm before the turn passes. Bots auto-confirm via ludoSync.
-    s2.phase = 'confirm';
-    ludoSync(room);
-  }, endMs);
-}
-// The turn holder confirmed (human click or bot auto). Pass the turn.
-function ludoConfirmPass(room) {
-  const st = room.ludo && room.ludo.st;
-  if (!st || st.over || st.phase !== 'confirm') return;
-  st.pendingConfirm = null;
-  if (room.ludo.confirmTimer) { clearTimeout(room.ludo.confirmTimer); room.ludo.confirmTimer = null; }
-  clearLudoPhaseTimer(room);
-  const before = st.turn;
-  ludo.endTurn(st); // turn=next, phase='roll' (engine primitive)
-  if (st.turn !== before) ludo.tickBlockCooldown(st);
-  st.phase = 'standby'; // override: 'standby' beat before action
-  ludoSync(room);
-  room.ludoPhaseTimer = setTimeout(() => {
-    room.ludoPhaseTimer = null;
-    if (rooms.get(room.code) !== room) return;
-    const s3 = room.ludo && room.ludo.st;
-    if (!s3 || s3.over || s3.phase !== 'standby') return;
-    s3.phase = 'roll';
-    ludoSync(room); // starts turn timer, schedules bot
-  }, 800);
-}
-// Bots never click: auto-confirm after a readable beat.
-function ludoEnsureConfirmBot(room) {
-  const st = room.ludo && room.ludo.st;
-  if (!st || st.phase !== 'confirm' || room.ludo.confirmTimer) return;
-  const p = room.players[st.turn];
-  if (!seatDriven(p)) return;
-  room.ludo.confirmTimer = setTimeout(() => {
-    room.ludo.confirmTimer = null;
-    if (rooms.get(room.code) !== room || room.status !== 'playing') return;
-    ludoConfirmPass(room);
-  }, 1500);
+  // AFK (Sensei 2026-11-05): clear stale timers, arm 30s for the human
+  // whose turn it is (multiplayer Ludo only; bot rooms skip this).
+  clearAllLudoAfk(room);
+  const cur = room.players[room.ludo.st.turn];
+  if (cur && !cur.isBot && !room.isBotRoom) armLudoAfk(room, cur);
 }
 function ludoFinish(room) {
   const st = room.ludo.st;
   room.status = 'over';
   clearTurnTimer(room);
-  clearLudoPhaseTimer(room);
-  if (room.ludo.idleTimer) { clearTimeout(room.ludo.idleTimer); room.ludo.idleTimer = null; }
-  if (room.ludo.confirmTimer) { clearTimeout(room.ludo.confirmTimer); room.ludo.confirmTimer = null; }
+  clearAllLudoAfk(room);
+  // A defense prompt must not fire after the game is over.
+  if (room.ludo.cards) cards.clearDefenseTimer(room.ludo.cards);
   broadcast(room, gameOverPayload(room, { winner: st.winner, reason: 'ludo' }));
+  // Bug #14 (2026-11-06): a finished Ludo room must return to its lobby
+  // like every other game — without this the pool room stays 'over',
+  // disappears from the room list and can never start a new game.
+  endToLobby(room);
 }
 function scheduleLudoBot(room) {
   if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo || room.ludo.st.over) return;
   if (room.botTimer) return;
-  // Defense belongs to the defender, not the attacker: the engine
-  // turn stays with the attacker during a defense, so scheduling
-  // must key on the defender in that phase (otherwise a bot
-  // defender behind a human attacker is never scheduled, and a
-  // bot attacker would auto-play a human defender's defense).
   const st = room.ludo.st;
-  const actor = (st.phase === 'defense' && st.pendingDefense) ? st.pendingDefense.defender : st.turn;
-  const p = room.players[actor];
+  const p = room.players[st.turn];
   if (!seatDriven(p)) return;
   room.botTimer = setTimeout(() => {
     room.botTimer = null;
@@ -1825,696 +3272,783 @@ function scheduleLudoBot(room) {
     ludoBotStep(room);
   }, ludoBotThinkMs());
 }
+// Classic Ludo post-move: the engine already pushed move/capture/home
+// animation events; just advance the flow and sync.
 function ludoAfterMove(room, moveResult) {
   const st = room.ludo.st;
-  const seat = st.turn;
-  st.drawBurned = null; // one-shot burn notice consumed
-  if (st.over) { ludoFinish(room); return; }
-  if (moveResult.landedSkill) {
-    const abs = ludo.absOf(seat, moveResult.move.to);
-    const cooled = abs !== null && st.blockCooldown[abs];
-    if (!cooled && st.deck.length) {
-      // Sensei 2026-11-03: manual draw ceremony. The card is NOT drawn
-      // yet; the player clicks to draw in the ceremony popup.
-      st.phase = 'draw';
-      st.pendingDrawCeremony = { stage: 'prompt', card: null, moveResult, abs };
-      room.ludo.lastMove = moveResult;
-      ludoSync(room);
-      return;
-    }
-  }
+  // Ludo cards: a doubled six never grants an extra roll (a capture
+  // or home entry from the same move still does). The engine already
+  // decided 'extra' from st.dice, so read the six before it runs.
+  const boosterSix = !!room.ludo.boosterDoubled && st.dice === 6;
+  room.ludo.boosterDoubled = false;
   const flow = ludo.afterMoveFlow(st, moveResult);
-  if (flow.over) { ludoFinish(room); return; }
-  if (flow.endTurn) {
-    // Wait for the move/capture animation before passing the turn.
-    const steps = moveResult.move ? Math.abs(moveResult.move.to - moveResult.move.from) : 0;
-    const animMs = steps * LUDO_ANIM_STEP_MS
-      + (moveResult.captured && moveResult.captured.length ? LUDO_ANIM_CAPTURE_MS : 0) + 400;
-    ludoTurnTransition(room, animMs);
+  if (flow.over) {
+    // Send the final board + win animation BEFORE the game-over modal;
+    // ludoSync would refuse once st.over is set, so send directly.
+    sendGameState(room);
+    ludoFinish(room);
     return;
   }
-  ludoSync(room);
-}
-// Draw ceremony (Sensei 2026-11-03): player manually draws the card.
-function doLudoDraw(room) {
-  const st = room.ludo.st;
-  const c = st.pendingDrawCeremony;
-  if (st.phase !== 'draw' || !c || c.stage !== 'prompt' || st.over) {
-    return { ok: false, error: 'tidak ada draw yang menunggu' };
+  if (boosterSix && !moveResult.captured.length && !moveResult.enteredHome) {
+    // The doubled six's extra roll is consumed: wait for Next instead.
+    st.phase = ludo.PHASE_NEXT;
   }
-  const card = ludo.drawCard(st);
-  if (!card) return { ok: false, error: 'deck kosong' };
-  ludo.startBlockCooldown(st, c.abs);
-  c.stage = 'reveal';
-  c.card = card;
-  ludoAnnounce(room, `${dispName(room.players[st.turn])} draw kartu ${ludo.CARD_DEFS[card.kind].name}.`, card.kind);
-  ludoSync(room);
-  return { ok: true, card };
-}
-// Close the draw ceremony popup. Routes the card: attack (use or burn),
-// else hand or swap.
-function doLudoDrawClose(room) {
-  const st = room.ludo.st;
-  const c = st.pendingDrawCeremony;
-  if (st.phase !== 'draw' || !c || c.stage !== 'reveal' || !c.card || st.over) {
-    return { ok: false, error: 'tidak ada hasil draw yang menunggu' };
-  }
-  const seat = st.turn;
-  const player = room.players[seat];
-  const card = c.card;
-  const moveResult = c.moveResult;
-  st.pendingDrawCeremony = null;
-  if (card.group === 'attack') {
-    // Sensei 2026-11-03: attack MUST be used now if usable; if not,
-    // it burns back to the deck with a message.
-    if (!ludo.isAttackUsable(st, seat, card)) {
-      ludo.returnHangus(st, card);
-      ludoAnnounce(room, `${ludo.CARD_DEFS[card.kind].name} tidak ada kondisi yang bisa dipakai — kembali ke deck.`, card.kind);
-      // Signal the client to show the burn message.
-      st.drawBurned = { kind: card.kind, name: ludo.CARD_DEFS[card.kind].name, t: Date.now() };
-      const flow = ludo.afterMoveFlow(st, moveResult);
-      if (flow.over) { ludoFinish(room); return { ok: true, burned: true }; }
-      if (flow.endTurn) { ludoTurnTransition(room, 800); return { ok: true, burned: true }; }
-      ludoSync(room);
-      return { ok: true, burned: true };
-    }
-    st.phase = 'attack';
-    st.pendingAttack = { kind: card.kind, attacker: seat, card };
-    ludoSync(room);
-    return { ok: true };
-  }
-  if (st.players[seat].hand.length < ludo.MAX_HAND) {
-    st.players[seat].hand.push(card);
-  } else {
-    st.phase = 'swap';
-    st.pendingDraw = { player: seat, card };
-    ludoSync(room);
-    return { ok: true };
-  }
-  const flow = ludo.afterMoveFlow(st, moveResult);
-  if (flow.over) { ludoFinish(room); return { ok: true }; }
-  if (flow.endTurn) { ludoTurnTransition(room, 800); return { ok: true }; }
-  ludoSync(room);
-  return { ok: true };
-}
-function ludoContinueAfterAttack(room) {
-  const st = room.ludo.st;
-  const moveResult = room.ludo.lastMove || { captured: [], enteredHome: false };
-  room.ludo.lastMove = null;
-  st.pendingAttack = null;
-  st.pendingDefense = null;
-  const flow = ludo.afterMoveFlow(st, moveResult);
-  if (flow.over) { ludoFinish(room); return; }
-  // Attack/defense popups take a beat to dismiss on the client.
-  if (flow.endTurn) { ludoTurnTransition(room, 1200); return; }
   ludoSync(room);
 }
 function doLudoRoll(room) {
   const st = room.ludo.st;
-  if (st.phase !== 'roll' || st.over) return { ok: false, error: 'bukan waktunya kocok' };
+  if (st.phase !== ludo.PHASE_ROLL || st.over) return { ok: false, error: 'bukan waktunya kocok' };
+  // Ludo cards (Sensei 2026-11-10): a booster re-roll must not eat
+  // the draw/use banners pushed just before it — keep them.
+  ludo.clearAnim(st, ['card_announce']);
   st.lastRoll = null; // stale roll from a previous turn must not linger
-  st.dice = ludo.rollDice(st);
+  const real = ludo.rollDice(st);
+  // Ludo Jahat (Sensei 2026-11-09, Part 4; rework 2026-11-10): the
+  // picked poison target rolls the real dice (lucky-dice odds
+  // included) but PLAYS the halved value — effective for everything
+  // (no base exit on a poisoned 6, no extra roll, sixCount never
+  // rises). Other debuffed seats only lose 20% six chance (rollDice)
+  // and play their roll as-is. The client shows real first, then
+  // the halved value (realValue rides the dice event).
+  st.realDice = real;
+  st.dice = st.poisonHalved[st.turn] > 0 ? ludo.poisonedRoll(real) : real;
+  // Anti-exploit (2026-11-08): server-side roll counter for the coin
+  // validator (turns). Every roll counts — human and bot alike, and
+  // even a roll with no legal move (the dice was still cast).
+  room.ludo.rolls = (room.ludo.rolls || 0) + 1;
   if (st.dice === 6) st.sixCount += 1;
+  // Ludo cards: a Booster x2 roll doubles AFTER poison halving, and
+  // sixCount only ever rises on the REAL (pre-double) six — a doubled
+  // 6 is not a six for the cap or the extra roll (see ludoAfterMove).
+  let doubled = false;
+  const cd = room.ludo.cards;
+  if (cd && cd.boosterArmed && cd.boosterArmed.seat === st.turn) {
+    cd.boosterArmed = null;
+    st.dice = st.dice * 2;
+    room.ludo.boosterDoubled = true;
+    doubled = true;
+  }
   st.steps = st.dice;
-  st.playerRolls[st.turn] = st.dice; // yard dice shows each player's last roll
-  st.neutralUsed = false;
-  st.phase = 'move';
-  // Strict micro-sequence (Sensei 2026-11-03): if the roller holds a
-  // booster (neutral) card, they MUST answer "mau booster tidak?"
-  // before moving. The gate lifts on ludo_booster_decide.
-  const hand = st.players[st.turn].hand || [];
-  st.boosterDecisionPending = hand.some((c) => c.group === 'neutral');
+  st.playerRolls[st.turn] = st.dice; // each yard dice shows its player's last roll
+  ludo.pushAnim(st, {
+    kind: 'dice', player: st.turn, value: st.dice,
+    realValue: st.realDice !== st.dice ? st.realDice : undefined,
+  });
+  if (doubled) {
+    ludo.pushLog(st, `${dispName(room.players[st.turn])} mengocok: ${real} → ×2 jadi ${st.dice}!`);
+  } else if (st.poisonHalved[st.turn] > 0) {
+    ludo.pushLog(st, `${dispName(room.players[st.turn])} mengocok: ${real} → ☠️ jadi ${st.dice}!`);
+  } else {
+    ludo.pushLog(st, `${dispName(room.players[st.turn])} mengocok: ${st.dice}.`);
+  }
+  st.phase = ludo.PHASE_MOVE;
   const moves = ludo.legalMoves(st, st.turn, st.steps, st.dice);
   if (!moves.length) {
-    // Preserve the roll so the client can animate it: endTurn wipes st.dice.
-    // The caller drives the end-of-turn ceremony via ludoTurnTransition.
+    // Preserve the roll for the client's no-move animation beat.
+    // Manual Next (Sensei 2026-11-04): do NOT auto endTurn.
     st.lastRoll = st.dice;
-    return { ok: true, noMove: true, endTurn: true };
+    ludo.pushAnim(st, { kind: 'nomove', player: st.turn, value: st.dice });
+    ludo.pushLog(st, `${dispName(room.players[st.turn])} tidak bisa jalan.`);
+    st.phase = ludo.PHASE_NEXT;
+    // A booster roll with no move never reaches ludoAfterMove, so the
+    // doubled flag must die here — never leak it into a later turn.
+    room.ludo.boosterDoubled = false;
+    return { ok: true, noMove: true };
   }
   return { ok: true };
 }
-function doLudoBoosterDecide(room, use) {
+// Capture choice (Sensei 2026-11-10, fix 2): shared apply path —
+// the move applies at once, or parks as a pending choice when
+// several enemy pawns share the landing square (the mover picks
+// exactly one victim before the move applies).
+function applyLudoMoveWithChoice(room, seat, token, spare, announce) {
   const st = room.ludo.st;
-  if (st.phase !== 'move' || !st.boosterDecisionPending || st.over) {
-    return { ok: false, error: 'tidak ada keputusan booster yang menunggu' };
+  const r = ludo.applyMove(st, seat, token, st.steps, st.dice, spare);
+  if (!r.ok && r.needsChoice) {
+    // The defense banners (fix 4) wait until the move has actually
+    // landed — they ride along with the parked choice.
+    st.pendingCapture = { seat, token, victims: r.victims, spare: spare || [], announce: announce || null };
+    ludoSync(room);
+    return { ok: true, pending: true };
   }
-  st.boosterDecisionPending = false;
-  ludoSync(room);
-  return { ok: true, use };
+  if (!r.ok) { ludoSync(room); return r; }
+  const out = finishLudoMove(room, seat, r);
+  if (announce) {
+    // finishLudoMove already synced once (the move/capture events);
+    // send again so the banners — pushed after those events — reach
+    // the clients before the next transition clears the queue.
+    for (const a of announce) pushCardAnnounce(room, a.seat, a.card, 'defense');
+    ludoSync(room);
+  }
+  return out;
+}
+// Resolve a parked capture choice (human tap, bot pick, or timeout):
+// the chosen victim is validated against the parked list, then the
+// move finally applies.
+function resolveLudoCaptureChoice(room, victim) {
+  const st = room.ludo.st;
+  const pc = st.pendingCapture;
+  if (!pc) return { ok: false, error: 'tidak ada injakan untuk dipilih' };
+  const found = (pc.victims || []).find((v) => v.player === victim.player && v.token === victim.token);
+  if (!found) return { ok: false, error: 'korban tidak valid' };
+  const announce = pc.announce;
+  st.pendingCapture = null;
+  const r = ludo.applyMove(st, pc.seat, pc.token, st.steps, st.dice, pc.spare, found);
+  if (!r.ok) { ludoSync(room); return r; }
+  const out = finishLudoMove(room, pc.seat, r);
+  if (announce) {
+    for (const a of announce) pushCardAnnounce(room, a.seat, a.card, 'defense');
+    ludoSync(room);
+  }
+  return out;
+}
+// Bot / timeout pick for a parked capture: the furthest victim
+// (same policy as botChooseAttack for fire/ice).
+function pickCaptureVictim(pc) {
+  const victims = (pc.victims || []).slice();
+  victims.sort((a, b) => (b.progress || 0) - (a.progress || 0));
+  return victims[0] || null;
 }
 function doLudoMove(room, tokenIdx) {
   const st = room.ludo.st;
-  if (st.phase !== 'move' || st.over) return { ok: false, error: 'bukan waktunya jalan' };
-  if (st.boosterDecisionPending) return { ok: false, error: 'jawab dulu: mau pakai booster tidak?' };
-  const r = ludo.applyMove(st, st.turn, tokenIdx, st.steps, st.dice);
-  if (!r.ok) return r;
-  // Ranjau blast: mine explodes, victim gets defense (Sensei 2026-11-03).
-  if (r.mineBlast) {
-    const mb = r.mineBlast;
-    st.pendingMineBlast = { ...mb, moveResult: r };
-    st.phase = 'mineDefense';
-    st.pendingDefense = {
-      attack: { kind: 'ranjau', attacker: mb.mineOwner, mineId: mb.mineId, targetPlayer: mb.victim.player, targetToken: mb.victim.token },
-      defender: mb.victim.player,
-      victim: mb.victim,
-    };
-    // Explosion animation event.
-    ludo.pushAnimEvent(st, 'mineBlast', { abs: mb.abs, player: mb.victim.player, token: mb.victim.token });
-    ludoAnnounce(room, `💥 RANJAU MELEDAK! Bidak ${dispName(room.players[mb.victim.player])} menginjak ranjau!`, 'ranjau');
-    ludoSync(room);
-    ludoBotAct(room);
-    return { ok: true };
+  if (st.phase !== ludo.PHASE_MOVE || st.over) return { ok: false, error: 'bukan waktunya jalan' };
+  const cd = room.ludo.cards;
+  // A pending draw / reveal / defense must resolve first — the turn
+  // is paused there, so a second move would corrupt the stored result.
+  if (cd && (cd.pendingDraw || cd.pendingReveal || cd.pendingDefense)) {
+    return { ok: false, error: 'selesaikan kartu dulu' };
   }
-  // Stomp defense: victims get a chance to defend (Sensei 2026-11-03).
-  if (r.needsStompDefense) {
-    st.pendingStomp = { attacker: st.turn, moverToken: tokenIdx, victims: r.victims, abs: r.stompAbs, moveResult: r };
-    if (r.victims.length > 1) {
-      // Attacker chooses ONE victim first (existing UI).
-      st.phase = 'stompChoose';
-      st.pendingCaptureChoice = { victims: r.victims, moveResult: r, forStomp: true };
-    } else {
-      const v = r.victims[0];
-      st.phase = 'defense';
-      st.pendingDefense = {
-        attack: { kind: 'stomp', attacker: st.turn, targetPlayer: v.player, targetToken: v.token },
-        defender: v.player,
-        victim: v,
-      };
-      ludoAnnounce(room, `${dispName(room.players[st.turn])} menginjak bidak ${dispName(room.players[v.player])}!`);
+  // A parked capture choice must resolve first — the move it belongs
+  // to has not applied yet, so a second move would corrupt it.
+  if (st.pendingCapture) {
+    return { ok: false, error: 'pilih korban dulu' };
+  }
+  ludo.clearAnim(st);
+  const seat = st.turn;
+  // Ludo cards (Sensei 2026-11-10, §4.6): BEFORE applyMove, check
+  // whether the landing square holds enemy tokens whose owners can
+  // negate the capture (anti-step / Absolute Defense). Defended
+  // victims are prompted in parallel (7s); the move waits for them.
+  if (st.mode === 'jahat' && cd) {
+    const planned = ludo.legalMoves(st, seat, st.steps, st.dice)
+      .find((m) => m.token === tokenIdx);
+    if (planned && planned.kind === 'move' && planned.to <= 50) {
+      const abs = ludo.absOf(seat, planned.to);
+      if (abs !== null && !ludo.isSafeAbs(abs)) {
+        const victims = {};
+        for (const v of ludo.tokensAtAbs(st, abs)) {
+          if (v.player === seat) continue;
+          // Shield auto-blocks the capture (fix 3): no anti-step
+          // prompt for a shielded victim — the shield answers itself.
+          if (st.shield && st.shield[v.player][v.token] > 0) continue;
+          const options = cards.defenseOptions(cd, 'step', v.player);
+          if (!options.length) continue;
+          if (!victims[v.player]) victims[v.player] = { options, tokens: [] };
+          victims[v.player].tokens.push(v.token);
+        }
+        if (Object.keys(victims).length) {
+          createCardDefense(room, {
+            attack: 'step', caster: seat, victims,
+            resume: { kind: 'step', token: tokenIdx },
+          });
+          return { ok: true };
+        }
+      }
     }
-    ludoSync(room);
-    ludoBotAct(room);
-    return { ok: true };
   }
-  if (r.needsCaptureChoice) {
-    // Sensei 2026-11-03: 2+ victims — player must choose ONE via popup.
-    st.phase = 'chooseCapture';
-    st.pendingCaptureChoice = { victims: r.victims, moveResult: r };
-    ludoSync(room);
-    return { ok: true, needsChoice: true };
+  const r = applyLudoMoveWithChoice(room, seat, tokenIdx);
+  return r;
+}
+// Post-apply half of a Ludo move: animation + logs, then the attack
+// block check, the purple draw check, or the normal after-move flow.
+// Shared by doLudoMove and the anti-step resolution (same move, the
+// defended victims excluded from the capture via `spare`).
+function finishLudoMove(room, seat, r) {
+  const st = room.ludo.st;
+  const mv = r.move;
+  ludo.pushAnim(st, { kind: 'move', player: seat, token: mv.token, from: mv.from, to: mv.to });
+  if (r.exited) {
+    ludo.pushLog(st, `${dispName(room.players[seat])} mengeluarkan bidak.`);
+  }
+  if (r.enteredHome) {
+    ludo.pushLog(st, `${dispName(room.players[seat])} memasukkan bidak ke rumah!`);
   }
   if (r.captured.length) {
+    ludo.pushAnim(st, {
+      kind: 'capture', player: seat,
+      victims: r.captured.map((v) => ({ player: v.player, token: v.token })),
+    });
     const names = r.captured.map((v) => dispName(room.players[v.player])).join(', ');
-    ludoAnnounce(room, `${dispName(room.players[st.turn])} memakan bidak ${names}!`);
+    ludo.pushLog(st, `${dispName(room.players[seat])} memakan bidak ${names}!`);
+    ludoAnnounce(room, `${dispName(room.players[seat])} memakan bidak ${names}!`);
+  }
+  // BUG #4 (2026-11-05): a normal advance was never logged — only
+  // exit/home/capture had log lines, so the log skipped most moves.
+  if (!r.exited && !r.enteredHome && !r.captured.length) {
+    ludo.pushLog(st, `${dispName(room.players[seat])} maju ${st.steps} langkah.`);
+  }
+  // A shield that ticked to 0 on this move expires: the card returns
+  // to the deck + shuffle (silent, like every shuffle).
+  if (r.shieldExpired && room.ludo.cards) cards.recycle(room.ludo.cards, 'shield');
+  // Shield blocks a capture (Sensei 2026-11-10, fix 3): the shielded
+  // pawn stays put, its shield is consumed, and the card returns to
+  // the deck + shuffle. Shield still does NOT block AOE (bolt/poison)
+  // — those never reach this code path.
+  if (r.shieldBlocked && r.shieldBlocked.length && room.ludo.cards) {
+    for (const v of r.shieldBlocked) {
+      cards.recycle(room.ludo.cards, 'shield');
+      ludo.pushLog(st, `${dispName(room.players[v.player])} menangkis injakan dengan Shield!`);
+      // Card banner (fix 4): pushed after the move/capture events, so
+      // it shows once the pawn has landed.
+      pushCardAnnounce(room, v.player, 'shield', 'defense');
+    }
+  }
+  // Ludo Jahat (Sensei 2026-11-09, Part 4): landing EXACTLY on a red
+  // attack block triggers the block's attack — checked on the ABSOLUTE
+  // track square (every pawn walks the full loop, so every player can
+  // hit every block). Bolt strikes at once (no choice); fire/ice/
+  // poison with no legal target fizzle with a log line; otherwise the
+  // game waits in phase 'attack' for the target choice / pass.
+  if (st.mode === 'jahat' && mv.kind === 'move' && mv.to <= 50) {
+    const kind = ludo.attackKindAtAbs(ludo.absOf(seat, mv.to));
+    if (kind) {
+      if (kind === 'bolt') {
+        const victims = ludo.applyBolt(st, seat);
+        const names = victims.map((v) => dispName(room.players[v])).join(', ');
+        ludo.pushLog(st, `${dispName(room.players[seat])} menyambar ${names} dengan ${ATTACK_LABEL.bolt}!`);
+        ludo.pushLog(st, `⚡ ${dispName(room.players[seat])} dilimpahi hoki petir: +${Math.round(ludo.BOLT_LUCK_BONUS * 100)}% peluang 6 (${ludo.BOLT_LUCK_TURNS} giliran).`);
+        // Ludo cards (§4.5): bolt victims holding anti-petir (or
+        // Absolute Defense) are prompted in parallel (7s); the rest
+        // are already stunned by applyBolt, and the caster's bolt
+        // luck was granted at bolt time regardless.
+        const cd = room.ludo.cards;
+        const promptVictims = {};
+        if (cd) {
+          for (const v of victims) {
+            const options = cards.defenseOptions(cd, 'bolt', v);
+            if (options.length) promptVictims[v] = { options };
+          }
+        }
+        if (Object.keys(promptVictims).length) {
+          createCardDefense(room, {
+            attack: 'bolt', caster: seat, victims: promptVictims,
+            resume: { kind: 'bolt', moveResult: r },
+          });
+          return { ok: true };
+        }
+        ludoAfterMove(room, r);
+        return { ok: true };
+      }
+      const targets = ludo.attackTargets(st, kind, seat);
+      if (!targets.length) {
+        ludo.pushLog(st, `${dispName(room.players[seat])} mendarat di block ${ATTACK_LABEL[kind]} — tidak ada target!`);
+        ludoAfterMove(room, r);
+        return { ok: true };
+      }
+      ludo.enterAttack(st, kind, seat, ludo.absOf(seat, mv.to), r);
+      ludo.pushLog(st, `${dispName(room.players[seat])} mendarat di block ${ATTACK_LABEL[kind]}!`);
+      ludoSync(room);
+      return { ok: true };
+    }
+  }
+  // Ludo cards (§4.1): landing exactly on a purple block pauses the
+  // move flow — no ludoAfterMove yet. Bots draw + resolve inline;
+  // humans get a pendingDraw (the deck shows DRAW until they tap it).
+  if (st.mode === 'jahat' && mv.kind === 'move' && mv.to <= 50) {
+    const abs = ludo.absOf(seat, mv.to);
+    if (abs !== null && cards.PURPLE_BLOCKS.includes(abs)) {
+      const cd = room.ludo.cards;
+      if (cd) {
+        ludo.pushLog(st, `${dispName(room.players[seat])} mendarat di petak ungu!`);
+        if (seatDriven(room.players[seat])) {
+          resolvePurpleDraw(room, seat, r);
+        } else {
+          cd.pendingDraw = { seat, abs, moveResult: r };
+          ludoSync(room);
+        }
+        return { ok: true };
+      }
+    }
   }
   ludoAfterMove(room, r);
   return { ok: true };
 }
-function doLudoChooseCapture(room, targetPlayer, targetToken) {
-  const st = room.ludo.st;
-  if ((st.phase !== 'chooseCapture' && st.phase !== 'stompChoose') || !st.pendingCaptureChoice || st.over) {
-    return { ok: false, error: 'tidak ada pilihan makan yang menunggu' };
-  }
-  const isStomp = st.phase === 'stompChoose';
-  const r = ludo.resolveCaptureChoice(st, st.turn, targetPlayer, targetToken);
-  if (!r.ok) return r;
-  const v = r.moveResult.captured[0];
-  if (isStomp) {
-    // Stomp: chosen victim gets defense (Sensei 2026-11-03).
-    st.pendingCaptureChoice = null;
-    st.pendingStomp = { attacker: st.turn, moverToken: st.pendingStomp.moverToken, victims: [v], abs: st.pendingStomp.abs, moveResult: r.moveResult };
-    st.phase = 'defense';
-    st.pendingDefense = {
-      attack: { kind: 'stomp', attacker: st.turn, targetPlayer: v.player, targetToken: v.token },
-      defender: v.player,
-      victim: v,
-    };
-    ludoAnnounce(room, `${dispName(room.players[st.turn])} menginjak bidak ${dispName(room.players[v.player])}!`);
-    ludoSync(room);
-    ludoBotAct(room);
-    return { ok: true };
-  }
-  ludoAnnounce(room, `${dispName(room.players[st.turn])} memakan bidak ${dispName(room.players[v.player])}!`);
-  ludoAfterMove(room, r.moveResult);
-  return { ok: true };
-}
-function doLudoNeutral(room, cardId, choice) {
-  const st = room.ludo.st;
-  if (st.boosterDecisionPending) return { ok: false, error: 'jawab dulu: mau pakai booster tidak?' };
-  const r = ludo.useNeutral(st, st.turn, cardId, choice);
-  if (!r.ok) return r;
-  ludoAnnounce(room, `${dispName(room.players[st.turn])} memakai ${ludo.CARD_DEFS[r.card.kind].name}.`, r.card.kind);
-  ludoSync(room);
-  return { ok: true };
-}
+// Ludo Jahat attack labels for log lines (Indonesian, client-facing).
+// Archetype (Sensei 2026-11-10): "Name — Archetype", shown everywhere
+// an attack is announced — trigger log, pass, defense, bolt strike.
+const ATTACK_LABEL = { fire: '🔥 Api — Knockback', ice: '❄️ Es — Petrified', poison: '☠️ Racun — Debuff', bolt: '⚡ Petir — Disabler' };
+// Resolve a pending attack (target chosen) or pass it (hangus), then
+// resume the interrupted move flow (extra roll / Next). The server
+// re-validates the target inside ludo.resolveAttack — a forged target
+// from the client can never apply.
 function doLudoAttack(room, data) {
   const st = room.ludo.st;
-  if (st.phase !== 'attack' || !st.pendingAttack || st.over) return { ok: false, error: 'tidak ada kartu attack yang menunggu' };
-  const card = st.pendingAttack.card;
-  const seat = st.turn;
-  // Ranjau: confirm intent, then enter planting phase (Sensei 2026-11-03).
-  if (card.kind === 'ranjau') {
-    const b = ludo.beginAttack(st, seat, card, {});
-    if (!b.ok) return b;
-    // beginAttack sets phase='plantRanjau' and pendingPlant.
-    ludoAnnounce(room, `${dispName(room.players[seat])} akan menanam ${ludo.CARD_DEFS[card.kind].name}! Pilih petak yang ditandai.`, card.kind);
-    ludoSync(room);
-    ludoBotAct(room);
+  if (st.phase !== ludo.PHASE_ATTACK || st.over || !st.attack) {
+    return { ok: false, error: 'bukan waktunya menyerang' };
+  }
+  const cd = room.ludo.cards;
+  if (cd && cd.pendingDefense) return { ok: false, error: 'menunggu jawaban bertahan' };
+  const pending = st.pendingMove;
+  const atk = st.attack;
+  const caster = atk.caster;
+  if (data.pass) {
+    ludo.clearAttack(st);
+    ludo.pushLog(st, `${dispName(room.players[caster])} melewatkan serangan ${ATTACK_LABEL[atk.kind]}.`);
+    ludoAfterMove(room, pending);
     return { ok: true };
   }
-  const target = { player: data.targetPlayer, token: data.targetToken };
-  const b = ludo.beginAttack(st, seat, card, target);
-  if (!b.ok) return b;
-  if (b.needsDefense) {
-    st.phase = 'defense';
-    st.pendingDefense = { attack: b.attack, defender: b.defender, victim: b.victim };
-    ludoAnnounce(room, `${dispName(room.players[seat])} memakai ${ludo.CARD_DEFS[card.kind].name}!`, card.kind);
-    ludoSync(room);
-    ludoBotAct(room);
+  // Never trust the client's target: re-check it against the server's
+  // own target list before any shield / hand check runs.
+  const canon = atk.targets.find((t) => t.player === data.target.player
+    && (atk.kind === 'poison' || t.token === data.target.token));
+  if (!canon) return { ok: false, error: 'target tidak valid' };
+  // Ludo cards (§4.4/§4.5): a shielded fire/ice target blocks the
+  // attack outright (shield consumed, card back to the deck, no
+  // prompt). Otherwise a victim holding the matching card (or
+  // Absolute Defense) gets a 7s defense prompt instead of the hit.
+  if ((atk.kind === 'fire' || atk.kind === 'ice') && st.shield
+    && st.shield[canon.player][canon.token] > 0) {
+    st.shield[canon.player][canon.token] = 0;
+    if (cd) cards.recycle(cd, 'shield');
+    // Blocked visual (fix 4): the projectile still flies and lands,
+    // but the token never moves and no effect applies — then the card
+    // banner shows the Shield that stopped it.
+    ludo.pushAnim(st, {
+      kind: 'attack_cast', attack: atk.kind, fromTrack: atk.block,
+      toPlayer: canon.player, toToken: canon.token, toProgress: canon.progress, blocked: true,
+    });
+    ludo.pushAnim(st, {
+      kind: 'attack_hit', attack: atk.kind,
+      toPlayer: canon.player, toToken: canon.token, toProgress: canon.progress, blocked: true,
+    });
+    ludo.pushLog(st, `${dispName(room.players[canon.player])} menangkis serangan dengan Shield!`);
+    pushCardAnnounce(room, canon.player, 'shield', 'defense');
+    ludo.clearAttack(st);
+    ludoAfterMove(room, pending);
     return { ok: true };
   }
-  ludoAnnounce(room, `${dispName(room.players[seat])} memakai ${ludo.CARD_DEFS[card.kind].name}!`, card.kind);
-  ludoContinueAfterAttack(room);
+  const options = cd ? cards.defenseOptions(cd, atk.kind, canon.player) : [];
+  if (options.length) {
+    createCardDefense(room, {
+      attack: atk.kind, caster,
+      victims: { [canon.player]: { options } },
+      resume: { kind: 'attack', target: { player: canon.player, token: canon.token } },
+    });
+    return { ok: true };
+  }
+  return applyLudoAttack(room, atk, canon, pending);
+}
+// Apply a validated attack target (fire/ice/poison): engine resolve +
+// logs + resume. On an engine rejection the attack stays open so the
+// caster can retry — the same behaviour as before the card system.
+function applyLudoAttack(room, atk, target, pending) {
+  const st = room.ludo.st;
+  const r = ludo.resolveAttack(st, target);
+  if (!r.ok) return r;
+  ludo.clearAttack(st);
+  if (atk.kind === 'fire') {
+    // A burned token goes home clean — its shield goes with it, and
+    // the card is NOT returned (only expiry / blocking recycle it).
+    if (st.shield) st.shield[r.victim.player][r.victim.token] = 0;
+    ludo.pushLog(st, `${dispName(room.players[atk.caster])} membakar bidak ${dispName(room.players[r.victim.player])} dengan bola api!`);
+    // Burning (Sensei 2026-11-11): the victim cannot leave base
+    // for BURNING_TURNS of its own turns.
+    ludo.pushLog(st, `🔥 ${dispName(room.players[r.victim.player])} terbakar! Tidak bisa keluar base (${ludo.BURNING_TURNS})`);
+  } else if (atk.kind === 'ice') {
+    // Chill (Sensei 2026-11-11, Opsi A): name the splashed pawns,
+    // deduped by player (two chilled pawns of one player are named
+    // once); no neighbours = plain freeze line.
+    const chillNames = [...new Set((r.chilled || []).map((c) => dispName(room.players[c.player])))];
+    const chillPart = chillNames.length
+      ? ` ${chillNames.join(' & ')} ikut kena chill (${ludo.CHILL_TURNS}).`
+      : '';
+    ludo.pushLog(st, `${dispName(room.players[atk.caster])} membekukan bidak ${dispName(room.players[r.victim.player])} (${ludo.FREEZE_TURNS})!${chillPart}`);
+  } else if (atk.kind === 'poison') {
+    ludo.pushLog(st, `${dispName(room.players[atk.caster])} meracuni ${dispName(room.players[r.victimSeat])}! ☠️ Racun — Debuff: semua pemain kecuali ${dispName(room.players[atk.caster])} kena −20% peluang 6 (${ludo.POISON_TURNS} giliran).`);
+  }
+  ludoAfterMove(room, pending);
   return { ok: true };
 }
-// Plant a Ranjau (Sensei 2026-11-03).
-function doLudoRanjauPlant(room, abs) {
-  const st = room.ludo.st;
-  if (st.phase !== 'plantRanjau' || !st.pendingPlant || st.over) return { ok: false, error: 'tidak ada ranjau yang menunggu ditanam' };
-  const seat = st.pendingPlant.player;
-  const r = ludo.plantRanjau(st, seat, st.pendingPlant.cardId, abs);
-  if (!r.ok) return r;
-  ludoAnnounce(room, `${dispName(room.players[seat])} menanam 💣 Ranjau di petak ${abs}!`, 'ranjau');
-  // Planting consumes the attack; continue after attack.
-  st.pendingAttack = null;
-  ludoContinueAfterAttack(room);
-  return { ok: true };
-}
-// Confirm teleport destination (Sensei 2026-11-03).
-function doLudoTeleportDest(room, abs, cardId) {
-  const st = room.ludo.st;
-  if (st.phase !== 'teleportDest' || !st.pendingTeleport || st.over) return { ok: false, error: 'tidak ada teleport yang menunggu' };
-  const pt = st.pendingTeleport;
-  const r = ludo.doTeleportDest(st, pt.defender, pt.token, cardId || pt.cardId, abs);
-  if (!r.ok) return r;
-  // Teleport animation event (Sensei 2026-11-03).
-  ludo.pushAnimEvent(st, 'teleport', { player: pt.defender, token: pt.token, fromAbs: r.fromAbs, toAbs: r.toAbs });
-  ludoAnnounce(room, `${dispName(room.players[pt.defender])} TELEPORT! 🌀`, 'teleport');
-  st.pendingTeleport = null;
-  // After teleport, resolve the original attack.
-  if (pt.isMine) {
-    // Mine blast: teleport escapes, mine consumed.
-    ludo.consumeMine(st, pt.attack.mineId);
-    ludoAfterMineBlast(room, { card: r.card });
-  } else if (pt.attack.kind === 'stomp') {
-    ludoAfterStomp(room, { card: r.card });
-  } else {
-    ludoContinueAfterAttack(room);
-  }
-  return { ok: true, fromAbs: r.fromAbs, toAbs: r.toAbs };
-}
-// Confirm escape destination (Sensei 2026-11-03).
-function doLudoEscapeDest(room, abs, cardId) {
-  const st = room.ludo.st;
-  if (st.phase !== 'escapeDest' || !st.pendingEscape || st.over) return { ok: false, error: 'tidak ada escape yang menunggu' };
-  const pe = st.pendingEscape;
-  const r = ludo.doEscapeDest(st, pe.defender, pe.token, cardId || pe.cardId, abs);
-  if (!r.ok) return r;
-  ludoAnnounce(room, `${dispName(room.players[pe.defender])} ESCAPE! 💨 Mundur ke petak ${abs}.`, 'escape');
-  st.pendingEscape = null;
-  // Escape landing can stomp (Sensei 2026-11-03).
-  if (r.victims && r.victims.length) {
-    const victims = r.victims;
-    st.pendingStomp = { attacker: pe.defender, moverToken: pe.token, victims, abs };
-    if (victims.length > 1) {
-      st.phase = 'stompChoose';
-      st.pendingCaptureChoice = { victims, moveResult: null, forStomp: true, escapeAttacker: pe.defender };
-    } else {
-      const v = victims[0];
-      st.phase = 'defense';
-      st.pendingDefense = {
-        attack: { kind: 'stomp', attacker: pe.defender, targetPlayer: v.player, targetToken: v.token },
-        defender: v.player,
-        victim: v,
-      };
-      ludoAnnounce(room, `${dispName(room.players[pe.defender])} menginjak bidak ${dispName(room.players[v.player])}!`);
-    }
-    ludoSync(room);
-    ludoBotAct(room);
-    return { ok: true, fromAbs: r.fromAbs, toAbs: r.toAbs };
-  }
-  // No stomp: resolve original attack.
-  if (pe.isMine) {
-    ludo.consumeMine(st, pe.attack.mineId);
-    ludoAfterMineBlast(room, { card: r.card });
-  } else if (pe.attack.kind === 'stomp') {
-    ludoAfterStomp(room, { card: r.card });
-  } else {
-    ludoContinueAfterAttack(room);
-  }
-  return { ok: true, fromAbs: r.fromAbs, toAbs: r.toAbs };
-}
-// Reclaim a taken-over seat from the bot (Sensei 2026-11-03).
-function doLudoReclaim(room, player) {
-  const st = room.ludo.st;
-  if (!player.takenOver) return { ok: false, error: 'tidak sedang diambil alih bot' };
-  player.takenOver = false;
-  ludoAnnounce(room, `${dispName(player)} mengambil alih permainan kembali!`);
-  ludoSync(room);
-  ludoBotAct(room);
-  return { ok: true };
-}
+// Timeout / bot pass for a pending attack (the 60s turn timer and the
+// AFK takeover both end here — never a crash, see ludoAutoStep).
 function doLudoPassAttack(room) {
   const st = room.ludo.st;
-  if (st.phase !== 'attack' || !st.pendingAttack) return { ok: false, error: 'tidak ada kartu attack yang menunggu' };
-  ludo.returnHangus(st, st.pendingAttack.card);
-  ludoContinueAfterAttack(room);
+  if (st.phase !== ludo.PHASE_ATTACK || !st.attack) return { ok: false, error: 'tidak ada serangan aktif' };
+  // The caster already chose a target once a defense prompt is open —
+  // the prompt (not a pass) resolves the attack now.
+  if (room.ludo.cards && room.ludo.cards.pendingDefense) {
+    return { ok: false, error: 'menunggu jawaban bertahan' };
+  }
+  const pending = st.pendingMove;
+  const caster = st.attack.caster;
+  ludo.clearAttack(st);
+  ludo.pushLog(st, `${dispName(room.players[caster])} melewatkan serangan (waktu habis).`);
+  ludoAfterMove(room, pending);
   return { ok: true };
 }
-function doLudoDefense(room, cardId) {
+
+// ---------------- Ludo cards: defense prompts + draws (Sensei 2026-11-10) ----------------
+// One 7s prompt for a whole attack: every victim with a matching card
+// answers in parallel; bots answer at once (specific, else Absolute,
+// else let it land); unanswered humans default to "let it land" when
+// the timer fires. The move/attack flow resumes in resolveCardDefense.
+// Tournament pause (Sensei 2026-11-21, Fase 2): the defense prompt
+// timer, extracted so the resume path can re-arm it with the
+// remaining time after a pause.
+function armDefenseTimer(room, pd, ms) {
+  pd.timer = setTimeout(() => {
+    if (!rooms.get(room.code) || room.status !== 'playing') return;
+    if (room.ludo.cards && room.ludo.cards.pendingDefense === pd) resolveCardDefense(room);
+  }, ms);
+}
+
+function createCardDefense(room, spec) {
+  const cd = room.ludo.cards;
+  const pd = {
+    attack: spec.attack, caster: spec.caster, victims: {},
+    timer: null, deadlineMs: Date.now() + cards.DEFENSE_TIMEOUT_MS,
+    resume: spec.resume,
+  };
+  for (const [seatStr, v] of Object.entries(spec.victims)) {
+    pd.victims[Number(seatStr)] = {
+      options: v.options.slice(), answered: null, used: null,
+      tokens: v.tokens ? v.tokens.slice() : undefined,
+    };
+  }
+  cd.pendingDefense = pd;
+  for (const seatStr of Object.keys(pd.victims)) {
+    const seat = Number(seatStr);
+    if (!seatDriven(room.players[seat])) continue;
+    answerDefenseVictim(room, pd, seat, cards.botDefenseChoice(cd, spec.attack, seat));
+  }
+  if (Object.values(pd.victims).every((v) => v.answered)) {
+    resolveCardDefense(room);
+    return;
+  }
+  armDefenseTimer(room, pd, cards.DEFENSE_TIMEOUT_MS);
+  ludoSync(room);
+}
+// Record one victim's answer. Using a card consumes it (back to the
+// deck + shuffle) right away; the effect is applied at resolution, so
+// a mid-prompt disconnect can never duplicate or lose the card.
+function answerDefenseVictim(room, pd, seat, use) {
+  const cd = room.ludo.cards;
+  const v = pd.victims[seat];
+  if (!v || v.answered) return false;
+  if (use !== null) {
+    if (!v.options.includes(use)) return false;
+    const hand = cd.hands[seat];
+    const i = hand.indexOf(use);
+    if (i < 0) return false;
+    hand.splice(i, 1);
+    cards.recycle(cd, use);
+    v.used = use;
+    v.answered = 'defend';
+  } else {
+    v.answered = 'let';
+  }
+  return true;
+}
+function resolveCardDefense(room) {
+  const cd = room.ludo.cards;
+  const pd = cd && cd.pendingDefense;
+  if (!pd) return;
+  if (pd.timer) { clearTimeout(pd.timer); pd.timer = null; }
+  cd.pendingDefense = null;
   const st = room.ludo.st;
-  if ((st.phase !== 'defense' && st.phase !== 'mineDefense') || !st.pendingDefense) return { ok: false, error: 'tidak ada serangan yang menunggu defense' };
-  const defender = st.pendingDefense.defender;
-  const isMine = st.phase === 'mineDefense';
-  const r = ludo.resolveDefenseStep(st, st.pendingDefense, cardId);
-  if (!r.ok) return r;
-  if (r.card) ludoAnnounce(room, `${dispName(room.players[defender])} memakai ${ludo.CARD_DEFS[r.card.kind].name}!`, r.card.kind);
-  // Teleport/Escape: need destination choice (Sensei 2026-11-03).
-  if (r.needsDest === 'teleport') {
-    const victim = st.pendingDefense.victim || { player: defender, token: st.pendingDefense.attack.targetToken };
-    st.pendingTeleport = { defender, token: victim.token, cardId: r.cardId, attack: st.pendingDefense.attack, isMine };
-    st.phase = 'teleportDest';
-    st.pendingDefense = null;
-    ludoSync(room);
-    ludoBotAct(room);
-    return { ok: true };
-  }
-  if (r.needsDest === 'escape') {
-    const victim = st.pendingDefense.victim || { player: defender, token: st.pendingDefense.attack.targetToken };
-    st.pendingEscape = { defender, token: victim.token, cardId: r.cardId, attack: st.pendingDefense.attack, isMine };
-    st.phase = 'escapeDest';
-    st.pendingDefense = null;
-    ludoSync(room);
-    ludoBotAct(room);
-    return { ok: true };
-  }
-  if (r.done) {
-    if (isMine) {
-      ludoAfterMineBlast(room, r);
-    } else if (st.pendingDefense && st.pendingDefense.attack.kind === 'stomp') {
-      ludoAfterStomp(room, r);
-    } else {
-      ludoContinueAfterAttack(room);
+  const defended = Object.keys(pd.victims).map(Number)
+    .filter((s) => pd.victims[s].answered === 'defend');
+  if (pd.attack === 'step') {
+    const spare = [];
+    for (const s of defended) {
+      for (const t of (pd.victims[s].tokens || [])) spare.push({ player: s, token: t });
     }
-  } else {
-    st.pendingDefense = { attack: st.pendingDefense.attack, defender: r.defender, victim: r.victim };
-    ludoSync(room);
+    // The move may park as a capture choice (several victims left
+    // after sparing) — the shared helper handles that. The defense
+    // banners wait until the move has actually landed: they ride
+    // along with the parked choice when one exists.
+    const announce = defended.map((s) => ({ seat: s, card: pd.victims[s].used }));
+    applyLudoMoveWithChoice(room, pd.caster, pd.resume.token, spare, announce);
+    return;
   }
-  ludoBotAct(room);
-  return { ok: true };
-}
-// After a mine blast resolves (Sensei 2026-11-03).
-function ludoAfterMineBlast(room, r) {
-  const st = room.ludo.st;
-  const mb = st.pendingMineBlast;
-  st.pendingMineBlast = null;
-  st.pendingDefense = null;
-  if (r.killed && r.killed.length) {
-    const v = r.killed[0];
-    // Shatter animation event (Sensei 2026-11-03).
-    ludo.pushAnimEvent(st, 'shatter', { player: v.player, token: v.token });
-    ludoAnnounce(room, `💥 Bidak ${dispName(room.players[v.player])} hancur berkeping! Kembali ke base.`, 'ranjau');
-  }
-  ludoSync(room);
-  // Continue the move flow.
-  if (mb && mb.moveResult) {
-    // If victim survived via Perisai and is still on the square,
-    // check for stomp against enemies there.
-    if ((!r.killed || !r.killed.length) && r.card && r.card.kind === 'perisai') {
-      const victim = mb.victim;
-      const tok = st.players[victim.player].tokens[victim.token];
-      if (tok.progress >= 0 && tok.progress <= 50) {
-        const abs = ludo.absOf(victim.player, tok.progress);
-        if (abs === mb.abs && !ludo.isSafeAbs(abs)) {
-          const enemies = ludo.tokensAtAbs(st, abs).filter((v) => v.player !== victim.player);
-          if (enemies.length) {
-            // Stomp! Victim (as mover) stomps enemies.
-            st.pendingStomp = { attacker: victim.player, moverToken: victim.token, victims: enemies, abs, moveResult: mb.moveResult };
-            if (enemies.length > 1) {
-              st.phase = 'stompChoose';
-              st.pendingCaptureChoice = { victims: enemies, moveResult: mb.moveResult, forStomp: true };
-            } else {
-              const v = enemies[0];
-              st.phase = 'defense';
-              st.pendingDefense = {
-                attack: { kind: 'stomp', attacker: victim.player, targetPlayer: v.player, targetToken: v.token },
-                defender: v.player,
-                victim: v,
-              };
-              ludoAnnounce(room, `${dispName(room.players[victim.player])} menginjak bidak ${dispName(room.players[v.player])}!`);
-            }
-            ludoSync(room);
-            ludoBotAct(room);
-            return;
-          }
-        }
-      }
+  if (pd.attack === 'bolt') {
+    // applyBolt already stunned everyone; a defender's stun is lifted.
+    // The bolt cast + hit already played before the prompt, so the
+    // card banners follow at once (fix 4).
+    for (const s of defended) {
+      st.stunned[s] = 0;
+      ludo.pushLog(st, `${dispName(room.players[s])} menangkis Petir ⚡ dengan ${cards.CARD_NAMES[pd.victims[s].used]}!`);
+      pushCardAnnounce(room, s, pd.victims[s].used, 'defense');
     }
-    ludoAfterMove(room, mb.moveResult);
-  } else {
-    ludoBotAct(room);
+    ludoAfterMove(room, pd.resume.moveResult);
+    return;
   }
+  const victimSeat = Number(Object.keys(pd.victims)[0]);
+  const pending = st.pendingMove;
+  if (defended.includes(victimSeat)) {
+    // Blocked visual (fix 4): the projectile still flies and lands,
+    // but the token never moves and no effect applies — then the card
+    // banner shows what stopped it.
+    const atk = st.attack;
+    if (atk) {
+      const canon = atk.targets.find((t) => t.player === victimSeat
+        && (pd.attack === 'poison' || t.token === pd.resume.target.token));
+      ludo.pushAnim(st, {
+        kind: 'attack_cast', attack: pd.attack, fromTrack: atk.block,
+        toPlayer: victimSeat, toToken: canon ? canon.token : undefined,
+        toProgress: canon ? canon.progress : undefined, toSeat: victimSeat, blocked: true,
+      });
+      ludo.pushAnim(st, {
+        kind: 'attack_hit', attack: pd.attack,
+        toPlayer: victimSeat, toToken: canon ? canon.token : undefined,
+        toProgress: canon ? canon.progress : undefined, toSeat: victimSeat, blocked: true,
+      });
+    }
+    ludo.pushLog(st, `${dispName(room.players[victimSeat])} menangkis ${ATTACK_LABEL[pd.attack]} dengan ${cards.CARD_NAMES[pd.victims[victimSeat].used]}!`);
+    pushCardAnnounce(room, victimSeat, pd.victims[victimSeat].used, 'defense');
+    ludo.clearAttack(st);
+    ludoAfterMove(room, pending);
+    return;
+  }
+  applyLudoAttack(room, st.attack, pd.resume.target, pending);
 }
-// After a stomp defense resolves (Sensei 2026-11-03).
-function ludoAfterStomp(room, r) {
+// Bot / timeout policy for an already-drawn card (§4.7): booster and
+// shield auto-use at once; a defense card is saved if the hand has
+// room, otherwise returned to the deck. Then the paused move resumes.
+function resolveDrawnCard(room, seat, card, moveResult) {
   const st = room.ludo.st;
-  const ps = st.pendingStomp;
-  st.pendingStomp = null;
-  st.pendingDefense = null;
-  if (r.killed && r.killed.length) {
-    const v = r.killed[0];
-    ludoAnnounce(room, `${dispName(room.players[st.turn])} memakan bidak ${dispName(room.players[v.player])}!`);
-  } else {
-    ludoAnnounce(room, `Bidak ${dispName(room.players[r.card ? st.turn : 0])} bertahan!`);
+  const cd = room.ludo.cards;
+  if (card === 'booster-x2') {
+    cards.recycle(cd, card);
+    cd.boosterArmed = { seat };
+    ludo.pushLog(st, `${dispName(room.players[seat])} memakai Booster ×2!`);
+    // Card banner (fix 4): pushed before the re-roll — doLudoRoll
+    // keeps card_announce events, so the order stays draw -> use -> dice.
+    pushCardAnnounce(room, seat, card, 'use');
+    st.phase = ludo.PHASE_ROLL;
+    const r = doLudoRoll(room);
+    if (!r.ok) { ludoAfterMove(room, moveResult); return; }
+    ludoSync(room);
+    return;
   }
-  ludoSync(room);
-  if (ps && ps.moveResult) {
-    ludoAfterMove(room, ps.moveResult);
-  } else {
-    ludoBotAct(room);
+  if (card === 'shield') {
+    cards.recycle(cd, card);
+    cards.grantShield(st, seat, moveResult.move.token);
+    ludo.pushLog(st, `${dispName(room.players[seat])} memasang Shield pada bidaknya.`);
+    pushCardAnnounce(room, seat, card, 'use');
+    ludoAfterMove(room, moveResult);
+    return;
   }
+  if (cd.hands[seat].length < cards.MAX_HAND) {
+    cd.hands[seat].push(card);
+  } else {
+    cards.recycle(cd, card);
+    ludo.pushLog(st, `${dispName(room.players[seat])} mengembalikan kartu ke deck.`);
+  }
+  ludoAfterMove(room, moveResult);
 }
-function doLudoSwap(room, oldCardId) {
-  const st = room.ludo.st;
-  if (st.phase !== 'swap' || !st.pendingDraw) return { ok: false, error: 'tidak ada kartu yang menunggu tukar' };
-  const seat = st.turn;
-  const hand = st.players[seat].hand;
-  if (oldCardId === null) {
-    ludo.returnHangus(st, st.pendingDraw.card);
-  } else {
-    const idx = hand.findIndex((c) => c.id === oldCardId);
-    if (idx < 0) return { ok: false, error: 'kartu lama tidak ada di tangan' };
-    const old = hand.splice(idx, 1)[0];
-    ludo.returnHangus(st, old);
-    hand.push(st.pendingDraw.card);
-  }
-  st.pendingDraw = null;
-  const moveResult = room.ludo.lastMove || { captured: [], enteredHome: false };
-  room.ludo.lastMove = null;
-  const flow = ludo.afterMoveFlow(st, moveResult);
-  if (flow.over) { ludoFinish(room); return { ok: true }; }
-  if (flow.endTurn) { ludoTurnTransition(room, 800); return { ok: true }; }
-  ludoSync(room);
-  return { ok: true };
+// A bot landing on purple draws + resolves immediately inline — no
+// pendingDraw phase for bots (and the same policy resolves a human's
+// timed-out draw). The drawn face is never logged or broadcast.
+function resolvePurpleDraw(room, seat, moveResult) {
+  const cd = room.ludo.cards;
+  const card = cards.drawCard(cd);
+  ludo.pushLog(room.ludo.st, `${dispName(room.players[seat])} mendapat kartu.`);
+  // Public draw banner (fix 5): category only, never the card name.
+  pushCardDrawAnnounce(room, seat, card);
+  resolveDrawnCard(room, seat, card, moveResult);
 }
 function ludoBotStep(room) {
   const st = room.ludo.st;
   if (room.status !== 'playing' || st.over) return;
   const seat = st.turn;
-  // Defense-actor rule: during defense/mineDefense/teleportDest/escapeDest/
-  // plantRanjau/stompChoose, the acting seat may differ from the turn holder.
-  let actor = seat;
-  if ((st.phase === 'defense' || st.phase === 'mineDefense') && st.pendingDefense) {
-    actor = st.pendingDefense.defender;
-  } else if (st.phase === 'teleportDest' && st.pendingTeleport) {
-    actor = st.pendingTeleport.defender;
-  } else if (st.phase === 'escapeDest' && st.pendingEscape) {
-    actor = st.pendingEscape.defender;
-  } else if (st.phase === 'plantRanjau' && st.pendingPlant) {
-    actor = st.pendingPlant.player;
-  }
-  const p = room.players[actor];
+  const p = room.players[seat];
   if (!seatDriven(p)) return;
-  if (st.phase === 'roll') {
-    const r = doLudoRoll(room);
-    if (!r.ok) return;
-    if (r.endTurn) ludoTurnTransition(room, LUDO_ANIM_DICE_MS + 200, r.noMove);
-    else ludoSync(room);
+  // Capture choice (Sensei 2026-11-10, fix 2): a bot-driven seat
+  // parked on a choice picks the furthest victim at once.
+  if (st.pendingCapture && st.pendingCapture.seat === seat) {
+    const pick = pickCaptureVictim(st.pendingCapture);
+    if (pick) resolveLudoCaptureChoice(room, pick);
     return;
   }
-  if (st.phase === 'move') {
-    // Strict booster gate (Sensei 2026-11-03): the bot must also answer
-    // "mau booster tidak?" before moving. Its answer is implicit in
-    // whether botChooseNeutral finds a card worth using.
-    if (st.boosterDecisionPending) {
-      const want = !!ludo.botChooseNeutral(st, seat);
-      doLudoBoosterDecide(room, want);
+  // Ludo cards: a bot-driven seat paused on a draw or a reveal
+  // resolves it with the bot policy (the 60s timer covers humans).
+  const cd = room.ludo.cards;
+  if (cd && cd.pendingDefense) {
+    let answered = false;
+    for (const sStr of Object.keys(cd.pendingDefense.victims)) {
+      const s = Number(sStr);
+      const v = cd.pendingDefense.victims[s];
+      if (!v.answered && seatDriven(room.players[s])) {
+        answered = answerDefenseVictim(room, cd.pendingDefense, s,
+          cards.botDefenseChoice(cd, cd.pendingDefense.attack, s)) || answered;
+      }
     }
-    const neutral = ludo.botChooseNeutral(st, seat);
-    if (neutral) {
-      const nr = doLudoNeutral(room, neutral.cardId, neutral.choice);
-      if (nr.ok) { ludoBotStepContinue(room); return; }
+    if (answered && Object.values(cd.pendingDefense.victims).every((v) => v.answered)) {
+      resolveCardDefense(room);
     }
+    return;
+  }
+  if (cd && cd.pendingDraw && cd.pendingDraw.seat === seat) {
+    const pd = cd.pendingDraw;
+    cd.pendingDraw = null;
+    resolvePurpleDraw(room, pd.seat, pd.moveResult);
+    return;
+  }
+  if (cd && cd.pendingReveal && cd.pendingReveal.seat === seat) {
+    const rev = cd.pendingReveal;
+    cd.pendingReveal = null;
+    resolveDrawnCard(room, rev.seat, rev.card, rev.moveResult);
+    return;
+  }
+  if (st.phase === ludo.PHASE_ROLL) {
+    const r = doLudoRoll(room);
+    if (r.ok) ludoSync(room);
+    return;
+  }
+  if (st.phase === ludo.PHASE_MOVE) {
     const moves = ludo.legalMoves(st, seat, st.steps, st.dice);
     const mv = ludo.botChooseMove(st, seat, moves);
     if (mv) doLudoMove(room, mv.token);
-    else ludoTurnTransition(room);
+    else { room.ludo.boosterDoubled = false; ludo.endTurn(st); ludoSync(room); }
     return;
   }
-  if (st.phase === 'chooseCapture') {
-    // Bot chooses the first victim (simple heuristic).
-    const pending = st.pendingCaptureChoice;
-    if (pending && pending.victims.length) {
-      const v = pending.victims[0];
-      doLudoChooseCapture(room, v.player, v.token);
-    }
+  // Ludo Jahat (Sensei 2026-11-09, Part 4): a bot on an attack block
+  // picks its target at once (fire/ice: furthest enemy token; poison:
+  // most threatening color) or passes when nothing is legal. A stunned
+  // bot skips its turn (same 1.5s pacing as a bot Next).
+  if (st.phase === ludo.PHASE_ATTACK) {
+    const atk = st.attack;
+    const pick = atk ? ludo.botChooseAttack(st, atk.kind, seat, atk.targets) : null;
+    if (pick) doLudoAttack(room, { target: pick });
+    else doLudoPassAttack(room);
     return;
   }
-  if (st.phase === 'draw') {
-    const c = st.pendingDrawCeremony;
-    if (!c) return;
-    if (c.stage === 'prompt') {
-      doLudoDraw(room);
-    } else if (c.stage === 'reveal') {
-      // Small delay so humans see the reveal, then auto-close.
-      setTimeout(() => {
-        if (room.ludo && room.ludo.st.phase === 'draw') doLudoDrawClose(room);
-      }, 1500);
-    }
+  if (st.phase === ludo.PHASE_STUN) {
+    ludo.passTurn(st);
+    ludoSync(room);
     return;
   }
-  if (st.phase === 'attack') {
-    const card = st.pendingAttack.card;
-    // Ranjau: bot confirms intent, then plants in plantRanjau phase.
-    if (card.kind === 'ranjau') {
-      const r = doLudoAttack(room, {});
-      if (!r.ok) doLudoPassAttack(room);
-      return;
-    }
-    // Sensei 2026-11-03: usable attack MUST be used. botChooseAttack may
-    // return null (heuristic pass); fall back to the first valid target.
-    let target = ludo.botChooseAttack(st, seat, card);
-    if (!target) {
-      const ts = ludo.attackTargets(st, seat, card.kind);
-      if (ts.length) target = { player: ts[0].player, token: ts[0].token };
-    }
-    if (!target) doLudoPassAttack(room);
-    else {
-      // botChooseAttack returns the engine shape {player, token},
-      // but doLudoAttack expects the human-client shape
-      // {targetPlayer, targetToken} (it translates
-      // that shape into the engine shape for beginAttack).
-      const data = { targetPlayer: target.player, targetToken: target.token };
-      const r = doLudoAttack(room, data);
-      // A stale target must never hang the game: fall back to a
-      // legal pass (card returns to the deck, as a pass does).
-      if (!r.ok && !doLudoPassAttack(room).ok) ludoSync(room);
-    }
+  if (st.phase === ludo.PHASE_NEXT) {
+    // Bot auto-clicks Next (with 1.5s delay via scheduleLudoBot).
+    ludo.passTurn(st);
+    ludoSync(room);
     return;
   }
-  if (st.phase === 'plantRanjau') {
-    const planter = st.pendingPlant.player;
-    const p = room.players[planter];
-    if (!seatDriven(p)) return;
-    const card = st.players[planter].hand.find((c) => c.id === st.pendingPlant.cardId);
-    if (!card) { ludoSync(room); return; }
-    const target = ludo.botChooseAttack(st, planter, card);
-    if (target && target.abs !== undefined) {
-      doLudoRanjauPlant(room, target.abs);
-    } else {
-      // Fallback: first valid block.
-      const blocks = ludo.validRanjauBlocks(st);
-      if (blocks.length) doLudoRanjauPlant(room, blocks[0]);
-      else ludoSync(room);
-    }
-    return;
-  }
-  if (st.phase === 'defense' || st.phase === 'mineDefense') {
-    const defender = st.pendingDefense.defender;
-    const p = room.players[defender];
-    if (!seatDriven(p)) return;
-    const cardId = ludo.botChooseDefense(st, defender, st.pendingDefense);
-    doLudoDefense(room, cardId);
-    return;
-  }
-  if (st.phase === 'teleportDest') {
-    const pt = st.pendingTeleport;
-    const p = room.players[pt.defender];
-    if (!seatDriven(p)) return;
-    const dests = ludo.validTeleportDests(st, pt.defender, pt.token);
-    const dest = ludo.botChooseDest(st, pt.defender, pt.token, dests, 'teleport');
-    if (dest) doLudoTeleportDest(room, dest.abs, pt.cardId);
-    else ludoSync(room);
-    return;
-  }
-  if (st.phase === 'escapeDest') {
-    const pe = st.pendingEscape;
-    const p = room.players[pe.defender];
-    if (!seatDriven(p)) return;
-    const dests = ludo.validEscapeDests(st, pe.defender, pe.token);
-    const dest = ludo.botChooseDest(st, pe.defender, pe.token, dests, 'escape');
-    if (dest) doLudoEscapeDest(room, dest.abs, pe.cardId);
-    else ludoSync(room);
-    return;
-  }
-  if (st.phase === 'stompChoose') {
-    const pending = st.pendingCaptureChoice;
-    if (pending && pending.victims.length) {
-      const v = pending.victims[0];
-      doLudoChooseCapture(room, v.player, v.token);
-    }
-    return;
-  }
-  if (st.phase === 'swap') {
-    const oldId = ludo.botSwapChoice(st, seat, st.pendingDraw.card);
-    doLudoSwap(room, oldId);
-    return;
-  }
-}
-function ludoBotStepContinue(room) {
-  // After a bot neutral, the bot still has to move in the same turn.
-  const st = room.ludo.st;
-  if (st.phase !== 'move') return;
-  const moves = ludo.legalMoves(st, st.turn, st.steps, st.dice);
-  const mv = ludo.botChooseMove(st, st.turn, moves);
-  if (mv) doLudoMove(room, mv.token);
 }
 function ludoAutoStep(room) {
   // Timeout: take the first legal, safe action repeatedly (max 10).
-  // Ceremony phases ('end'/'standby') are never auto-stepped.
-  let transitioned = false;
   for (let i = 0; i < 10; i++) {
     const st = room.ludo.st;
     if (room.status !== 'playing' || st.over) break;
-    if (st.phase === 'roll') {
-      const r = doLudoRoll(room);
-      if (r.ok && r.endTurn) { ludoTurnTransition(room); transitioned = true; break; }
+    // Capture choice (Sensei 2026-11-10, fix 2): the 60s timeout
+    // picks the furthest victim — the turn never stalls on a choice.
+    if (st.pendingCapture) {
+      const pick = pickCaptureVictim(st.pendingCapture);
+      if (pick) resolveLudoCaptureChoice(room, pick);
       continue;
     }
+    // Ludo cards: a pending defense / draw / reveal resolves with the
+    // timeout policy — unanswered victims let the attack land, a draw
+    // or reveal resolves like a bot's. Never throw, never stall.
+    const cd = room.ludo.cards;
+    if (cd && cd.pendingDefense) { resolveCardDefense(room); continue; }
+    if (cd && cd.pendingDraw) {
+      const pd = cd.pendingDraw;
+      cd.pendingDraw = null;
+      resolvePurpleDraw(room, pd.seat, pd.moveResult);
+      continue;
+    }
+    if (cd && cd.pendingReveal) {
+      const rev = cd.pendingReveal;
+      cd.pendingReveal = null;
+      resolveDrawnCard(room, rev.seat, rev.card, rev.moveResult);
+      continue;
+    }
+    if (st.phase === 'roll') { doLudoRoll(room); continue; }
     if (st.phase === 'move') {
       const moves = ludo.legalMoves(st, st.turn, st.steps, st.dice);
-      if (!moves.length) { ludoTurnTransition(room); transitioned = true; break; }
+      if (!moves.length) { room.ludo.boosterDoubled = false; ludo.passTurn(st); break; }
       doLudoMove(room, moves[0].token);
       continue;
     }
+    if (st.phase === 'next') { ludo.passTurn(st); break; }
+    // Ludo Jahat (Sensei 2026-11-09, Part 4): the 60s timeout passes a
+    // pending attack (never crashes) and skips a stunned turn. The old
+    // 'defense' / 'swap' branches called functions that NEVER existed
+    // (dead code from the removed card system) — a timeout in those
+    // phases would have thrown ReferenceError. They are deleted here;
+    // the engine has no such phases anymore.
     if (st.phase === 'attack') { doLudoPassAttack(room); continue; }
-    if (st.phase === 'defense') { doLudoDefense(room, null); continue; }
-    if (st.phase === 'swap') { doLudoSwap(room, null); continue; }
+    if (st.phase === 'stun') { ludo.passTurn(st); break; }
     break;
   }
-  if (!transitioned) ludoSync(room);
+  ludoSync(room);
 }
 
 // ---------------- message router ----------------
-// Returns the verified Firebase uid for a token, or null (error already sent).
-async function checkToken(ws, idToken) {
-  if (!tokenVerifier) return 'dev-mode';
-  if (!idToken) { sendError(ws, 'Silakan masuk dengan Google dulu ya'); return null; }
+// Verifies a REQUIRED Firebase ID token (login wajib, Opsi A,
+// Sensei 2026-11-19). Returns { uid, name, email } for a valid
+// token — name/email are the VERIFIED Google claims (Sensei
+// 2026-11-08: a new account's nickname comes from these, never
+// from the hello payload) — or null after sending an error
+// (missing token, invalid token, or a token when the server has
+// no verifier). A human hello without a token is refused, never
+// silently admitted as a guest; the socket is NOT closed, so the
+// client can re-hello after login without reconnecting.
+// EXCEPTION: when the server has no verifier at all (no
+// FIREBASE_PROJECT_ID — local dev / the test suite), there is
+// nothing to verify against, so a tokenless hello is still
+// admitted as a guest ({ uid: null }) while any token is refused
+// (never trusted blindly). Staging + production always set the
+// env var, so the gate is always on in every real deployment.
+async function verifyRequiredToken(ws, idToken) {
+  if (!tokenVerifier) {
+    // No verifier: dev/test mode. A token can never be trusted
+    // without one; a tokenless hello plays as a guest, as before.
+    if (idToken) {
+      sendError(ws, 'Login belum diaktifkan di server ini');
+      return null;
+    }
+    return { uid: null, name: null, email: null };
+  }
+  if (!idToken) {
+    sendError(ws, 'Masuk dengan Google dulu untuk main');
+    return null;
+  }
   try {
     const decoded = await tokenVerifier.verify(idToken);
-    return decoded.uid;
+    return { uid: decoded.uid, name: decoded.name || null, email: decoded.email || null };
   } catch {
     sendError(ws, 'Login tidak valid — silakan masuk dengan Google lagi ya');
+    return null;
+  }
+}
+
+// Loads (or first-time creates) the account for a verified uid. A
+// new account is built only from newAccount — never seeded from
+// client data (Sensei 2026-11-08). Returns null on a database
+// failure: the hello caller refuses the login (fail-closed, login
+// wajib — without an account there is no guest fallback), and the
+// error stays server-side.
+async function loadAccountFor(uid, nickname) {
+  try {
+    const account = await accounts.loadOrCreate(rtdb, uid, nickname);
+    // Audit (Cacat 2 Fix 2, 2026-11-07, Sensei): log the loaded
+    // account so an account switch (a different uid loading a
+    // different profile) is visible in flyctl logs. uid is hashed,
+    // never raw (SEC-06).
+    if (account) {
+      logger.log(null, 'account_loaded', {
+        uidHash: sidHash(uid),
+        nickname: account.profile.nickname,
+        avatar: account.profile.avatar,
+        createdAt: account.profile.createdAt,
+      });
+    }
+    return account;
+  } catch (e) {
+    console.error('[account] gagal memuat akun:', e.message);
     return null;
   }
 }
@@ -2523,19 +4057,181 @@ async function route(ws, type, data) {
   const player = getPlayerBySocket(ws);
 
   if (type === 'hello') {
+    // 2026-11-06 (Sensei, P2): nickname "Arona" is reserved for the AI
+    // agent — a human hello carrying it (without a valid aiToken) is
+    // refused. The agent always proves its token.
+    if (!data.aiToken && data.nickname && data.nickname.trim().toLowerCase() === 'arona') {
+      sendError(ws, 'Nickname "Arona" dicadangkan untuk Arona AI');
+      ws.close();
+      return;
+    }
     let p = player;
+    const isRehello = !!p;
     if (!p) {
-      const uid = await checkToken(ws, data.idToken);
-      if (uid === null) return;
-      p = { id: crypto.randomUUID(), uid, nickname: data.nickname, socket: ws, roomCode: null, seat: 0, connected: true, active: true, inSession: true };
+      // Login wajib (Opsi A, Sensei 2026-11-19): a human hello must
+      // carry a valid Firebase ID token. The AI agent is exempt —
+      // it proves its own shared secret instead, unchanged.
+      const isAI = !!data.aiToken;
+      if (isAI && (!AI_TOKEN || data.aiToken !== AI_TOKEN)) {
+        sendError(ws, 'Token AI tidak valid');
+        ws.close();
+        return;
+      }
+      const verified = isAI
+        ? { uid: null, name: null, email: null }
+        : await verifyRequiredToken(ws, data.idToken);
+      if (verified === null) return;
+      const uid = verified.uid;
+      // Maintenance gate (2026-11-07, Sensei): after the token is
+      // verified (uid known) and before the player is created.
+      if (await refuseIfMaintenance(ws, uid, isAI)) return;
+      p = { id: crypto.randomUUID(), uid, nickname: isAI ? 'Arona' : data.nickname, baseNickname: isAI ? 'Arona' : data.nickname, isAI, socket: ws, roomCode: null, seat: 0, connected: true, active: true, inSession: true, avatar: data.avatar || null, frame: data.frame || null, email: verified.email ? String(verified.email).toLowerCase() : null };
       players.set(p.id, p);
       ws._playerId = p.id;
+      // Verified user: load (or first-time create) the account. A
+      // NEW account's nickname comes from the VERIFIED Google
+      // display name (first word, max 8 chars — Sensei 2026-11-08),
+      // never from the hello payload.
+      if (uid) {
+        p.account = await loadAccountFor(uid, accounts.googleDisplayNickname(verified.name, verified.email));
+        // Fail-closed (login wajib): without an account there is no
+        // guest fallback — refuse the hello, drop the player, and
+        // let the client show a retry screen. The socket stays open.
+        if (!p.account) {
+          players.delete(p.id);
+          delete ws._playerId;
+          sendError(ws, 'Gagal memuat akun — coba masuk lagi ya');
+          return;
+        }
+        // The account nickname is the source of truth for a
+        // logged-in player — the typed hello name never overrides it.
+        p.nickname = p.account.profile.nickname;
+        p.baseNickname = p.account.profile.nickname;
+        // Account cosmetics only fill in when the client sent none —
+        // an explicit hello pick always wins for this session.
+        if (!p.avatar && p.account.profile.avatar) p.avatar = p.account.profile.avatar;
+        if (!p.frame && p.account.profile.frame) p.frame = p.account.profile.frame;
+      }
     } else {
-      p.nickname = data.nickname;
+      if (p.isAI) {
+        // an AI seat must always re-prove its token on re-hello
+        if (!data.aiToken || !AI_TOKEN || data.aiToken !== AI_TOKEN) {
+          sendError(ws, 'Token AI diperlukan');
+          ws.close();
+          return;
+        }
+      }
+      // A verified seat can never switch uid: a re-hello carrying
+      // a token for a DIFFERENT account is refused. (The old
+      // guest-login path — a guest re-helloing with a token — is
+      // gone with login wajib: no guest can exist to log in.)
+      if (data.idToken && !p.isAI) {
+        const verified = await verifyRequiredToken(ws, data.idToken);
+        if (verified === null) return;
+        if (p.uid && verified.uid !== p.uid) {
+          sendError(ws, 'Akun ini berbeda dengan akun saat masuk tadi');
+          return;
+        }
+      }
+      p.nickname = p.isAI ? 'Arona' : data.nickname;
+      // BUG #2 (2026-11-07): the hello payload carries the user's own
+      // chosen name — it is the base name the room dedupe starts from
+      // (a rename refreshes it; the deduped display name never does).
+      p.baseNickname = p.isAI ? 'Arona' : data.nickname;
+      // 2026-11-07 (Sensei): cosmetics ride the hello. Only update when
+      // sent — an old client that sends no avatar/frame must not wipe
+      // what the picker already stored (validator keeps it undefined).
+      if (data.avatar !== undefined) p.avatar = data.avatar;
+      if (data.frame !== undefined) p.frame = data.frame;
+      // 2026-11-10 (Sensei): an owned unreleased avatar (e.g. gifted
+      // Vivian f13) is stripped to null by the hello validator
+      // (validAvatarId) — refill from the account like the new-player
+      // branch above, or every re-hello (picker/shop save, reconnect)
+      // wipes it from the session while the account still owns it.
+      // The ownership clamp below still strips anything not owned.
+      if (p.account) {
+        if (!p.avatar && p.account.profile.avatar) p.avatar = p.account.profile.avatar;
+        if (!p.frame && p.account.profile.frame) p.frame = p.account.profile.frame;
+      }
       p.socket = ws;
       p.connected = true;
+      // BUG (2026-11-07): a human identity must never stay flagged as a
+      // bot — the old UNO leave path mutated the leaver into a bot in
+      // place, and the flag then leaked into the next game. The leave
+      // path no longer does that, but a re-hello clears it anyway so a
+      // poisoned identity can never come back as a bot.
+      if (!p.isAI) p.isBot = false;
     }
-    send(ws, { type: 'welcome', playerId: p.id, nickname: p.nickname });
+    // Fase 4 (2026-11-07): a logged-in player may only wear cosmetics
+    // the account owns (starter m1 is free for everyone). A forged or
+    // stale hello carrying a premium item never bought is stripped
+    // here, before the welcome + room snapshots go out.
+    if (p.uid && p.account) {
+      const c = accounts.clampOwnedCosmetics(p.account, p.avatar, p.frame);
+      p.avatar = c.avatar;
+      p.frame = c.frame;
+      // 2026-12-17: since the premium/Vivian release, a hello can
+      // carry an AVAILABLE avatar the account does not own — the
+      // validator no longer strips it, so the clamp above nulls it.
+      // Refill from the account profile (re-clamped) instead of
+      // leaving the player avatar-less, exactly like the old
+      // validator-strip path did.
+      if (!p.avatar && p.account.profile.avatar) {
+        p.avatar = accounts.clampOwnedCosmetics(p.account, p.account.profile.avatar, p.frame).avatar;
+      }
+      if (!p.frame && p.account.profile.frame) {
+        p.frame = accounts.clampOwnedCosmetics(p.account, p.avatar, p.account.profile.frame).frame;
+      }
+      // Fase 6: display identity comes from the sanitized account
+      // profile (allowlist ids only) — never from the hello payload.
+      p.nameColor = p.account.profile.nameColor || 'default';
+      p.title = p.account.profile.title || null;
+    }
+    // Single session (Tahap D): runs ONLY here, after the token was
+    // verified above — a hello with a bad token returns early and
+    // can never kick anyone. Same sessionId = same-device reconnect
+    // (rebind silently); different sessionId = a new device, so the
+    // old session is replaced (see registerSession).
+    // Maintenance gate (2026-11-07, Sensei): a re-hello is checked
+    // against the final uid, before the session is registered — a
+    // refused re-hello never gets a welcome.
+    if (isRehello && await refuseIfMaintenance(ws, p.uid, p.isAI)) return;
+    registerSession(p, data.sessionId);
+    // 2026-11-11 (bug penonton): a reconnect may have left a stale
+    // spectator entry for this identity in the room — cut it before
+    // the welcome + room snapshots go out, or its spectating=true
+    // snapshot overrides the real seat. No-op when not in a room.
+    if (p.roomCode) {
+      const ghostRoom = rooms.get(p.roomCode);
+      if (ghostRoom) dedupeSpectatorGhosts(ghostRoom, p);
+    }
+    // Inbox (2026-11-07, Sensei): the message list rides the welcome
+    // (logged-in players only — guests see NOTHING, Sensei 2026-11-08)
+    // so the header badge is correct at once; later refreshes come
+    // from the 'inbox' message. A failed read never blocks the hello
+    // — the client retries via 'inbox' when the panel opens.
+    let inboxMessages = [];
+    try {
+      inboxMessages = p.uid && p.account
+        ? await inbox.visibleMessages(rtdb, Date.now(), { uid: p.uid, createdAt: p.account.profile.createdAt })
+        : [];
+    } catch { inboxMessages = []; }
+    // Maintenance (2026-11-07, Sensei): the public view rides the
+    // welcome so the client can show the marquee; the whitelist is
+    // never included (see game/maintenance.js publicMaintenance).
+    const maintenanceState = await getMaintenance();
+    send(ws, { type: 'welcome', playerId: p.id, nickname: p.nickname, isAI: !!p.isAI, loggedIn: !!p.uid, account: p.uid ? accounts.publicAccount(p.account) : null, inbox: inboxMessages, voiceEnabled: voice.isVoiceEnabled(), maintenance: maintenance.publicMaintenance(maintenanceState, Date.now()) });
+    logger.log(null, 'hello', { player: p.id, nickname: p.nickname, isAI: !!p.isAI, sessionHash: sidHash(data.sessionId) });
+    // 2026-11-07 (Sensei): a re-hello (e.g. avatar/frame change in the
+    // picker) refreshes the room view at once, so everyone sees the new
+    // cosmetics without rejoining.
+    if (isRehello && p.roomCode) {
+      const room = rooms.get(p.roomCode);
+      if (room) {
+        if (room.status === 'lobby') { send(ws, lobbySnapshot(room, p)); sendLobby(room); }
+        else { send(ws, gameSnapshot(room, p)); sendGameState(room); }
+      }
+    }
     return;
   }
 
@@ -2543,26 +4239,64 @@ async function route(ws, type, data) {
     const p = players.get(data.playerId);
     const room = rooms.get(data.code);
     if (!p || !room || p.roomCode !== room.code) { sendError(ws, 'Sesi tidak ditemukan, masuk ulang ya'); return; }
-    if (tokenVerifier) {
-      // auth mode: a rejoin must prove the same Google account owns this seat
-      const uid = await checkToken(ws, data.idToken);
-      if (uid === null || uid !== p.uid) { sendError(ws, 'Sesi tidak ditemukan, masuk ulang ya'); return; }
+    if (p.uid) {
+      // Verified seat: a rejoin must prove the same Google account
+      // owns this seat. (Only the AI seat has uid null now.)
+      const verified = await verifyRequiredToken(ws, data.idToken);
+      if (verified === null || verified.uid !== p.uid) {
+        if (verified !== null) sendError(ws, 'Sesi tidak ditemukan, masuk ulang ya');
+        return;
+      }
     }
+    // Maintenance gate (2026-11-07, Sensei): after the uid is proven
+    // (p.uid final) and before the seat is reclaimed.
+    if (await refuseIfMaintenance(ws, p.uid, p.isAI)) return;
     const ft = room.forfeitTimers.get(p.id);
     if (ft) { clearTimeout(ft); room.forfeitTimers.delete(p.id); }
+    // 2026-11-22 (Sensei): the referee is back — the abandoned-room
+    // clock stops (same "coming back cancels pending doom" as grace).
+    if (room.isTournament && p.watchVia === 'referee') clearHostGoneTimer(room);
     p.socket = ws; p.connected = true; ws._playerId = p.id;
+    // Rejoin is a reconnect from the same device: refresh the
+    // tracked socket so the sessions map never points at a dead
+    // socket (Cacat 1 Fix 2, 2026-11-07, Sensei). The sessionId
+    // is unchanged (same device proved by the idToken) — only
+    // the socket moves. Arona AI never enters the map.
+    // NOTE: when the old socket already closed, forgetSession has
+    // dropped the entry, so _sess is undefined and this is a no-op
+    // (the map stays empty until the next hello). The stale-socket
+    // case — old socket still open — is the one this closes.
+    const _sess = sessions.get(p.uid);
+    if (_sess && p.uid && !p.isAI) sessions.set(p.uid, { sessionId: _sess.sessionId, playerId: p.id, socket: ws });
+    // 2026-11-06 (Sensei, P2): the hello that preceded this rejoin
+    // created a transient player on this same socket. Drop it, or it
+    // stays in `players` forever (connected=true, dead socket) and
+    // shadows the real seat in getPlayerBySocket, the AI lookup, and
+    // aiOnline — every later invite would go to the dead socket.
+    for (const [id, other] of players) {
+      if (id !== p.id && other.socket === ws) players.delete(id);
+    }
+    // 2026-11-11 (bug penonton): the loop above drops the transient
+    // identity from `players` only — if it (or an older one) also
+    // sits in room.spectators, cut it there too, or its
+    // spectating=true snapshot keeps overriding the real seat.
+    dedupeSpectatorGhosts(room, p);
     // Misi 4C: coming back reclaims the seat from the bot at once —
     // the name loses its "bot" suffix and pending bot moves stand down.
     releaseTakeover(room, p);
-    send(ws, { type: 'welcome', playerId: p.id, nickname: p.nickname, rejoined: true });
+    // All-bot auto-end (Sensei 2026-11-06): a human is back — cancel
+    // the 15s draw timer if one was armed.
+    checkAllBot(room);
+    logger.log(room, 'rejoin', { player: p.id });
+    const rejoinMaintenance = await getMaintenance();
+    send(ws, { type: 'welcome', playerId: p.id, nickname: p.nickname, rejoined: true, voiceEnabled: voice.isVoiceEnabled(), maintenance: maintenance.publicMaintenance(rejoinMaintenance, Date.now()) });
     // Refresh the room's view of the rejoined player, phase-correctly:
     // sendGameState on a lobby room crashes (no game state exists yet).
-    if (room.status === 'lobby') { send(ws, lobbySnapshot(room, p)); sendLobby(room); }
+    // 2026-11-06 (Sensei): coming back is room activity — it resets the idle timer.
+    if (room.status === 'lobby') { touchRoom(room); send(ws, lobbySnapshot(room, p)); sendLobby(room); }
     else {
       send(ws, gameSnapshot(room, p));
       sendGameState(room);
-      // Misi 9: rejoining into the decision phase also gets the panel
-      if (room.status === 'decision' && room.decision) send(ws, decisionSnapshot(room));
     }
     return;
   }
@@ -2576,14 +4310,44 @@ async function route(ws, type, data) {
     return room;
   };
 
-  switch (type) {
-    case 'create_room': {
-      if (player.roomCode) { sendError(ws, 'Kamu sudah di sebuah room'); return; }
-      const r = rooms.create(data.game, player);
-      if (!r.ok) { sendError(ws, r.error); return; }
-      sendLobby(r.room);
+  // 2026-11-06 (Sensei): idle-room watchdog — any real action in the
+  // room resets the room-wide idle timer (ping / client_log / browsing
+  // do not count; see ROOM_IDLE_IGNORED).
+  touchRoomFor(player, type);
+
+  // Tournament pause (Sensei 2026-11-21, Fase 2): while a game is
+  // paused, no move is accepted — the referee's pause freezes the
+  // game, not just the clocks. Chat, ref_kick, ref_resume, leaving
+  // and voice all still work (see PAUSED_MOVE_TYPES).
+  if (player.roomCode && PAUSED_MOVE_TYPES.has(type)) {
+    const pr = rooms.get(player.roomCode);
+    if (pr && pr.paused) {
+      sendError(ws, 'Game sedang dijeda wasit — tunggu dilanjutkan');
       return;
     }
+  }
+
+  // Ludo cards (Sensei 2026-11-10): shared guard for the six card
+  // messages — a Ludo game in progress in Jahat mode. The turn /
+  // victim checks live in each case (a defense answer comes from the
+  // victim, not the turn holder). Returns the room or null.
+  const needLudoJahat = () => {
+    const room = needRoom();
+    if (!room) return null;
+    if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) {
+      sendError(ws, 'Game Ludo belum berjalan'); return null;
+    }
+    if (room.ludo.st.mode !== 'jahat') {
+      sendError(ws, 'Kartu hanya ada di mode Jahat'); return null;
+    }
+    return room;
+  };
+
+  switch (type) {
+    // Opsi B: create_room dihapus — room multiplayer sudah disediakan
+    // server (pool Red/Blue/Green/Yellow per game); pemain pilih dari
+    // list via join_room. Klien lama yang mengirim ini mendapat
+    // 'Perintah tidak dikenal' dari default case di bawah.
     case 'create_bot_room': {
       // Solo UNO table: the human plus (size - 1) server-side bots, game starts at once.
       if (player.roomCode) { sendError(ws, 'Kamu sudah di sebuah room'); return; }
@@ -2603,7 +4367,7 @@ async function route(ws, type, data) {
       }
       rooms.shuffleSeats(room);
       const n = room.players.length;
-      room.uno = { st: uno.newGame(n, { mode: room.unoMode, unlimited: room.unoUnlimited }), active: new Array(n).fill(true), round: 1, startedAt: Date.now() };
+      room.uno = { st: uno.newGame(n, { mode: room.unoMode, unlimited: room.unoUnlimited, luckySeat: luckyUnoSeat(room) }), active: new Array(n).fill(true), round: 1, startedAt: Date.now() };
       room.scoreBoard = {};
       for (const p of room.players) room.scoreBoard[p.id] = 0;
       room.status = 'playing';
@@ -2640,6 +4404,9 @@ async function route(ws, type, data) {
       const created = rooms.create('ludo', player);
       if (!created.ok) { sendError(ws, created.error); return; }
       const room = created.room;
+      // BUG #10 (2026-11-05): the human's seat must start human-driven.
+      player.takenOver = false;
+      player.leftPermanently = false;
       room.isBotRoom = true;
       const botNames = ['Komputer Hijau', 'Komputer Kuning', 'Komputer Biru'];
       for (const name of botNames) {
@@ -2650,11 +4417,268 @@ async function route(ws, type, data) {
         players.set(bp.id, bp);
         rooms.addPlayer(room, bp);
       }
-      room.ludo = { st: ludo.newGame(), lastMove: null };
+      // Ludo Jahat (Sensei 2026-11-09, Part 4): solo mode from the menu
+      // picker (validated to 'normal' | 'jahat' by validate.js).
+      room.ludoMode = data.mode || 'normal';
+      room.ludo = { st: ludo.newGame(undefined, room.ludoMode), startedAt: Date.now(), rolls: 0, cards: cards.newCards() }; // startedAt/rolls: anti-exploit coin validator
       room.status = 'playing';
       startTurnTimer(room);
       sendGameState(room);
       scheduleLudoBot(room);
+      return;
+    }
+    // ---------------- Tournament (Sensei 2026-11-21) ----------------
+    // An on-demand referee room: the creator watches as the referee
+    // (never a player) and picks the game + mode at creation. The
+    // mode is LOCKED from here on — set_* messages refuse tournament
+    // rooms (see their cases below).
+    case 'create_tournament_room': {
+      if (player.roomCode) { sendError(ws, 'Kamu sudah di sebuah room'); return; }
+      // The referee's identity is their verified login uid — re-entry
+      // proves the same uid, so a room without one could never get
+      // its referee back. (Login wajib makes this always true in
+      // production; the check is defense in depth.)
+      if (!player.uid) { sendError(ws, 'Login dengan Google dulu untuk membuat turnamen'); return; }
+      const created = rooms.createTournament(data.game, player, { title: data.title });
+      if (!created.ok) { sendError(ws, created.error); return; }
+      const room = created.room;
+      // Tournament = humans only: no bot fill, ever (a tournament
+      // seat is never filled by a bot — Sensei 2026-11-21).
+      room.fillBots = false;
+      if (data.game === 'uno') {
+        room.unoMode = data.mode;
+        room.unoUnlimited = !!data.unlimited;
+      } else if (data.game === 'ludo') {
+        room.ludoMode = data.mode;
+      } else if (data.game === 'truth') {
+        room.truthSettings = { totalQuestions: data.totalQuestions, explicitMode: data.explicitMode };
+      }
+      // Creating IS room activity — it arms the idle watchdog (the
+      // central route() hook cannot see the room yet, the player has
+      // no roomCode before this point).
+      touchRoom(room);
+      sendLobby(room);
+      logger.log(room, 'tournament_create', { player: player.id, game: data.game, title: data.title });
+      return;
+    }
+    case 'list_tournament_rooms': {
+      send(ws, { type: 'tournament_list', rooms: rooms.listTournaments() });
+      return;
+    }
+    case 'ref_join': {
+      if (player.roomCode) { sendError(ws, 'Keluar dari room sekarang dulu'); return; }
+      const room = rooms.get(data.code);
+      if (!room) { sendError(ws, 'Kode room tidak ditemukan'); return; }
+      if (!room.isTournament) { sendError(ws, 'Room ini bukan room turnamen'); return; }
+      // Only the room's own referee (same verified uid) re-enters as
+      // referee — anyone else joins as a player via join_room.
+      if (!room.refereeId || !player.uid || player.uid !== room.refereeId) {
+        sendError(ws, 'Hanya wasit room ini yang bisa masuk sebagai wasit'); return;
+      }
+      const existing = refereeOf(room);
+      if (existing) {
+        // A stale disconnected entry for the SAME account is replaced
+        // (reconnect after the grace expired); a live referee — or
+        // anyone else's entry — blocks the join.
+        if (existing.connected || existing.uid !== player.uid) {
+          sendError(ws, 'Wasit sudah ada di room ini'); return;
+        }
+        rooms.removePlayer(room, existing.id);
+      }
+      const r = rooms.addReferee(room, player);
+      if (!r.ok) { sendError(ws, r.error); return; }
+      // 2026-11-22 (Sensei): the referee is back — the abandoned-room
+      // clock stops.
+      clearHostGoneTimer(room);
+      // Phase-correct snapshot, like rejoin.
+      if (room.status === 'lobby') { send(ws, lobbySnapshot(room, player)); sendLobby(room); }
+      else { send(ws, gameSnapshot(room, player)); sendGameState(room); }
+      logger.log(room, 'ref_join', { player: player.id });
+      return;
+    }
+    case 'ref_kick': {
+      const room = needRoom(); if (!room) return;
+      if (!requireReferee(room, player, ws)) return;
+      const target = room.players.find((p) => p.id === data.playerId);
+      if (!target) { sendError(ws, 'Pemain tidak ditemukan'); return; }
+      if (target.id === player.id) { sendError(ws, 'Wasit tidak bisa kick diri sendiri'); return; }
+      if (target.isBot) { sendError(ws, 'Bot tidak bisa di-kick'); return; }
+      if (room.status === 'lobby') {
+        // Lobby: plain removal, no game state to return — mirrors
+        // leader_kick, with the referee's reason.
+        rooms.removePlayer(room, target.id);
+        logger.log(room, 'ref_kick', { by: player.id, target: target.id, phase: 'lobby' });
+        voiceOnLeaveRoom(target, room);
+        target.roomCode = null;
+        if (target.socket) send(target.socket, { type: 'left_room', reason: 'kicked_by_referee' });
+        if (rooms.get(room.code)) {
+          sendLobby(room);
+          broadcast(room, { type: 'chat', from: 'Sistem', text: `${dispName(target)} dikeluarkan wasit dari room.` });
+        }
+        return;
+      }
+      if (room.status !== 'playing') { sendError(ws, 'Game tidak sedang berjalan'); return; }
+      refKickPlaying(room, player, target);
+      return;
+    }
+    case 'ref_destroy': {
+      const room = needRoom(); if (!room) return;
+      if (!requireReferee(room, player, ws)) return;
+      // Lobby only (Sensei 2026-11-21, keputusan no. 4 + 5): the game
+      // must finish and return to the lobby first.
+      if (room.status !== 'lobby') { sendError(ws, 'Room hanya bisa dihancurkan di lobby — selesaikan game dulu'); return; }
+      const members = [...room.players, ...room.spectators];
+      for (const m of members) {
+        m.roomCode = null;
+        if (m.socket) send(m.socket, { type: 'left_room', reason: 'room_destroyed' });
+      }
+      logger.log(room, 'ref_destroy', { by: player.id });
+      rooms.destroy(room.code);
+      return;
+    }
+    // Tournament pause (Sensei 2026-11-21, Fase 2, keputusan no. 1):
+    // the referee freezes the game for at most 5 minutes (auto-resume
+    // at the cap) and resumes it by hand. Playing only.
+    case 'ref_pause': {
+      const room = needRoom(); if (!room) return;
+      if (!requireReferee(room, player, ws)) return;
+      if (room.status !== 'playing') { sendError(ws, 'Game tidak sedang berjalan'); return; }
+      if (room.paused) { sendError(ws, 'Game sudah dijeda'); return; }
+      pauseGame(room, player);
+      return;
+    }
+    case 'ref_resume': {
+      const room = needRoom(); if (!room) return;
+      if (!requireReferee(room, player, ws)) return;
+      if (!room.paused) { sendError(ws, 'Game tidak sedang dijeda'); return; }
+      resumeGame(room, {});
+      return;
+    }
+    // Turnamen v2 Fase 1 (Sensei 2026-11-25): pendaftaran + pencatatan
+    // + arsip. All state lives in RTDB (game/tournaments.js); the
+    // replies below carry nicknames only — a uid NEVER goes to a
+    // client. Host-only actions re-check the uid on every message.
+    case 'create_tournament_v2': {
+      if (!player.uid) { sendError(ws, 'Login dengan Google dulu untuk membuat turnamen'); return; }
+      if (player.roomCode) { sendError(ws, 'Kamu sudah di sebuah room'); return; }
+      const created = await tournaments.createTournament(rtdb, {
+        hostUid: player.uid,
+        hostNickname: accountNickname(player),
+        title: data.title, game: data.game, mode: data.mode,
+        unlimited: data.unlimited, totalQuestions: data.totalQuestions,
+        explicitMode: data.explicitMode, maxSlots: data.maxSlots,
+        registrationMinutes: data.registrationMinutes,
+      }, Date.now());
+      if (!created.ok) { sendError(ws, created.error); return; }
+      send(ws, { type: 'tournament_v2_created', tournament: tournaments.publicTournament(created.record) });
+      logger.log(null, 'tournament_v2_create', { player: player.id, tournamentId: created.record.id, game: data.game });
+      return;
+    }
+    case 'list_tournaments_v2': {
+      send(ws, { type: 'tournament_v2_list', tournaments: await tournaments.listOpen(rtdb) });
+      return;
+    }
+    case 'list_tournament_archive': {
+      send(ws, { type: 'tournament_archive_list', tournaments: await tournaments.listArchive(rtdb) });
+      return;
+    }
+    case 'get_tournament_v2': {
+      const record = await tournaments.loadTournament(rtdb, data.tournamentId);
+      if (!record) { sendError(ws, 'Turnamen tidak ditemukan'); return; }
+      send(ws, { type: 'tournament_v2_detail', tournament: tournaments.publicTournament(record) });
+      return;
+    }
+    case 'register_tournament': {
+      if (!player.uid) { sendError(ws, 'Login dengan Google dulu untuk mendaftar'); return; }
+      const r = await tournaments.register(rtdb, data.tournamentId, player.uid, accountNickname(player), Date.now());
+      if (!r.ok) { sendError(ws, r.error); return; }
+      send(ws, { type: 'tournament_v2_registered', tournamentId: data.tournamentId, status: r.status });
+      send(ws, { type: 'tournament_v2_detail', tournament: tournaments.publicTournament(r.record) });
+      return;
+    }
+    case 'cancel_registration': {
+      if (!player.uid) { sendError(ws, 'Login dengan Google dulu'); return; }
+      const r = await tournaments.cancelRegistration(rtdb, data.tournamentId, player.uid, Date.now());
+      if (!r.ok) { sendError(ws, r.error); return; }
+      send(ws, { type: 'tournament_v2_cancelled', tournamentId: data.tournamentId });
+      send(ws, { type: 'tournament_v2_detail', tournament: tournaments.publicTournament(r.record) });
+      return;
+    }
+    case 'close_tournament_registration': {
+      if (!player.uid) { sendError(ws, 'Login dengan Google dulu'); return; }
+      const r = await tournaments.closeRegistration(rtdb, data.tournamentId, player.uid, Date.now());
+      if (!r.ok) { sendError(ws, r.error); return; }
+      send(ws, { type: 'tournament_v2_detail', tournament: tournaments.publicTournament(r.record) });
+      return;
+    }
+    case 'start_tournament_v2': {
+      if (!player.uid) { sendError(ws, 'Login dengan Google dulu untuk memulai turnamen'); return; }
+      if (player.roomCode) { sendError(ws, 'Kamu sudah di sebuah room'); return; }
+      // Pre-validate (host + status + >=2 registered) BEFORE creating
+      // the room, so a bad start never leaves a stray room behind.
+      // start() re-checks the same conditions under the mutex.
+      const pre = await tournaments.loadTournament(rtdb, data.tournamentId);
+      if (!pre) { sendError(ws, 'Turnamen tidak ditemukan'); return; }
+      const check = tournaments.validateStart(pre, player.uid);
+      if (!check.ok) { sendError(ws, check.error); return; }
+      const created = rooms.createTournament(pre.meta.game, player, { title: pre.meta.title, tournamentId: pre.id });
+      if (!created.ok) { sendError(ws, created.error); return; }
+      const room = created.room;
+      // Tournament = humans only: no bot fill, ever (Sensei 2026-11-21).
+      room.fillBots = false;
+      if (pre.meta.game === 'uno') {
+        room.unoMode = pre.meta.mode;
+        room.unoUnlimited = !!pre.meta.unlimited;
+      } else if (pre.meta.game === 'ludo') {
+        room.ludoMode = pre.meta.mode;
+      } else if (pre.meta.game === 'truth') {
+        room.truthSettings = { totalQuestions: pre.meta.totalQuestions, explicitMode: pre.meta.explicitMode };
+      }
+      let started;
+      // Persist failed (RTDB down or a lost race) — the room must not
+      // outlive it, and the referee seat addReferee just gave the host
+      // must be undone, or the host keeps a stale roomCode pointing
+      // at a destroyed room and can never join anything again.
+      const undoRoom = () => {
+        rooms.destroy(room.code);
+        player.roomCode = null;
+        player.seat = 0;
+        player.inSession = true;
+        // BUG #2 (2026-11-07): addReferee may have suffixed the
+        // display name ("Noir 2") — restore the base name like
+        // removePlayer does, or the suffix sticks to the identity.
+        player.nickname = player.baseNickname || player.nickname;
+        delete player.watchVia;
+      };
+      try {
+        started = await tournaments.start(rtdb, pre.id, player.uid, room.code, Date.now());
+      } catch (e) {
+        undoRoom();
+        throw e;
+      }
+      if (!started.ok) { undoRoom(); sendError(ws, started.error); return; }
+      // Creating IS room activity — it arms the idle watchdog (the
+      // central route() hook cannot see the room yet, the player has
+      // no roomCode before this point). The host enters as referee.
+      touchRoom(room);
+      sendLobby(room);
+      send(ws, { type: 'tournament_v2_started', tournamentId: pre.id, roomCode: room.code });
+      logger.log(room, 'tournament_v2_start', { player: player.id, tournamentId: pre.id, game: pre.meta.game });
+      return;
+    }
+    case 'cancel_tournament_v2': {
+      if (!player.uid) { sendError(ws, 'Login dengan Google dulu'); return; }
+      const r = await tournaments.cancelTournament(rtdb, data.tournamentId, player.uid, Date.now());
+      if (!r.ok) { sendError(ws, r.error); return; }
+      // NOTE: a linked room is NOT auto-destroyed — the referee can
+      // still destroy it via ref_destroy (lobby only). The record is
+      // terminal, so no result can be recorded from it afterwards.
+      send(ws, { type: 'tournament_v2_detail', tournament: tournaments.publicTournament(r.record) });
+      return;
+    }
+    case 'my_tournament_history': {
+      if (!player.uid) { sendError(ws, 'Login dengan Google dulu'); return; }
+      send(ws, { type: 'tournament_my_history', history: await tournaments.getMyHistory(rtdb, player.uid) });
       return;
     }
     case 'ludo_roll': {
@@ -2663,49 +4687,15 @@ async function route(ws, type, data) {
       if (player.seat !== room.ludo.st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
       const r = doLudoRoll(room);
       if (!r.ok) { sendError(ws, r.error); return; }
-      if (r.endTurn) ludoTurnTransition(room, LUDO_ANIM_DICE_MS + 200, r.noMove);
-      else ludoSync(room);
+      ludoSync(room);
       return;
     }
-    case 'ludo_confirm': {
-      const room = needRoom(); if (!room) return;
-      if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
-      const st = room.ludo.st;
-      if (st.phase !== 'confirm') { sendError(ws, 'Tidak ada konfirmasi yang menunggu'); return; }
-      if (player.seat !== st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
-      ludoConfirmPass(room);
-      return;
-    }
-    case 'ludo_booster_decide': {
+    case 'ludo_next': {
       const room = needRoom(); if (!room) return;
       if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
       if (player.seat !== room.ludo.st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
-      const r = doLudoBoosterDecide(room, data.use);
-      if (!r.ok) { sendError(ws, r.error); return; }
-      return;
-    }
-    case 'ludo_choose_capture': {
-      const room = needRoom(); if (!room) return;
-      if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
-      if (player.seat !== room.ludo.st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
-      const r = doLudoChooseCapture(room, data.targetPlayer, data.targetToken);
-      if (!r.ok) { sendError(ws, r.error); return; }
-      return;
-    }
-    case 'ludo_draw': {
-      const room = needRoom(); if (!room) return;
-      if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
-      if (player.seat !== room.ludo.st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
-      const r = doLudoDraw(room);
-      if (!r.ok) { sendError(ws, r.error); return; }
-      return;
-    }
-    case 'ludo_draw_close': {
-      const room = needRoom(); if (!room) return;
-      if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
-      if (player.seat !== room.ludo.st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
-      const r = doLudoDrawClose(room);
-      if (!r.ok) { sendError(ws, r.error); return; }
+      if (!ludo.passTurn(room.ludo.st)) { sendError(ws, 'Belum bisa next'); return; }
+      ludoSync(room);
       return;
     }
     case 'ludo_move': {
@@ -2716,15 +4706,25 @@ async function route(ws, type, data) {
       if (!r.ok) { sendError(ws, r.error); return; }
       return;
     }
-    case 'ludo_use_neutral': {
+    case 'ludo_capture_choose': {
+      // Capture choice (Sensei 2026-11-10, fix 2): the mover picks
+      // exactly one victim among the parked list. Server-side
+      // validation inside resolveLudoCaptureChoice — a forged victim
+      // can never apply.
       const room = needRoom(); if (!room) return;
       if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
       if (player.seat !== room.ludo.st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
-      const r = doLudoNeutral(room, data.cardId, data.choice);
+      if (!data.target || typeof data.target.player !== 'number' || typeof data.target.token !== 'number') {
+        sendError(ws, 'Korban tidak valid'); return;
+      }
+      const r = resolveLudoCaptureChoice(room, data.target);
       if (!r.ok) { sendError(ws, r.error); return; }
       return;
     }
     case 'ludo_attack': {
+      // Ludo Jahat (Sensei 2026-11-09, Part 4): resolve or pass a
+      // pending attack. The target is re-validated server-side inside
+      // doLudoAttack — a forged target can never apply.
       const room = needRoom(); if (!room) return;
       if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
       if (player.seat !== room.ludo.st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
@@ -2732,70 +4732,404 @@ async function route(ws, type, data) {
       if (!r.ok) { sendError(ws, r.error); return; }
       return;
     }
-    case 'ludo_pass_attack': {
-      const room = needRoom(); if (!room) return;
-      if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
+    // ---- Ludo cards (Sensei 2026-11-10) ----
+    // Every handler re-validates against server state (turn, pending
+    // draw/reveal/defense, hand contents). A forged message is
+    // rejected with an Indonesian error and changes nothing. The
+    // drawn face goes to the drawing player's socket ONLY (never
+    // broadcast, never logged); everyone else sees generic log lines.
+    case 'ludo_card_draw': {
+      const room = needLudoJahat(); if (!room) return;
       if (player.seat !== room.ludo.st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
-      const r = doLudoPassAttack(room);
-      if (!r.ok) { sendError(ws, r.error); return; }
+      const cd = room.ludo.cards;
+      const pd = cd && cd.pendingDraw;
+      if (!pd || pd.seat !== player.seat) { sendError(ws, 'Tidak ada kartu untuk diambil'); return; }
+      const card = cards.drawCard(cd);
+      cd.pendingDraw = null;
+      cd.pendingReveal = { seat: player.seat, card, moveResult: pd.moveResult };
+      ludo.pushLog(room.ludo.st, `${dispName(player)} mendapat kartu.`);
+      // Public draw banner (fix 5): category only, never the card name.
+      pushCardDrawAnnounce(room, player.seat, card);
+      send(ws, { type: 'card_reveal', card });
+      ludoSync(room);
       return;
     }
-    case 'ludo_defense': {
-      const room = needRoom(); if (!room) return;
-      if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
-      if (!room.ludo.st.pendingDefense || player.seat !== room.ludo.st.pendingDefense.defender) { sendError(ws, 'Bukan kamu yang diserang'); return; }
-      const r = doLudoDefense(room, data.cardId);
-      if (!r.ok) { sendError(ws, r.error); return; }
-      return;
-    }
-    case 'ludo_swap': {
-      const room = needRoom(); if (!room) return;
-      if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
+    case 'ludo_card_save': {
+      const room = needLudoJahat(); if (!room) return;
       if (player.seat !== room.ludo.st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
-      const r = doLudoSwap(room, data.oldCardId);
-      if (!r.ok) { sendError(ws, r.error); return; }
+      const cd = room.ludo.cards;
+      const rev = cd && cd.pendingReveal;
+      if (!rev || rev.seat !== player.seat) { sendError(ws, 'Tidak ada kartu untuk disimpan'); return; }
+      if (!cards.isDefense(rev.card)) { sendError(ws, 'Kartu ini harus langsung dipakai'); return; }
+      if (cd.hands[player.seat].length >= cards.MAX_HAND) { sendError(ws, 'Tangan sudah penuh (maks 3 kartu)'); return; }
+      cd.hands[player.seat].push(rev.card);
+      const mv = rev.moveResult;
+      cd.pendingReveal = null;
+      ludoAfterMove(room, mv);
       return;
     }
-    case 'ludo_ranjau_plant': {
-      const room = needRoom(); if (!room) return;
-      if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
-      const v = validate.ludo_ranjau_plant(data);
-      if (!v.ok) { sendError(ws, v.error); return; }
-      const r = doLudoRanjauPlant(room, v.data.abs);
-      if (!r.ok) { sendError(ws, r.error); return; }
+    case 'ludo_card_return': {
+      const room = needLudoJahat(); if (!room) return;
+      if (player.seat !== room.ludo.st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
+      const cd = room.ludo.cards;
+      const rev = cd && cd.pendingReveal;
+      if (!rev || rev.seat !== player.seat) { sendError(ws, 'Tidak ada kartu untuk dikembalikan'); return; }
+      cards.recycle(cd, rev.card);
+      ludo.pushLog(room.ludo.st, `${dispName(player)} mengembalikan kartu ke deck.`);
+      const mv = rev.moveResult;
+      cd.pendingReveal = null;
+      ludoAfterMove(room, mv);
       return;
     }
-    case 'ludo_teleport_dest': {
-      const room = needRoom(); if (!room) return;
-      if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
-      const v = validate.ludo_teleport_dest(data);
-      if (!v.ok) { sendError(ws, v.error); return; }
-      const r = doLudoTeleportDest(room, v.data.abs, v.data.cardId);
-      if (!r.ok) { sendError(ws, r.error); return; }
+    case 'ludo_card_use': {
+      const room = needLudoJahat(); if (!room) return;
+      if (player.seat !== room.ludo.st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
+      const cd = room.ludo.cards;
+      const rev = cd && cd.pendingReveal;
+      if (!rev || rev.seat !== player.seat) { sendError(ws, 'Tidak ada kartu untuk dipakai'); return; }
+      if (data.card !== rev.card) { sendError(ws, 'Kartu itu bukan yang kamu buka'); return; }
+      const st = room.ludo.st;
+      if (data.card === 'booster-x2') {
+        cards.recycle(cd, data.card);
+        cd.boosterArmed = { seat: player.seat };
+        const mv = rev.moveResult;
+        cd.pendingReveal = null;
+        ludo.pushLog(st, `${dispName(player)} memakai Booster ×2!`);
+        // Card banner (fix 4): pushed before the re-roll — doLudoRoll
+        // keeps card_announce events, so the order stays draw -> use -> dice.
+        pushCardAnnounce(room, player.seat, data.card, 'use');
+        // Mandatory immediate use: roll again at once, in the same
+        // turn. The original landing's extra-roll entitlement is
+        // consumed by this roll (doLudoRoll runs instead of it).
+        st.phase = ludo.PHASE_ROLL;
+        const r = doLudoRoll(room);
+        if (!r.ok) { ludoAfterMove(room, mv); return; }
+        ludoSync(room);
+        return;
+      }
+      // Shield: the token that landed on purple gets 3 moves of cover.
+      cards.recycle(cd, data.card);
+      cards.grantShield(st, player.seat, rev.moveResult.move.token);
+      const mv = rev.moveResult;
+      cd.pendingReveal = null;
+      ludo.pushLog(st, `${dispName(player)} memasang Shield pada bidaknya.`);
+      pushCardAnnounce(room, player.seat, data.card, 'use');
+      ludoAfterMove(room, mv);
       return;
     }
-    case 'ludo_escape_dest': {
-      const room = needRoom(); if (!room) return;
-      if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
-      const v = validate.ludo_escape_dest(data);
-      if (!v.ok) { sendError(ws, v.error); return; }
-      const r = doLudoEscapeDest(room, v.data.abs, v.data.cardId);
-      if (!r.ok) { sendError(ws, r.error); return; }
+    case 'ludo_card_discard': {
+      const room = needLudoJahat(); if (!room) return;
+      if (player.seat !== room.ludo.st.turn) { sendError(ws, 'Bukan giliranmu'); return; }
+      const cd = room.ludo.cards;
+      const rev = cd && cd.pendingReveal;
+      if (!rev || rev.seat !== player.seat) { sendError(ws, 'Tidak ada kartu untuk dibuang'); return; }
+      if (cd.hands[player.seat].length < cards.MAX_HAND) { sendError(ws, 'Tangan belum penuh'); return; }
+      const hand = cd.hands[player.seat];
+      if (data.card !== rev.card && !hand.includes(data.card)) {
+        sendError(ws, 'Kartu itu tidak ada di tanganmu'); return;
+      }
+      if (data.card === rev.card) {
+        cards.recycle(cd, rev.card);
+        ludo.pushLog(room.ludo.st, `${dispName(player)} mengembalikan kartu ke deck.`);
+      } else {
+        hand.splice(hand.indexOf(data.card), 1);
+        cards.recycle(cd, data.card);
+        hand.push(rev.card);
+      }
+      const mv = rev.moveResult;
+      cd.pendingReveal = null;
+      ludoAfterMove(room, mv);
+      return;
+    }
+    case 'ludo_card_defense': {
+      const room = needLudoJahat(); if (!room) return;
+      const cd = room.ludo.cards;
+      const pd = cd && cd.pendingDefense;
+      if (!pd) { sendError(ws, 'Tidak ada serangan untuk ditangkis'); return; }
+      const v = pd.victims[player.seat];
+      if (!v) { sendError(ws, 'Kamu bukan target serangan ini'); return; }
+      if (v.answered) { sendError(ws, 'Kamu sudah menjawab'); return; }
+      if (data.use !== null && !v.options.includes(data.use)) {
+        sendError(ws, 'Kartu itu tidak bisa dipakai untuk menangkis'); return;
+      }
+      if (data.use !== null && !cd.hands[player.seat].includes(data.use)) {
+        sendError(ws, 'Kartu itu tidak ada di tanganmu'); return;
+      }
+      answerDefenseVictim(room, pd, player.seat, data.use);
+      if (Object.values(pd.victims).every((x) => x.answered)) resolveCardDefense(room);
+      else ludoSync(room);
       return;
     }
     case 'ludo_reclaim': {
+      // Player returns from AFK and takes their seat back from the bot
+      // (Sensei 2026-11-05). Permanent leavers cannot reclaim.
       const room = needRoom(); if (!room) return;
-      if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) { sendError(ws, 'Game Ludo belum berjalan'); return; }
-      const r = doLudoReclaim(room, player);
-      if (!r.ok) { sendError(ws, r.error); return; }
+      if (room.game !== 'ludo' || room.status !== 'playing' || !room.ludo) return;
+      if (player.leftPermanently) { sendError(ws, 'Kamu sudah keluar permanen dari game ini'); return; }
+      if (player.surrendered) { sendError(ws, 'Kamu sudah menyerah di game ini'); return; }
+      if (!player.takenOver) return;
+      clearLudoAfk(room, player.id);
+      player.takenOver = false;
+      // Re-arm AFK if it is their turn now.
+      if (room.ludo.st.turn === player.seat) armLudoAfk(room, player);
+      sendGameState(room);
       return;
     }
     case 'ping': {
       send(ws, { type: 'pong', t: Date.now() });
       return;
     }
+    // Fase 3 (2026-11-07): daily login + mission claims. The client
+    // sends no amounts — the WIB date, streak, progress and reward
+    // are decided by game/daily.js against the account re-read fresh
+    // under the per-uid mutex, so a double claim can never pay
+    // twice. Guests (no uid) are refused, never silently treated as
+    // a claim. Success returns the fresh account over the owner's
+    // own socket (the existing 'account' message — the client
+    // toasts +N Coin and re-renders the profile).
+    case 'claim_daily': {
+      if (!player.uid) { sendError(ws, 'Masuk dengan Google dulu untuk klaim login harian'); return; }
+      const r = await daily.claimDaily(rtdb, player.uid);
+      if (!r.ok) { sendError(ws, r.error); return; }
+      player.account = r.full;
+      send(ws, { type: 'account', account: r.account, earnedCoins: r.coins, earnedXp: 0, leveledUpTo: null, achievementsUnlocked: r.newAchievements || [] });
+      return;
+    }
+    case 'claim_mission': {
+      if (!player.uid) { sendError(ws, 'Masuk dengan Google dulu untuk klaim misi'); return; }
+      const r = await daily.claimMission(rtdb, player.uid, data.missionId);
+      if (!r.ok) { sendError(ws, r.error); return; }
+      player.account = r.full;
+      send(ws, { type: 'account', account: r.account, earnedCoins: r.coins, earnedXp: 0, leveledUpTo: null, achievementsUnlocked: [] });
+      return;
+    }
+    // Inbox (2026-11-07, Sensei): developer broadcasts + free gifts.
+    // 'inbox' refreshes the message list for this socket — guests get
+    // an EMPTY list (Sensei 2026-11-08), never the broadcasts;
+    // 'inbox_read' stores read state on the account (guests
+    // track it in localStorage — nothing to store server-side);
+    // 'claim_gift' pays the gift atomically under the per-uid mutex
+    // (game/inbox.js) and returns the fresh account + the gift, so
+    // the client can toast and re-render the inbox without a reload.
+    // Guests are refused, never silently treated as a claim. Claims
+    // are throttled to 1/second per socket, like buys.
+    case 'inbox': {
+      const messages = player.uid && player.account
+        ? await inbox.visibleMessages(rtdb, Date.now(), { uid: player.uid, createdAt: player.account.profile.createdAt })
+        : [];
+      send(ws, { type: 'inbox', messages });
+      return;
+    }
+    case 'inbox_read': {
+      if (!player.uid) return;
+      await inbox.markRead(rtdb, player.uid, data.msgIds);
+      return;
+    }
+    case 'claim_gift': {
+      if (!player.uid) { sendError(ws, 'Masuk dengan Google dulu untuk klaim hadiah'); return; }
+      const nowMs = Date.now();
+      if (ws._lastClaimAt && nowMs - ws._lastClaimAt < 1000) {
+        sendError(ws, 'Terlalu cepat — tunggu sebentar ya');
+        ws._lastClaimAt = nowMs;
+        return;
+      }
+      ws._lastClaimAt = nowMs;
+      const r = await inbox.claimGift(rtdb, player.uid, data.msgId);
+      if (!r.ok) { sendError(ws, r.error); return; }
+      player.account = r.full;
+      send(ws, { type: 'account', account: r.account, earnedCoins: r.gift.coins || 0, earnedXp: 0, leveledUpTo: null, inboxClaim: { msgId: data.msgId, gift: r.gift }, achievementsUnlocked: [] });
+      return;
+    }
+    // Fase 4 (2026-11-07): shop purchase. The client sends only
+    // { kind, id } — the price is the server manifest price, the
+    // balance is re-read fresh under the per-uid mutex, and the
+    // debit + grant land in one PATCH (see game/shop.js). Guests
+    // cannot buy (the shop needs an account). Buys are throttled
+    // to 1/second per socket on top of the 20 msg/s general limit,
+    // so a burst of buy taps can never slip past as a double spend.
+    // Success returns the fresh account over the owner's own socket
+    // plus the purchased item, so the client can toast + re-render
+    // the shop and the picker without a reload.
+    case 'buy_item': {
+      if (!player.uid) { sendError(ws, 'Masuk dengan Google dulu untuk membeli di toko'); return; }
+      const nowMs = Date.now();
+      if (ws._lastBuyAt && nowMs - ws._lastBuyAt < 1000) {
+        sendError(ws, 'Terlalu cepat — tunggu sebentar ya');
+        ws._lastBuyAt = nowMs;
+        return;
+      }
+      ws._lastBuyAt = nowMs;
+      const r = await shop.buyItem(rtdb, player.uid, data.kind, data.id, { password: data.password });
+      if (!r.ok) { sendError(ws, r.error); return; }
+      player.account = r.full;
+      send(ws, { type: 'account', account: r.account, earnedCoins: 0, earnedXp: 0, leveledUpTo: null, purchased: { kind: r.kind, id: r.id, price: r.price }, achievementsUnlocked: r.newAchievements || [] });
+      return;
+    }
+    // Fase 5 (2026-11-07): spin gratis 1x/hari. The prize is drawn
+    // server-side from the weighted table (game/spin.js); the client
+    // only sends "spin" and displays the number the server returns.
+    // The WIB date + per-uid mutex make a second spin the same day
+    // impossible even when spammed concurrently. Guests are refused
+    // (the spin needs an account), never silently treated as a spin.
+    case 'spin': {
+      if (!player.uid) { sendError(ws, 'Masuk dengan Google dulu untuk spin gratis'); return; }
+      const r = await spin.spin(rtdb, player.uid);
+      if (!r.ok) { sendError(ws, r.error); return; }
+      player.account = r.full;
+      send(ws, { type: 'account', account: r.account, earnedCoins: r.prize, earnedXp: 0, leveledUpTo: null, spinPrize: r.prize, achievementsUnlocked: [] });
+      return;
+    }
+    // Fase 5 (2026-11-07): leaderboard mingguan — public ranking
+    // (nickname + level + XP mingguan only), aggregated server-side
+    // from RTDB and cached 5 minutes. Guests may view it too; the
+    // rank shown is the caller's own, or null for guests / no XP.
+    case 'leaderboard': {
+      const lb = await leaderboard.getLeaderboard(rtdb, player.uid || null);
+      send(ws, { type: 'leaderboard', weekId: lb.weekId, rows: lb.rows, myRank: lb.myRank, myWeeklyXp: lb.myWeeklyXp });
+      return;
+    }
+    // Fase 6 (2026-11-07): name color + title. The client sends
+    // allowlist ids only; the unlock (level / achievements) is
+    // checked server-side against the fresh account (game/skins.js)
+    // and the change is persisted in one PATCH. Guests are refused
+    // (display identity needs an account) — guests keep the
+    // default color and no title, exactly as before. Success
+    // returns the fresh account over the owner's own socket and
+    // refreshes the room view at once, so everyone sees the new
+    // color/title without rejoining.
+    case 'set_skins': {
+      if (!player.uid) { sendError(ws, 'Masuk dengan Google dulu untuk memakai warna nama & gelar'); return; }
+      const r = await skins.setSkins(rtdb, player.uid, data.nameColor, data.title);
+      if (!r.ok) { sendError(ws, r.error); return; }
+      player.account = r.full;
+      player.nameColor = r.full.profile.nameColor || 'default';
+      player.title = r.full.profile.title || null;
+      send(ws, { type: 'account', account: r.account, earnedCoins: 0, earnedXp: 0, leveledUpTo: null, achievementsUnlocked: [] });
+      if (player.roomCode) {
+        const room = rooms.get(player.roomCode);
+        if (room) {
+          if (room.status === 'lobby') sendLobby(room);
+          else sendGameState(room);
+        }
+      }
+      return;
+    }
+    // Profile sync (Tahap A/D, 2026-11-07): avatar, frame, nickname,
+    // bio, UNO back, Ludo accent — one message, only the changed
+    // fields. Mirrors set_skins: guests are refused, the account is
+    // re-read + patched under the per-uid mutex (game/accounts.js,
+    // incl. the PER-FIELD cooldown (nickname 1 hour, the rest
+    // 5 minutes — Sensei 2026-11-10), and the fresh account
+    // goes back over the owner's socket. With single session the only
+    // other sockets sharing this uid are tabs on the SAME device —
+    // they get the same fresh account, and every affected room view
+    // is refreshed at once so everyone sees the new profile.
+    case 'set_profile': {
+      if (!player.uid) { sendError(ws, 'Masuk dengan Google dulu untuk mengubah profil'); return; }
+      const r = await accounts.setProfile(rtdb, player.uid, data, player.isAI);
+      if (!r.ok) {
+        if (r.error === 'cooldown') {
+          const mins = Math.max(1, Math.ceil(r.retryAfterMs / 60000));
+          const label = { nickname: 'Nama', avatar: 'Avatar', frame: 'Bingkai', bio: 'Bio', unoBack: 'Skin UNO', ludoAccent: 'Aksen Ludo' }[r.field] || 'Profil';
+          const dur = r.field === 'nickname' ? '1 jam' : '5 menit';
+          send(ws, { type: 'error', error: 'cooldown', field: r.field, retryAfterMs: r.retryAfterMs, message: `Anda hanya bisa merubah tiap ${dur} sekali — ${label} bisa diubah lagi dalam ${mins} menit` });
+          return;
+        }
+        sendError(ws, r.error);
+        return;
+      }
+      player.account = r.full;
+      player.nickname = r.full.profile.nickname;
+      player.baseNickname = r.full.profile.nickname;
+      player.avatar = r.full.profile.avatar;
+      player.frame = r.full.profile.frame;
+      const accountMsg = { type: 'account', account: r.account, earnedCoins: 0, earnedXp: 0, leveledUpTo: null, achievementsUnlocked: [] };
+      send(ws, accountMsg);
+      const refreshedRooms = new Set(player.roomCode ? [player.roomCode] : []);
+      for (const other of players.values()) {
+        if (other.uid !== player.uid || other.id === player.id) continue;
+        if (!other.connected || !other.socket) continue;
+        other.account = r.full;
+        other.nickname = r.full.profile.nickname;
+        other.baseNickname = r.full.profile.nickname;
+        other.avatar = r.full.profile.avatar;
+        other.frame = r.full.profile.frame;
+        send(other.socket, accountMsg);
+        if (other.roomCode) refreshedRooms.add(other.roomCode);
+      }
+      for (const code of refreshedRooms) {
+        const room = rooms.get(code);
+        if (room) {
+          if (room.status === 'lobby') sendLobby(room);
+          else sendGameState(room);
+        }
+      }
+      return;
+    }
+    // 2026-11-06 (Sensei, Fase 1): batched client-side log lines
+    // (window.onerror + key intents). Rate-limited per socket so a
+    // hostile client cannot flood the log: 12 batches/minute, 20
+    // entries per batch, 300 chars per entry. Excess is dropped
+    // silently — logging must never break the game.
+    case 'client_log': {
+      const now = Date.now();
+      ws._clientLogTimes = (ws._clientLogTimes || []).filter((t) => now - t < 60 * 1000);
+      if (ws._clientLogTimes.length >= 12) return;
+      ws._clientLogTimes.push(now);
+      const room = player.roomCode ? rooms.get(player.roomCode) : null;
+      for (const e of data.entries) {
+        logger.log(room, 'client:' + e.type, { player: player.id, msg: e.msg || '' });
+      }
+      return;
+    }
     case 'list_rooms': {
-      send(ws, { type: 'room_list', rooms: rooms.list() });
+      const listed = rooms.list().map((r) => (hasRejoinableSeat(player, r.code)
+        ? { ...r, rejoinable: true } : r));
+      // A room the requester can rejoin may be hidden by list() when
+      // it is full (member cap) — append it in list() shape so the
+      // Rejoin button can find it. rooms.list() itself is untouched.
+      for (const room of rooms.rooms.values()) {
+        if (room.status !== 'playing' || room.isBotRoom) continue;
+        if (listed.some((r) => r.code === room.code)) continue;
+        if (!hasRejoinableSeat(player, room.code)) continue;
+        listed.push({
+          code: room.code,
+          name: room.name,
+          game: room.game,
+          status: room.status,
+          players: [...room.players, ...room.spectators].map((p) => p.nickname),
+          maxPlayers: MAX_PLAYERS[room.game],
+          seats: SEATS[room.game],
+          fillBots: room.game === 'ludo' ? room.fillBots !== false : undefined,
+          ludoMode: room.game === 'ludo' ? room.ludoMode : undefined,
+          // Tournament (Sensei 2026-11-21): a rejoinable tournament
+          // seat surfaces here too — the client shows its title.
+          isTournament: room.isTournament || undefined,
+          tournamentTitle: room.title || undefined,
+          rejoinable: true,
+        });
+      }
+      send(ws, { type: 'room_list', rooms: listed });
+      return;
+    }
+    // 2026-11-06 (Sensei): Ngintip — list the pool rooms that are playing
+    // right now. The spectator count and the cap are NEVER shown; a full
+    // room only reports spectatorFull.
+    case 'watch_list': {
+      const out = [];
+      for (const room of rooms.rooms.values()) {
+        if (!room.isPoolRoom || room.isBotRoom || room.status !== 'playing') continue;
+        out.push({
+          code: room.code,
+          name: room.name,
+          game: room.game,
+          players: room.players.map((pl) => pl.nickname),
+          spectatorFull: room.spectators.length >= MAX_SPECTATORS,
+          // Ludo Jahat (Sensei 2026-11-09, Part 4): Ngintip shows the mode.
+          ludoMode: room.game === 'ludo' ? room.ludoMode : undefined,
+        });
+      }
+      send(ws, { type: 'watch_list', rooms: out });
       return;
     }
     case 'join_room': {
@@ -2803,100 +5137,558 @@ async function route(ws, type, data) {
       const room = rooms.get(data.code);
       if (!room) { sendError(ws, 'Kode room tidak ditemukan'); return; }
       if (room.isBotRoom) { sendError(ws, 'Room sudah mulai main'); return; }
-      // Misi 9 (Sensei): a room can ALWAYS be entered (max 8 members).
-      // Joining mid-session makes you a spectator of the running game;
-      // you can join the NEXT session from the decision phase.
-      const asSpectator = room.status !== 'lobby';
-      const r = rooms.addPlayer(room, player, asSpectator);
-      if (!r.ok) { sendError(ws, r.error === 'room penuh' ? 'Room sudah penuh' : r.error); return; }
-      if (room.status === 'lobby') { sendLobby(room); return; }
-      send(ws, gameSnapshot(room, player));
-      sendGameState(room);
-      if (room.status === 'decision') sendDecision(room);
-      return;
-    }
-    case 'decide': {
-      const room = needRoom(); if (!room) return;
-      if (room.status !== 'decision' || !room.decision) { sendError(ws, 'Belum waktunya memutuskan'); return; }
-      const d = room.decision;
-      if (room.players.some((p) => p.id === player.id)) {
-        const r = d.roster.get(player.id);
-        if (r) r.state = data.play ? 'in' : 'out';
-        // choosing "out" IS leaving the game: become a room spectator
-        if (!data.play) moveToSpectators(room, player);
-      } else if (room.spectators.some((p) => p.id === player.id)) {
-        if (data.play) d.optIns.add(player.id); else d.optIns.delete(player.id);
-      } else return;
-      sendDecision(room);
-      if (decisionComplete(room)) resolveDecision(room);
-      return;
-    }
-    case 'leave_game': {
-      const room = needRoom(); if (!room) return;
-      if (room.isBotRoom) { sendError(ws, 'Di room solo, pakai Keluar Room saja ya'); return; }
-      if (room.status === 'decision' && room.decision) {
-        const r = room.decision.roster.get(player.id);
-        if (r && r.state === 'pending') r.state = 'out';
-        if (room.players.some((p) => p.id === player.id)) moveToSpectators(room, player);
-        sendDecision(room);
-        if (room.decision && decisionComplete(room)) resolveDecision(room);
-        send(ws, { type: 'left_game' });
+      // 2026-11-06 (Sensei): a playing room can no longer be joined —
+      // watching is only possible through the Ngintip menu.
+      if (room.status !== 'lobby') { sendError(ws, 'Room sedang bermain — tonton lewat menu Ngintip'); return; }
+      // 2026-11-11 (Bug #8, hardening): refuse a second identity for
+      // the same logged-in account in this room — a failed rejoin +
+      // fresh hello used to mint a duplicate seat, and Ready lives on
+      // the OLD id, so the user saw their Ready vanish while the ghost
+      // kept its color + Ready. Same guard as 'spectate' (guests have
+      // no server-side identity to match, so they skip this check).
+      if (player.uid && [...room.players, ...room.spectators].some((p) => p.uid === player.uid)) {
+        sendError(ws, 'Kamu sudah di room ini — masuk lagi lewat Rejoin ya');
         return;
       }
+      // Turnamen v2 (Sensei 2026-11-25, Fase 1): a room linked to a
+      // v2 tournament only admits players registered ('terdaftar') in
+      // that tournament — a waitlisted player is NOT admitted. The
+      // referee enters via ref_join (already uid-checked). Plain v1
+      // rooms (no tournamentId) are unaffected.
+      if (room.tournamentId) {
+        const allowed = await tournaments.isRegistered(rtdb, room.tournamentId, player.uid);
+        if (!allowed) { sendError(ws, 'Room ini hanya untuk peserta turnamen yang terdaftar'); return; }
+      }
+      const r = rooms.addPlayer(room, player);
+      if (!r.ok) { sendError(ws, r.error === 'room penuh' ? 'Room sudah penuh' : r.error); return; }
+      // Opsi B: a new joiner cancels a running dealer countdown — they
+      // have not Ready-ed yet, so the roster just changed.
+      cancelCountdownLogged(room, 'new_player', player);
+      // 2026-11-06 (Sensei): joining IS room activity — it arms the
+      // idle watchdog (the central route() hook cannot see the room yet,
+      // the player has no roomCode before this point).
+      touchRoom(room);
+      sendLobby(room);
+      logger.log(room, 'join', { player: player.id, nickname: player.nickname });
+      return;
+    }
+    // 2026-11-06 (Sensei): Ngintip — spectating is the ONLY way to watch
+    // a running game. A spectator never becomes a member, never a leader,
+    // and never joins the next game.
+    case 'spectate': {
+      if (player.roomCode) { sendError(ws, 'Keluar dari room sekarang dulu'); return; }
+      const room = rooms.get(data.code);
+      if (!room) { sendError(ws, 'Kode room tidak ditemukan'); return; }
+      if (!room.isPoolRoom || room.isBotRoom) { sendError(ws, 'Room ini tidak bisa ditonton'); return; }
+      if (room.status !== 'playing') { sendError(ws, 'Room belum mulai main — masuk room untuk ikut main ya'); return; }
+      if (room.spectators.length >= MAX_SPECTATORS) { sendError(ws, 'Room ini sudah FULL — cari tontonan lain ya'); return; }
+      // 2026-11-11 (bug penonton): refuse a spectate when the same
+      // identity already holds a seat in this room — checked against
+      // room.players, not just the requester's roomCode, because the
+      // seat can be a DIFFERENT object (stale hello identity). A
+      // second identity spectating your own game is exactly how the
+      // ghost spectator entry is born; rejoin the seat instead.
+      // Logged-in: same verified uid. Guests (uid null, no session
+      // id on file): same live socket — one socket, one live player,
+      // so another seat object holding this socket is stale.
+      const seatByUid = player.uid && room.players.some((p) => p.uid === player.uid);
+      const seatBySocket = player.socket && room.players.some((p) => p.id !== player.id && p.socket && p.socket === player.socket);
+      if (seatByUid || seatBySocket) { sendError(ws, 'Kamu sudah jadi pemain di room ini — masuk lagi lewat Rejoin ya'); return; }
+      const r = rooms.addSpectator(room, player);
+      if (!r.ok) { sendError(ws, r.error); return; }
+      send(ws, gameSnapshot(room, player));
+      sendGameState(room);
+      logger.log(room, 'spectate', { player: player.id });
+      return;
+    }
+    case 'unspectate': {
+      // Idempotent: the server may already have released this spectator
+      // (game over releases Ngintip watchers right away), so a missing
+      // room is not an error — the client just goes back to the list.
+      const room = player.roomCode ? rooms.get(player.roomCode) : null;
+      if (room) {
+        rooms.removePlayer(room, player.id);
+        logger.log(room, 'unspectate', { player: player.id });
+        if (rooms.get(room.code) && room.status === 'playing') sendGameState(room);
+      }
+      player.roomCode = null;
+      send(ws, { type: 'left_room', reason: 'unspectate' });
+      return;
+    }
+    // Opsi B: Ready is a lobby-only message (2026-11-06: no decision
+    // phase — a rematch is decided in the lobby). Ready=true marks the
+    // player Ready; Ready=false unmarks them and cancels a countdown.
+    // 2026-11-06 (Sensei, P2): invite Arona AI into the room. Only the
+    // leader can invite; Arona joins through her own agent connection
+    // (ai/agent.js) — the server only forwards the invite. Chess, UNO
+    // and Ludo only (Truth not yet).
+    case 'invite_arona': {
+      const room = needRoom(); if (!room) return;
+      if (room.isBotRoom) { sendError(ws, 'Room solo tidak bisa mengundang Arona'); return; }
+      // Tournament (Sensei 2026-11-21): humans only — an AI player
+      // could not be kicked by the referee (bots are un-kickable).
+      if (room.isTournament) { sendError(ws, 'Turnamen hanya untuk pemain manusia'); return; }
+      if (room.status !== 'lobby') { sendError(ws, 'Arona hanya bisa diundang di lobby'); return; }
+      if (room.leaderId !== player.id) { sendError(ws, 'Hanya leader yang bisa mengundang Arona'); return; }
+      if (room.game === 'truth') { sendError(ws, 'Arona belum bisa main Truth'); return; }
+      if (room.players.some((p) => p.isAI)) { sendError(ws, 'Arona sudah di room ini'); return; }
+      // 2026-11-06: pick a CONNECTED agent — a stale record from a
+      // restarted agent must not shadow the live one.
+      const ai = [...players.values()].find((p) => p.isAI && p.connected && p.socket);
+      if (!ai || !ai.connected || !ai.socket) { sendError(ws, 'Arona sedang offline, coba lagi nanti'); return; }
+      if (ai.roomCode) { sendError(ws, 'Arona sedang bermain di room lain'); return; }
+      // 2026-11-17: fail fast on a full room — the old code forwarded
+      // the invite anyway, the agent's join then failed with 'room
+      // penuh', and (before the agent fix) that stuck her "busy"
+      // forever. A rejected invite costs no daily-limit quota.
+      if (rooms.memberCount(room) >= MAX_PLAYERS[room.game]) { sendError(ws, 'Room sudah penuh — Arona tidak bisa masuk'); return; }
+      // 2026-11-06 (Sensei): 30 invites per day (WIB), server-wide.
+      // Only a would-be-successful invite hits the limit — earlier
+      // failures above return their own errors and cost nothing.
+      if (aiInvitesLeft() <= 0) { sendError(ws, 'Batas invite Arona hari ini sudah habis.'); return; }
+      send(ai.socket, { type: 'ai_invite', code: room.code, game: room.game });
+      aiInviteDaily.count++;
+      logger.log(room, 'ai_invite', { by: player.id, code: room.code });
+      send(ws, { type: 'ai_invited', code: room.code });
+      return;
+    }
+    case 'ready': {
+      const room = needRoom(); if (!room) return;
+      if (room.isBotRoom) { sendError(ws, 'Room solo tidak pakai Ready'); return; }
+      if (room.status === 'lobby') {
+        // Tournament (Sensei 2026-11-21): a spectator — the referee —
+        // never Readies. (In a lobby the only spectators are referees;
+        // Ngintip spectators only exist while a game is playing.)
+        if (player.inSession === false) { sendError(ws, 'Penonton tidak bisa Ready'); return; }
+        // 2026-11-06 (Sensei): Ludo zone color first — Ready is
+        // impossible without a color (the client disables the button;
+        // the server enforces it so a forged message cannot skip it).
+        if (data.ready && room.game === 'ludo' && !room.isBotRoom && !player.zoneColor) {
+          sendError(ws, 'Pilih warna zona dulu ya');
+          return;
+        }
+        if (data.ready) room.ready.add(player.id);
+        else { room.ready.delete(player.id); cancelCountdownLogged(room, 'unready', player); }
+        sendLobby(room);
+        logger.log(room, 'ready', { player: player.id, ready: data.ready });
+        if (data.ready) maybeStartLobbyCountdown(room);
+        return;
+      }
+      sendError(ws, 'Belum waktunya Ready');
+      // 2026-11-08 (Sensei, bug countdown-stuck): a client stuck in the
+      // lobby UI (its game_state was lost) keeps sending lobby actions
+      // during the game — push the current game state so it syncs to
+      // the board instead of staying stuck in the lobby.
+      if (room.status === 'playing') send(ws, gameSnapshot(room, player));
+      return;
+    }
+    case 'leader_takeover': {
+      const room = needRoom(); if (!room) return;
+      if (room.isBotRoom) { sendError(ws, 'Room solo tidak punya leader'); return; }
+      if (room.leaderId === player.id) { sendError(ws, 'Kamu sudah leader'); return; }
+      if (room.takeoverRequest) { sendError(ws, 'Sudah ada permintaan ambil alih yang menunggu'); return; }
+      const leader = rooms.findMember(room, room.leaderId);
+      if (!leader || !leader.connected || !leader.socket) {
+        // Leader is gone or offline: take over at once.
+        room.leaderId = player.id;
+        logger.log(room, 'takeover_instant', { by: player.id });
+        sendLobby(room);
+        return;
+      }
+      room.takeoverRequest = {
+        requesterId: player.id,
+        timer: setTimeout(() => {
+          // Opsi B (Sensei 2026-11-05): no answer in 30s = auto-accept.
+          if (!room.takeoverRequest) return;
+          // Tell the outgoing leader the request resolved, so their
+          // takeover modal closes instead of blocking the lobby.
+          const oldLeader = rooms.findMember(room, room.leaderId);
+          room.takeoverRequest = null;
+          room.leaderId = player.id;
+          logger.log(room, 'takeover_auto', { by: player.id });
+          if (oldLeader && oldLeader.socket) {
+            send(oldLeader.socket, { type: 'leader_takeover_resolved', requesterId: player.id });
+          }
+          sendLobby(room);
+        }, LEADER_TAKEOVER_MS),
+      };
+      send(leader.socket, { type: 'leader_takeover_request', requesterId: player.id, requesterNickname: dispName(player) });
+      send(ws, { type: 'leader_takeover_sent' });
+      logger.log(room, 'takeover_request', { by: player.id, leader: room.leaderId });
+      return;
+    }
+    case 'leader_takeover_response': {
+      const room = needRoom(); if (!room) return;
+      if (room.leaderId !== player.id) { sendError(ws, 'Hanya leader yang bisa menjawab'); return; }
+      const req = room.takeoverRequest;
+      if (!req) { sendError(ws, 'Tidak ada permintaan ambil alih'); return; }
+      clearTimeout(req.timer);
+      room.takeoverRequest = null;
+      if (data.accept) {
+        room.leaderId = req.requesterId;
+        logger.log(room, 'takeover_accept', { by: req.requesterId, leader: player.id });
+        sendLobby(room);
+      } else {
+        const requester = rooms.findMember(room, req.requesterId);
+        if (requester && requester.socket) send(requester.socket, { type: 'leader_takeover_declined' });
+        logger.log(room, 'takeover_decline', { by: req.requesterId, leader: player.id });
+        sendLobby(room);
+      }
+      // The leader's modal is already closed by their click; this covers
+      // any stale modal still open (e.g. a re-rendered one).
+      send(ws, { type: 'leader_takeover_resolved', requesterId: req.requesterId });
+      return;
+    }
+    case 'leader_kick': {
+      const room = needRoom(); if (!room) return;
+      if (room.isBotRoom) { sendError(ws, 'Room solo tidak bisa kick'); return; }
+      // Tournament (Sensei 2026-11-21): only the referee kicks — the
+      // players' leader_kick is disabled in tournament rooms.
+      if (room.isTournament) { sendError(ws, 'Di room turnamen hanya wasit yang bisa kick'); return; }
+      if (room.leaderId !== player.id) { sendError(ws, 'Hanya leader yang bisa kick member'); return; }
+      const target = rooms.findMember(room, data.playerId);
+      if (!target) { sendError(ws, 'Member tidak ditemukan'); return; }
+      if (target.id === player.id) { sendError(ws, 'Leader tidak bisa kick diri sendiri'); return; }
+      if (target.isBot) { sendError(ws, 'Bot tidak bisa di-kick'); return; }
+      // Opsi B: no automatic kick — the leader kicks by hand. The kick
+      // cancels a running countdown via removePlayer.
+      rooms.removePlayer(room, target.id);
+      logger.log(room, 'kick', { by: player.id, target: target.id });
+      voiceOnLeaveRoom(target, room);
+      target.roomCode = null;
+      if (target.socket) send(target.socket, { type: 'left_room', reason: 'kicked' });
+      if (rooms.get(room.code)) {
+        if (room.status === 'lobby') sendLobby(room);
+        else sendGameState(room);
+      }
+      return;
+    }
+    case 'set_uno_mode': {
+      const room = needRoom(); if (!room) return;
+      if (room.game !== 'uno') { sendError(ws, 'Ini bukan room UNO'); return; }
+      // Tournament (Sensei 2026-11-21, keputusan no. 5): the game +
+      // mode are LOCKED since the room was created.
+      if (room.isTournament) { sendError(ws, 'Mode turnamen terkunci sejak room dibuat'); return; }
+      if (room.leaderId !== player.id) { sendError(ws, 'Hanya leader yang bisa set mode'); return; }
+      if (room.status !== 'lobby') { sendError(ws, 'Mode hanya bisa diubah di lobby'); return; }
+      room.unoMode = data.mode || 'normal';
+      room.unoUnlimited = !!data.unlimited;
+      // Opsi B: a setting change resets everyone's Ready and cancels
+      // a running countdown.
+      room.ready.clear();
+      cancelCountdownLogged(room, 'setting_change', player);
+      sendLobby(room);
+      return;
+    }
+    // Ludo Jahat (Sensei 2026-11-09, Part 4): leader-only, lobby-only
+    // mode switch — mirrors set_uno_mode exactly (reset Ready + cancel
+    // countdown on change).
+    case 'set_ludo_mode': {
+      const room = needRoom(); if (!room) return;
+      if (room.game !== 'ludo') { sendError(ws, 'Ini bukan room Ludo'); return; }
+      // Tournament (Sensei 2026-11-21, keputusan no. 5): locked.
+      if (room.isTournament) { sendError(ws, 'Mode turnamen terkunci sejak room dibuat'); return; }
+      if (room.leaderId !== player.id) { sendError(ws, 'Hanya leader yang bisa set mode'); return; }
+      if (room.status !== 'lobby') { sendError(ws, 'Mode hanya bisa diubah di lobby'); return; }
+      room.ludoMode = data.mode || 'normal';
+      room.ready.clear();
+      cancelCountdownLogged(room, 'setting_change', player);
+      sendLobby(room);
+      return;
+    }
+    // 2026-11-06 (Sensei, P3): bot fill toggle — leader-only, lobby-only.
+    // A setting change resets everyone's Ready and cancels a running
+    // countdown (same as set_uno_mode). Only Ludo fills bots at start,
+    // but the flag is room-level for future games.
+    case 'set_bot_fill': {
+      const room = needRoom(); if (!room) return;
+      // Tournament (Sensei 2026-11-21): humans only, no bot fill, ever.
+      if (room.isTournament) { sendError(ws, 'Turnamen hanya untuk pemain manusia'); return; }
+      if (room.leaderId !== player.id) { sendError(ws, 'Hanya leader yang bisa atur bot'); return; }
+      if (room.status !== 'lobby') { sendError(ws, 'Bot hanya bisa diatur di lobby'); return; }
+      room.fillBots = data.fill;
+      room.ready.clear();
+      cancelCountdownLogged(room, 'setting_change', player);
+      sendLobby(room);
+      logger.log(room, 'bot_fill', { player: player.id, fill: data.fill });
+      return;
+    }
+    // 2026-11-06 (Sensei): lobby zone color — pick your own, first come
+    // first served. Clicking your claimed color again (color: null)
+    // cancels it, freeing the color for someone else. A color change
+    // resets ONLY your own Ready (personal choice, not a room setting)
+    // and cancels a running countdown (an un-Ready cancels it, Opsi B).
+    case 'set_ludo_color': {
+      const room = needRoom(); if (!room) return;
+      if (room.game !== 'ludo') { sendError(ws, 'Pilih warna hanya di room Ludo'); return; }
+      if (room.isBotRoom) { sendError(ws, 'Room solo tidak pakai pilih warna'); return; }
+      if (room.status !== 'lobby') {
+        sendError(ws, 'Warna hanya bisa dipilih di lobby');
+        // 2026-11-08 (Sensei, bug countdown-stuck): push the game state
+        // so a client stuck in the lobby UI syncs to the board.
+        if (room.status === 'playing') send(ws, gameSnapshot(room, player));
+        return;
+      }
+      if (!room.players.some((p) => p.id === player.id)) { sendError(ws, 'Penonton tidak bisa pilih warna'); return; }
+      const color = data.color; // null = cancel
+      if (color === null) {
+        if (!player.zoneColor) { sendError(ws, 'Kamu belum pilih warna'); return; }
+        player.zoneColor = null;
+      } else {
+        if (player.zoneColor === color) return; // already yours — no-op
+        const holder = room.players.find((p) => p.zoneColor === color);
+        if (holder) { sendError(ws, `Warna sudah diambil ${holder.nickname}`); return; }
+        player.zoneColor = color;
+      }
+      room.ready.delete(player.id);
+      cancelCountdownLogged(room, 'color_change', player);
+      sendLobby(room);
+      logger.log(room, 'ludo_color', { player: player.id, color });
+      return;
+    }
+    // Keluar Game (Sensei 2026-11-11): VOLUNTARY TAKEOVER — the seat
+    // stays in the roster, bot-held (takenOver), and the player goes
+    // back to the main menu. They can take the seat back with
+    // rejoin_game while the game is still running. Solo bot rooms
+    // have no one to hand the seat to: they tear down as before.
+    case 'leave_game': {
+      const room = needRoom(); if (!room) return;
       if (room.status !== 'playing' || player.inSession === false) {
         sendError(ws, 'Kamu tidak sedang di dalam game'); return;
       }
-      quitSessionToSpectator(room, player);
-      send(ws, { type: 'left_game' });
+      if (room.isBotRoom) { detachFromRoom(player); send(ws, { type: 'left_game', reason: 'exit' }); return; }
+      const ft = room.forfeitTimers.get(player.id);
+      if (ft) { clearTimeout(ft); room.forfeitTimers.delete(player.id); }
+      clearLudoAfk(room, player.id);
+      player.takenOver = true;
+      player.inSession = false;
+      voiceOnLeaveRoom(player, room);
+      player.roomCode = null;
+      logger.log(room, 'leave_game', { player: player.id });
+      driveTakenSeat(room, player);
+      sendGameState(room);
+      checkAllBot(room);
+      send(ws, { type: 'left_game', reason: 'exit' });
+      return;
+    }
+    // Menyerah (Sensei 2026-11-11): leave the game AND disqualify.
+    // The seat stays bot-driven for the rest of the game and can
+    // never be reclaimed (surrendered). At game over the player
+    // scores 0 points with a "menyerah" note and earns 0 coins.
+    // Chess is the exception: surrender ends the game at once (the
+    // existing forfeit path — opponent wins). Solo bot rooms tear
+    // down as before.
+    case 'surrender': {
+      const room = needRoom(); if (!room) return;
+      if (room.status !== 'playing' || player.inSession === false) {
+        sendError(ws, 'Kamu tidak sedang di dalam game'); return;
+      }
+      if (room.isBotRoom) { detachFromRoom(player); send(ws, { type: 'left_game', reason: 'surrender' }); return; }
+      const ft = room.forfeitTimers.get(player.id);
+      if (ft) { clearTimeout(ft); room.forfeitTimers.delete(player.id); }
+      clearLudoAfk(room, player.id);
+      player.surrendered = true;
+      player.takenOver = true;
+      player.inSession = false;
+      logger.log(room, 'surrender', { player: player.id });
+      if (room.game === 'chess') {
+        // The forfeit path broadcasts game_over (leaverId set) and
+        // returns the room to its lobby while this player is still a
+        // member — only then drop them from the roster.
+        forfeitPlayer(room, player.id, true);
+        voiceOnLeaveRoom(player, room);
+        player.roomCode = null;
+        rooms.removePlayer(room, player.id);
+        if (rooms.get(room.code)) sendLobby(room);
+        send(ws, { type: 'left_game', reason: 'surrender' });
+        return;
+      }
+      voiceOnLeaveRoom(player, room);
+      player.roomCode = null;
+      driveTakenSeat(room, player);
+      sendGameState(room);
+      checkAllBot(room);
+      send(ws, { type: 'left_game', reason: 'surrender' });
+      return;
+    }
+    // Masuk Lagi (Sensei 2026-11-11): take back your own bot-held
+    // seat. Only the seat's owner, only while the game is still
+    // running, only a voluntary takeover (never a surrender), and
+    // only while the player is not in any room.
+    case 'rejoin_game': {
+      if (player.roomCode) { sendError(ws, 'Keluar dari room sekarang dulu'); return; }
+      const room = rooms.get(data.code);
+      if (!room) { sendError(ws, 'Room tidak ditemukan'); return; }
+      if (room.status !== 'playing') { sendError(ws, 'Game sudah selesai'); return; }
+      const seat = room.players.find((p) => p.id === player.id);
+      if (!seat || !seat.takenOver) { sendError(ws, 'Kursi bukan milikmu'); return; }
+      if (seat.surrendered) { sendError(ws, 'Kursi sudah tidak bisa direbut lagi'); return; }
+      releaseTakeover(room, seat);
+      seat.inSession = true;
+      player.roomCode = room.code;
+      player.inSession = true;
+      // 2026-11-11 (bug penonton): same ghost sweep as rejoin — a
+      // hello before this rejoin_game cannot clean it (roomCode was
+      // null after leave_game), so an older stale spectator entry
+      // would keep overriding the reclaimed seat.
+      dedupeSpectatorGhosts(room, player);
+      logger.log(room, 'rejoin_game', { player: player.id });
+      // An organic player is back — cancel the grace / draw timers.
+      checkAllBot(room);
+      send(ws, gameSnapshot(room, player));
+      sendGameState(room);
       return;
     }
     case 'leave_room': {
-      const room = needRoom(); if (!room) return;
-      if (room.isBotRoom) {
-        teardownBotRoom(room);
-      } else if (room.status === 'playing') {
-        // anggap forfeit langsung
-        const t = room.forfeitTimers.get(player.id);
-        if (t) { clearTimeout(t); room.forfeitTimers.delete(player.id); }
-        // UNO: a mid-game leaver's seat is taken by a bot while humans
-        // remain (2026-11-01, Sensei); other games keep forfeit rules.
-        if (room.game === 'uno') unoPlayerLeavesRoom(room, player);
-        else forfeitPlayer(room, player.id, true);
-      } else {
-        rooms.removePlayer(room, player.id);
-        if (rooms.get(room.code)) {
-          // Misi 9: leaving the ROOM mid-decision settles the vote too
-          if (room.status === 'decision') noteDecisionOut(room, player.id);
-          else sendLobby(room);
-        }
-      }
+      // Idempotent (Sensei 2026-11-19): leaving when already out of
+      // every room is a SUCCESS, not an error — the user's goal (not
+      // being in a room) is already met. The old path went through
+      // needRoom() and answered 'Kamu tidak di room mana pun', which
+      // stranded the client on a stale lobby screen: after a server
+      // restart / idle-kick / grace expiry removes the seat without
+      // the client ever learning it, the lobby on screen is dead and
+      // Keluar is the only way out — it must never error.
+      // detachFromRoom already no-ops safely with no room (it clears
+      // a stale roomCode pointing at a destroyed room).
+      const room = player.roomCode ? rooms.get(player.roomCode) : null;
+      if (room) logger.log(room, 'leave', { player: player.id });
       // EVERY path releases the leaver and confirms it, so the client can
       // always return to the main menu (bug fix 2026-10-21: the forfeit
       // path previously never sent left_room and the player got stuck).
       // Misi 4B: identity is persistent — leaving detaches the player from
       // the room only; the record and this socket's binding survive, so
       // the next create/join never needs a fresh hello first.
-      player.roomCode = null;
+      detachFromRoom(player);
       send(ws, { type: 'left_room' });
       return;
     }
-    case 'start_game': {
-      const room = needRoom(); if (!room) return;
-      handleStartGame(player, room, data);
-      return;
-    }
+    // Opsi B: start_game dihapus — dealer memulai game (lihat
+    // dealerStartGame). Klien lama yang mengirim ini mendapat
+    // 'Perintah tidak dikenal' dari default case.
     case 'chat': {
       const room = needRoom(); if (!room) return;
       const now = Date.now();
-      if (ws._lastChat && now - ws._lastChat < 2000) { sendError(ws, 'Pelan-pelan chatnya ya 😄'); return; }
+      // 2026-11-06 (Sensei): the AI agent is exempt — its own 5s chat
+      // cooldown governs it, and a forced welcome/goodbye must never
+      // be dropped by the human 2s anti-spam (observed: a goodbye
+      // sent <2s after the last event line was rejected, and the
+      // full-suite Ludo test timed out waiting for it).
+      if (!player.isAI && ws._lastChat && now - ws._lastChat < 2000) { sendError(ws, 'Pelan-pelan chatnya ya 😄'); return; }
       ws._lastChat = now;
-      broadcast(room, { type: 'chat', from: player.nickname, text: data.text });
+      // 2026-11-06 (Fase 4): spectators chat with a visible eye badge
+      // (the client tints their bubbles); players and spectators share
+      // the same room chat.
+      broadcast(room, { type: 'chat', from: player.nickname, text: data.text, fromSpectator: player.inSession === false, fromIsAI: !!player.isAI });
       // VS AI rooms: the persona may answer (Misi 7) — scripted brain,
       // typing delay, cooldown and abuse ladder live in personachat.
       if (room.isBotRoom && room.game === 'chess' && room.aiChat && !player.isBot) {
         const reply = personachat.respond(room.aiChat, room.aiPersona, data.text, chessFacts(room), Math.random, now);
         schedulePersonaLine(room, reply);
       }
+      return;
+    }
+    // ---- Voice chat (Sensei 2026-11-19, staging trial) ----
+    // WebRTC mesh signaling: the server ONLY relays offer/answer/ICE
+    // between seated players of the same room. Audio is peer-to-peer
+    // (DTLS-SRTP) and never touches the server; nothing is recorded.
+    // Newcomer calls: the player who joins voice LAST creates the
+    // offers (voice_peers answers with who is already voice-on), so
+    // two players never offer each other at the same time.
+    // Removal: delete this block + game/voice.js + the voice
+    // validators, or set VOICE_ENABLED=0 (cases reject, the welcome
+    // payload hides the mic button client-side).
+    case 'voice_join': {
+      if (!voice.isVoiceEnabled()) { sendError(ws, 'Voice chat sedang nonaktif'); return; }
+      const room = needRoom(); if (!room) return;
+      if (!voice.canVoice(player, room)) { sendError(ws, 'Voice hanya untuk pemain di room'); return; }
+      const firstJoin = !player.voiceOn;
+      player.voiceOn = true;
+      player.voiceMuted = false;
+      send(ws, { type: 'voice_peers', peers: voice.voicePeersOf(room, player.id) });
+      // A re-join (reconnect) re-syncs silently — only a FIRST join
+      // announces the new voice peer to the room.
+      if (firstJoin) broadcastVoice(room, { type: 'voice_peer_joined', playerId: player.id, muted: false }, player.id);
+      return;
+    }
+    case 'voice_leave': {
+      if (!voice.isVoiceEnabled()) return;
+      const room = player.roomCode ? rooms.get(player.roomCode) : null;
+      voiceOnLeaveRoom(player, room);
+      return;
+    }
+    case 'voice_offer': {
+      if (!voice.isVoiceEnabled()) { sendError(ws, 'Voice chat sedang nonaktif'); return; }
+      const room = needRoom(); if (!room) return;
+      if (!player.voiceOn) { sendError(ws, 'Masuk voice dulu ya'); return; }
+      const target = voice.voiceTarget(room, data.to);
+      if (!target) { sendError(ws, 'Pemain tidak ditemukan di room ini'); return; }
+      send(target.socket, { type: 'voice_offer', from: player.id, sdp: data.sdp });
+      return;
+    }
+    case 'voice_answer': {
+      if (!voice.isVoiceEnabled()) { sendError(ws, 'Voice chat sedang nonaktif'); return; }
+      const room = needRoom(); if (!room) return;
+      if (!player.voiceOn) { sendError(ws, 'Masuk voice dulu ya'); return; }
+      const target = voice.voiceTarget(room, data.to);
+      if (!target) { sendError(ws, 'Pemain tidak ditemukan di room ini'); return; }
+      send(target.socket, { type: 'voice_answer', from: player.id, sdp: data.sdp });
+      return;
+    }
+    case 'voice_ice': {
+      if (!voice.isVoiceEnabled()) { sendError(ws, 'Voice chat sedang nonaktif'); return; }
+      const room = needRoom(); if (!room) return;
+      if (!player.voiceOn) { sendError(ws, 'Masuk voice dulu ya'); return; }
+      // Batched by the client (one message per ~100ms tick across all
+      // peers) so ICE trickle can never trip the 20 msg/s limit.
+      // Each item is relayed on its own — one bad target never drops
+      // the rest of the batch.
+      for (const it of data.items) {
+        const target = voice.voiceTarget(room, it.to);
+        if (!target) continue;
+        send(target.socket, { type: 'voice_ice', from: player.id, candidate: it.candidate });
+      }
+      return;
+    }
+    case 'voice_state': {
+      if (!voice.isVoiceEnabled()) { sendError(ws, 'Voice chat sedang nonaktif'); return; }
+      const room = needRoom(); if (!room) return;
+      if (!player.voiceOn) { sendError(ws, 'Masuk voice dulu ya'); return; }
+      player.voiceMuted = data.muted;
+      broadcastVoice(room, { type: 'voice_state', from: player.id, muted: data.muted }, player.id);
+      return;
+    }
+
+    case 'uno_emote': {
+      const room = needRoom(); if (!room) return;
+      if (room.game !== 'uno') return;
+      // 2026-11-06 (Sensei): Arona stickers are AI-only — a human
+      // forging one gets a clear error, not a silent drop.
+      if (ARONA_STICKER_IDS.includes(data.emote) && !player.isAI) {
+        sendError(ws, 'Stiker ini khusus Arona');
+        return;
+      }
+      // Anti-spam: 8 detik per emote (Sensei, 2026-11-04). Client juga
+      // cooldown sendiri; ini jaring pengaman server-side.
+      const now = Date.now();
+      if (ws._lastEmote && now - ws._lastEmote < 8000) return;
+      ws._lastEmote = now;
+      broadcast(room, { type: 'emote', seat: player.seat, emote: data.emote, from: player.nickname, fromIsAI: !!player.isAI });
+      return;
+    }
+    case 'ludo_emote': {
+      const room = needRoom(); if (!room) return;
+      if (room.game !== 'ludo') return;
+      // 2026-11-06 (Sensei): Arona stickers are AI-only — a human
+      // forging one gets a clear error, not a silent drop.
+      if (ARONA_STICKER_IDS.includes(data.emote) && !player.isAI) {
+        sendError(ws, 'Stiker ini khusus Arona');
+        return;
+      }
+      // Anti-spam: 8 detik per emote (Sensei, 2026-11-04), sama seperti UNO.
+      const now = Date.now();
+      if (ws._lastEmote && now - ws._lastEmote < 8000) return;
+      ws._lastEmote = now;
+      broadcast(room, { type: 'ludo_emote', seat: player.seat, emote: data.emote, from: player.nickname, fromIsAI: !!player.isAI });
       return;
     }
     case 'chess_moves_for': {
@@ -2925,7 +5717,7 @@ async function route(ws, type, data) {
       room.status = 'over';
       clearTurnTimer(room);
       broadcast(room, gameOverPayload(room, { ...room.chess.over, winnerColor }));
-      enterDecision(room);
+      endToLobby(room);
       return;
     }
     case 'uno_play': {
@@ -2986,6 +5778,7 @@ async function route(ws, type, data) {
       players.set(bp.id, bp);
       rooms.addPlayer(room, bp);
       room.chess = chess.newGame();
+      room.chess.startedAt = Date.now(); // anti-exploit coin validator
       room.status = 'playing';
       room.aiChat = personachat.createState();
       room.aiCaptures = { bot: 0, human: 0 };
@@ -3003,6 +5796,7 @@ async function route(ws, type, data) {
         return;
       }
       room.chess = chess.newGame();
+      room.chess.startedAt = Date.now(); // anti-exploit coin validator
       room.status = 'playing';
       room.aiCaptures = { bot: 0, human: 0 };
       room.aiParadeCount = 0;
@@ -3068,13 +5862,448 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
+// 2026-11-07 (Sensei): admin inbox — the developer sends/deletes
+// inbox messages (broadcasts + gifts). Token-protected: the request
+// must carry ADMIN_TOKEN as `x-admin-token` or `Authorization:
+// Bearer <token>`; without the env var the endpoint stays closed.
+// A small per-IP rate limit (30/min) stops token guessing bursts.
+// The token is never logged.
+const ADMIN_RATE = new Map(); // ip -> [timestamps ms]
+function adminRateOk(ip) {
+  const now = Date.now();
+  const times = (ADMIN_RATE.get(ip) || []).filter((t) => now - t < 60 * 1000);
+  if (times.length >= 30) return false;
+  times.push(now);
+  ADMIN_RATE.set(ip, times);
+  return true;
+}
+function isAdminToken(t) {
+  if (!ADMIN_TOKEN) return false;
+  if (typeof t !== 'string' || t.length !== ADMIN_TOKEN.length) return false;
+  try { return crypto.timingSafeEqual(Buffer.from(t), Buffer.from(ADMIN_TOKEN)); }
+  catch { return false; }
+}
+function adminTokenOk(req) {
+  if (isAdminToken(req.headers['x-admin-token'])) return true;
+  const auth = req.headers.authorization;
+  if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
+    return isAdminToken(auth.slice(7));
+  }
+  return false;
+}
+function clientIp(req) {
+  return req.socket && req.socket.remoteAddress ? req.socket.remoteAddress : 'unknown';
+}
+
+// 2026-11-07 (Sensei): admin sessions — the hidden cPanel logs in
+// once with the token (POST /admin/session) and then rides a cookie,
+// so Sensei never retypes the token per request and the token never
+// sits in the browser's localStorage. The cookie is HttpOnly +
+// SameSite=Strict (no JS access, no cross-site sends), TTL 2 hours,
+// capped at 20 live sessions (oldest evicted). Sessions are
+// in-memory only: a restart logs the admin out, exactly like rooms.
+const ADMIN_SESSION_COOKIE = 'mabar_admin_session';
+const ADMIN_SESSION_TTL_MS = 2 * 3600 * 1000;
+const ADMIN_SESSION_MAX = 20;
+const ADMIN_SESSIONS = new Map(); // id -> { createdAt, expiresAt, ip }
+function parseAdminSessionId(req) {
+  const raw = req.headers.cookie;
+  if (typeof raw !== 'string') return null;
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() === ADMIN_SESSION_COOKIE) {
+      return part.slice(eq + 1).trim() || null;
+    }
+  }
+  return null;
+}
+function adminSessionOk(req) {
+  const id = parseAdminSessionId(req);
+  if (!id) return false;
+  const s = ADMIN_SESSIONS.get(id);
+  if (!s) return false;
+  if (s.expiresAt <= Date.now()) { ADMIN_SESSIONS.delete(id); return false; }
+  return true;
+}
+// The cPanel (cookie session) and curl (header token) authenticate
+// the same way — every admin endpoint uses this one check.
+function adminAuthOk(req) {
+  return adminTokenOk(req) || adminSessionOk(req);
+}
+function isHttpsRequest(req) {
+  return req.headers['x-forwarded-proto'] === 'https' || !!req.socket.encrypted;
+}
+function adminSessionCookie(id, req, maxAgeSeconds) {
+  // Secure only on HTTPS: localhost http must still be testable.
+  const secure = isHttpsRequest(req) ? '; Secure' : '';
+  return `${ADMIN_SESSION_COOKIE}=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}${secure}`;
+}
+function createAdminSession(ip) {
+  const id = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
+  ADMIN_SESSIONS.set(id, { createdAt: now, expiresAt: now + ADMIN_SESSION_TTL_MS, ip });
+  while (ADMIN_SESSIONS.size > ADMIN_SESSION_MAX) {
+    let oldest = null;
+    let oldestAt = Infinity;
+    for (const [sid, s] of ADMIN_SESSIONS) {
+      if (s.createdAt < oldestAt) { oldest = sid; oldestAt = s.createdAt; }
+    }
+    if (!oldest) break;
+    ADMIN_SESSIONS.delete(oldest);
+  }
+  return id;
+}
+// Expired sessions are swept every 15 minutes (unref — never keeps
+// the process alive on its own).
+const adminSessionSweepTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [id, s] of ADMIN_SESSIONS) {
+    if (s.expiresAt <= now) ADMIN_SESSIONS.delete(id);
+  }
+}, 15 * 60 * 1000);
+adminSessionSweepTimer.unref();
+
+// 2026-11-07 (Sensei): login lockout — 5 failed token attempts from
+// one IP inside 15 minutes lock that IP out (429) until the window
+// passes; a success clears the counter. Only the event + IP are
+// logged, never the token that was tried.
+const ADMIN_LOGIN_MAX_FAILS = 5;
+const ADMIN_LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const ADMIN_LOGIN_FAILS = new Map(); // ip -> { count, firstAt }
+function adminLoginLocked(ip) {
+  const f = ADMIN_LOGIN_FAILS.get(ip);
+  if (!f) return false;
+  if (Date.now() - f.firstAt >= ADMIN_LOGIN_WINDOW_MS) {
+    ADMIN_LOGIN_FAILS.delete(ip);
+    return false;
+  }
+  return f.count >= ADMIN_LOGIN_MAX_FAILS;
+}
+function recordAdminLoginFail(ip) {
+  const now = Date.now();
+  const f = ADMIN_LOGIN_FAILS.get(ip);
+  if (!f || now - f.firstAt >= ADMIN_LOGIN_WINDOW_MS) {
+    ADMIN_LOGIN_FAILS.set(ip, { count: 1, firstAt: now });
+    return 1;
+  }
+  f.count += 1;
+  return f.count;
+}
+function readJsonBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > maxBytes) { reject(new Error('body terlalu besar')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
+      catch { reject(new Error('body bukan JSON valid')); }
+    });
+    req.on('error', reject);
+  });
+}
+// GET  /admin/inbox           -> { messages } (all, incl. expired)
+// POST /admin/inbox { action: 'send', message: {...} } -> { ok, message }
+// POST /admin/inbox { action: 'delete', msgId }         -> { ok }
+async function handleAdminInbox(req, res) {
+  if (!ADMIN_TOKEN) { res.writeHead(403); res.end('admin tidak aktif'); return; }
+  const ip = req.socket && req.socket.remoteAddress ? req.socket.remoteAddress : 'unknown';
+  if (!adminRateOk(ip)) { res.writeHead(429); res.end('terlalu banyak permintaan'); return; }
+  if (!adminAuthOk(req)) { res.writeHead(403); res.end('forbidden'); return; }
+  if (req.method === 'GET') {
+    // The admin list shows EVERYTHING (including expired) so old
+    // messages can be reviewed and deleted; players only ever see
+    // the unexpired list (game/inbox.js listMessages).
+    const rawMap = await rtdb.read(inbox.INBOX_MESSAGES_PATH);
+    const all = rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)
+      ? Object.values(rawMap).map((m) => inbox.sanitizeInboxMessage(m)).filter(Boolean)
+      : [];
+    all.sort((a, b) => (b.createdAt - a.createdAt) || (a.id < b.id ? -1 : 1));
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ messages: all }));
+    return;
+  }
+  if (req.method !== 'POST') { res.writeHead(405); res.end('method tidak didukung'); return; }
+  let body;
+  try { body = await readJsonBody(req, 16 * 1024); }
+  catch (e) { res.writeHead(400); res.end(e.message); return; }
+  if (body.action === 'delete') {
+    const r = await inbox.deleteMessage(rtdb, body.msgId);
+    if (!r.ok) { res.writeHead(404); res.end(r.error); return; }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+  if (body.action === 'send') {
+    const v = inbox.validateAdminMessage(body.message || {});
+    if (!v.ok) { res.writeHead(400); res.end(v.error); return; }
+    const r = await inbox.sendMessage(rtdb, v.data);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, message: r.message }));
+    return;
+  }
+  res.writeHead(400); res.end('action harus send atau delete');
+}
+
+// POST /admin/session { token } -> { ok: true } + session cookie.
+// A wrong token is 403 (429 once the IP locks out — see
+// ADMIN_LOGIN_MAX_FAILS above). The token is never logged.
+async function handleAdminSession(req, res) {
+  if (!ADMIN_TOKEN) { res.writeHead(403); res.end('admin tidak aktif'); return; }
+  if (req.method !== 'POST') { res.writeHead(405); res.end('method tidak didukung'); return; }
+  const ip = clientIp(req);
+  if (!adminRateOk(ip)) { res.writeHead(429); res.end('terlalu banyak permintaan'); return; }
+  if (adminLoginLocked(ip)) {
+    console.error('[admin] login terkunci untuk IP', ip);
+    res.writeHead(429); res.end('terlalu banyak percobaan, coba lagi nanti'); return;
+  }
+  let body;
+  try { body = await readJsonBody(req, 4 * 1024); }
+  catch (e) { res.writeHead(400); res.end(e.message); return; }
+  if (!isAdminToken(body.token)) {
+    const count = recordAdminLoginFail(ip);
+    console.error('[admin] login gagal dari IP', ip);
+    if (count >= ADMIN_LOGIN_MAX_FAILS) {
+      console.error('[admin] login terkunci untuk IP', ip);
+      res.writeHead(429); res.end('terlalu banyak percobaan, coba lagi nanti'); return;
+    }
+    res.writeHead(403); res.end('forbidden'); return;
+  }
+  ADMIN_LOGIN_FAILS.delete(ip);
+  const id = createAdminSession(ip);
+  res.writeHead(200, {
+    'Content-Type': 'application/json',
+    'Set-Cookie': adminSessionCookie(id, req, ADMIN_SESSION_TTL_MS / 1000),
+  });
+  res.end(JSON.stringify({ ok: true }));
+}
+
+// POST /admin/session/logout -> { ok: true } + cleared cookie.
+function handleAdminSessionLogout(req, res) {
+  if (req.method !== 'POST') { res.writeHead(405); res.end('method tidak didukung'); return; }
+  const id = parseAdminSessionId(req);
+  if (id) ADMIN_SESSIONS.delete(id);
+  res.writeHead(200, {
+    'Content-Type': 'application/json',
+    'Set-Cookie': adminSessionCookie('', req, 0),
+  });
+  res.end(JSON.stringify({ ok: true }));
+}
+
+// GET  /admin/maintenance -> { maintenance } (FULL state, whitelist included)
+// POST /admin/maintenance { partial } -> { ok: true, maintenance }
+//   A save that leaves the server active cuts off players at once.
+async function handleAdminMaintenance(req, res) {
+  if (!ADMIN_TOKEN) { res.writeHead(403); res.end('admin tidak aktif'); return; }
+  const ip = clientIp(req);
+  if (!adminRateOk(ip)) { res.writeHead(429); res.end('terlalu banyak permintaan'); return; }
+  if (!adminAuthOk(req)) { res.writeHead(403); res.end('forbidden'); return; }
+  if (req.method === 'GET') {
+    const state = await getMaintenance();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ maintenance: state }));
+    return;
+  }
+  if (req.method !== 'POST') { res.writeHead(405); res.end('method tidak didukung'); return; }
+  let body;
+  try { body = await readJsonBody(req, 16 * 1024); }
+  catch (e) { res.writeHead(400); res.end(e.message); return; }
+  const v = maintenance.validateAdminMaintenance(body, Date.now());
+  if (!v.ok) { res.writeHead(400); res.end(v.error); return; }
+  const current = await getMaintenance();
+  const next = await maintenance.saveMaintenance(rtdb, { ...current, ...v.data });
+  maintenanceCache = next;
+  if (maintenance.isActive(next, Date.now())) await maintenanceCutoff();
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ ok: true, maintenance: next }));
+}
+
+// GET /admin/accounts -> { accounts: [{ uid, nickname, coins }] } —
+// the cPanel whitelist checklist + the personal-message recipient
+// picker (Sensei 2026-11-08). Entries without a nickname are
+// skipped; capped at 200 accounts.
+async function handleAdminAccounts(req, res) {
+  if (!ADMIN_TOKEN) { res.writeHead(403); res.end('admin tidak aktif'); return; }
+  const ip = clientIp(req);
+  if (!adminRateOk(ip)) { res.writeHead(429); res.end('terlalu banyak permintaan'); return; }
+  if (!adminAuthOk(req)) { res.writeHead(403); res.end('forbidden'); return; }
+  if (req.method !== 'GET') { res.writeHead(405); res.end('method tidak didukung'); return; }
+  const raw = await rtdb.read('users');
+  const list = [];
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [uid, acc] of Object.entries(raw)) {
+      if (list.length >= 200) break;
+      const nickname = acc && acc.profile && typeof acc.profile.nickname === 'string'
+        ? acc.profile.nickname.trim() : '';
+      if (!nickname) continue;
+      const coins = acc && Number.isFinite(acc.coins) && acc.coins >= 0
+        ? Math.floor(acc.coins) : 0;
+      list.push({ uid, nickname, coins });
+    }
+  }
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ accounts: list }));
+}
+
+// GET /maintenance (public, no token) -> { maintenance } (public view
+// only — the whitelist never leaves the server). The game client runs
+// on Firebase Hosting, a different origin from the Fly server, so
+// the poll needs the CORS header.
+async function handlePublicMaintenance(req, res) {
+  if (req.method !== 'GET') { res.writeHead(405); res.end('method tidak didukung'); return; }
+  const state = await getMaintenance();
+  res.writeHead(200, {
+    'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': '*',
+  });
+  res.end(JSON.stringify({ maintenance: maintenance.publicMaintenance(state, Date.now()) }));
+}
+
+// The admin login form (no token inside, no links out): shown at the
+// hidden path when there is no admin session. On success it reloads
+// into the cPanel; on failure it says so in Bahasa Indonesia.
+const ADMIN_LOGIN_HTML = `<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MABAR.io Admin</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f1115;color:#e8e8e8;font-family:system-ui,sans-serif}
+main{width:min(92vw,360px);padding:28px;border:1px solid #2a2e37;border-radius:12px;background:#171a21}
+h1{margin:0 0 4px;font-size:20px}
+p{margin:0 0 16px;color:#9aa0ad;font-size:14px}
+input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #2a2e37;border-radius:8px;background:#0f1115;color:#e8e8e8;font-size:15px}
+button{width:100%;margin-top:12px;padding:10px;border:0;border-radius:8px;background:#e8e8e8;color:#0f1115;font-size:15px;font-weight:600;cursor:pointer}
+#error{min-height:20px;margin:12px 0 0;color:#ff8a80;font-size:14px}
+</style>
+</head>
+<body>
+<main>
+<h1>MABAR.io Admin</h1>
+<p>Masuk dengan token admin.</p>
+<form id="f">
+<input id="t" type="password" placeholder="Token admin" autocomplete="off" required>
+<button type="submit">Masuk</button>
+</form>
+<p id="error" role="alert"></p>
+</main>
+<script>
+document.getElementById('f').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const token = document.getElementById('t').value;
+  const res = await fetch('/admin/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+  if (res.ok) { location.reload(); return; }
+  document.getElementById('error').textContent = 'Token salah';
+});
+</script>
+</body>
+</html>`;
+
+// GET the hidden cPanel path: with an admin session it serves
+// public/admin.html (built by the client team); without one it shows
+// the login form above. The hidden URL alone is NOT the defence —
+// the ADMIN_TOKEN is (see the comment at ADMIN_HIDDEN_PATH); a
+// scanner that finds this path still faces the token + lockout.
+function handleAdminPanel(req, res) {
+  if (req.method !== 'GET') { res.writeHead(405); res.end('method tidak didukung'); return; }
+  if (!adminSessionOk(req)) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(ADMIN_LOGIN_HTML);
+    return;
+  }
+  fs.readFile(path.join(PUBLIC, 'admin.html'), (err, data) => {
+    if (err) { res.writeHead(404); res.end('cPanel belum tersedia'); return; }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(data);
+  });
+}
+
 const httpServer = http.createServer((req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
-    if (url.pathname === '/healthz') { res.writeHead(200); res.end('ok'); return; }
+    // 2026-11-08 (Sensei): browser visits to the Fly host redirect to
+    // the canonical domain (noirarchive.cyou); WS + server endpoints
+    // + static /assets/* are never redirected (see
+    // maybeRedirectToCanonical).
+    if (maybeRedirectToCanonical(req, res, url)) return;
+    // BUG #8 (2026-11-07): test runs prove the server answering is the
+    // one they started — a stale server from an earlier run (or another
+    // agent's run on the same port) answers /healthz too, and the tests
+    // then run against foreign state. TEST_RUN_ID is set only by the
+    // test harness; production answers plain 'ok' as before.
+    if (url.pathname === '/healthz') { res.writeHead(200); res.end(process.env.TEST_RUN_ID ? `ok ${process.env.TEST_RUN_ID}` : 'ok'); return; }
+    // 2026-11-06 (Sensei, Fase 1): read the room's event ring buffer.
+    // JSON only — open it in a browser while debugging a live game.
+    if (url.pathname === '/debug/logs') {
+      if (DEBUG_KEY && url.searchParams.get('key') !== DEBUG_KEY) {
+        res.writeHead(403); res.end('forbidden'); return;
+      }
+      const code = (url.searchParams.get('room') || '').trim().toUpperCase();
+      if (!code) { res.writeHead(400); res.end('room wajib diisi (?room=KODE)'); return; }
+      const events = logger.getRoom(code);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ room: code, count: events.length, events }));
+      return;
+    }
+    // 2026-11-07 (Sensei): admin inbox — developer sends/deletes
+    // inbox messages. Async handler; errors are caught inside.
+    if (url.pathname === '/admin/inbox') {
+      handleAdminInbox(req, res).catch((e) => {
+        console.error('admin inbox error:', e.message);
+        if (!res.headersSent) { res.writeHead(500); res.end('error'); }
+      });
+      return;
+    }
+    // 2026-11-07 (Sensei): maintenance mode — public status, admin
+    // session login/logout, admin maintenance/accounts, hidden cPanel.
+    if (url.pathname === '/maintenance') {
+      handlePublicMaintenance(req, res).catch((e) => {
+        console.error('maintenance error:', e.message);
+        if (!res.headersSent) { res.writeHead(500); res.end('error'); }
+      });
+      return;
+    }
+    if (url.pathname === '/admin/session') {
+      handleAdminSession(req, res).catch((e) => {
+        console.error('admin session error:', e.message);
+        if (!res.headersSent) { res.writeHead(500); res.end('error'); }
+      });
+      return;
+    }
+    if (url.pathname === '/admin/session/logout') {
+      handleAdminSessionLogout(req, res);
+      return;
+    }
+    if (url.pathname === '/admin/maintenance') {
+      handleAdminMaintenance(req, res).catch((e) => {
+        console.error('admin maintenance error:', e.message);
+        if (!res.headersSent) { res.writeHead(500); res.end('error'); }
+      });
+      return;
+    }
+    if (url.pathname === '/admin/accounts') {
+      handleAdminAccounts(req, res).catch((e) => {
+        console.error('admin accounts error:', e.message);
+        if (!res.headersSent) { res.writeHead(500); res.end('error'); }
+      });
+      return;
+    }
+    if (url.pathname === ADMIN_HIDDEN_PATH) {
+      handleAdminPanel(req, res);
+      return;
+    }
     let rel = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname);
     const file = path.normalize(path.join(PUBLIC, rel));
     if (!file.startsWith(PUBLIC)) { res.writeHead(403); res.end('forbidden'); return; }
+    // 2026-11-07 (Sensei): the cPanel is served ONLY through the
+    // hidden path after a session login — a direct /admin.html hit
+    // is a 404, so the file can never be reached by guessing its name.
+    if (rel === '/admin.html') { res.writeHead(404); res.end('tidak ditemukan'); return; }
     fs.readFile(file, (err, data) => {
       if (err) { res.writeHead(404); res.end('tidak ditemukan'); return; }
       res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
@@ -3115,13 +6344,26 @@ wss.on('connection', (ws) => {
       const now = Date.now();
       ws._times = ws._times.filter((t) => now - t < 1000);
       if (ws._times.length >= MSG_PER_SEC) {
+        logger.log(null, 'error', { where: 'rate_limit', player: ws._playerId || null });
         sendError(ws, 'Terlalu banyak pesan, santai dulu ya');
         ws.close();
         return;
       }
       ws._times.push(now);
       const v = validateMessage(raw.toString());
-      if (!v.ok) { sendError(ws, v.error); return; }
+      if (!v.ok) {
+        logger.log(null, 'error', { where: 'validate', error: v.error });
+        sendError(ws, v.error);
+        // 2026-11-06 (Sensei, P2): a hello carrying an aiToken that fails
+        // validation is a failed AI auth attempt — close the socket
+        // instead of leaving it open (the hello route does the same for
+        // a well-formed but wrong token).
+        try {
+          const m = JSON.parse(raw.toString());
+          if (m && m.type === 'hello' && m.data && typeof m.data.aiToken === 'string') ws.close();
+        } catch { /* not JSON — nothing to close over */ }
+        return;
+      }
       // Misi 4B: route strictly in arrival order per socket. route() is
       // async (hello awaits token verification); without this chain, two
       // frames sharing one packet interleave and an action can outrun its
@@ -3130,11 +6372,13 @@ wss.on('connection', (ws) => {
       ws._chain = (ws._chain || Promise.resolve()).then(() =>
         route(ws, v.type, v.data).catch((e) => {
           console.error('route error:', e.message);
+          logger.log(null, 'error', { where: 'route', type: v.type, error: e.message });
           sendError(ws, 'Terjadi kesalahan, coba lagi.');
         })
       );
     } catch (e) {
       console.error('message handler error:', e.message);
+      logger.log(null, 'error', { where: 'message', error: e.message });
       sendError(ws, 'Terjadi kesalahan, coba lagi.');
     }
   });
@@ -3145,11 +6389,26 @@ wss.on('connection', (ws) => {
       // disconnect handling — a stale close arriving after a rejoin on a
       // newer socket must not touch the live session.
       if (p && p.socket === ws) handleDisconnect(p);
-    } catch (e) { console.error('close handler error:', e.message); }
+      // Single session (Tahap D): a closing socket releases its
+      // registry entry — but only when it still owns it (a newer
+      // socket for the same uid already replaced it).
+      forgetSession(ws);
+    } catch (e) {
+      console.error('close handler error:', e.message);
+      logger.log(null, 'error', { where: 'close', error: e.message });
+    }
   });
   ws.on('error', () => {});
 });
 
 httpServer.listen(PORT, () => {
   console.log(`Chess + UNO Arena jalan di http://localhost:${PORT}`);
+  // Turnamen v2 (Sensei 2026-11-25, Fase 1, Keputusan 9a): a restart
+  // abandons every tournament still open or running — rooms live in
+  // memory and are gone, so each open record is cancelled (results
+  // already written stay in the archive). Fire-and-forget: boot must
+  // not wait on RTDB.
+  tournaments.cancelAbandonedOnBoot(rtdb)
+    .then((n) => { if (n > 0) console.log(`[turnamen-v2] ${n} turnamen dibatalkan otomatis (server restart)`); })
+    .catch((e) => console.error('[turnamen-v2] gagal membatalkan turnamen saat boot:', e.message));
 });

@@ -230,3 +230,42 @@ test('toClient menyembunyikan kartu lawan', () => {
   assert.equal(snap.hands[2], 7);
   assert.doesNotThrow(() => JSON.stringify(snap));
 });
+
+test('deck habis + semua kartu di tangan -> seri, skor kartu tersedikit (bug Sensei 6 Nov)', () => {
+  const st = U.newGame(3, rng(7));
+  // Force the deadlock: empty deck, discard holds only the top card,
+  // every other card is in a hand. Hands: P0=2, P1=5, P2=3 cards.
+  st.deck = [];
+  st.discard = [st.discard[st.discard.length - 1]];
+  st.hands[0] = st.hands[0].slice(0, 2);
+  st.hands[1] = st.hands[1].slice(0, 5);
+  st.hands[2] = st.hands[2].slice(0, 3);
+  st.turn = 0;
+  st.drewThisTurn = false;
+  const r = U.drawCard(st, 0);
+  assert.equal(r.ok, true, 'draw berakhir sebagai game over, bukan error');
+  assert.equal(r.gameOver, true);
+  assert.equal(r.draw, true);
+  assert.equal(st.over.reason, 'deck_habis');
+  assert.equal(st.over.winner, null, 'seri: tidak ada pemenang tunggal');
+  // Score: fewest cards first (P0 2 kartu -> rank 1).
+  const scoring = U.scoreRound(st);
+  assert.deepEqual(scoring.ranking.map((e) => e.player), [0, 2, 1], 'ranking = kartu tersedikit dulu');
+  assert.equal(scoring.ranking[0].rank, 1);
+  assert.equal(scoring.ranking[0].score > scoring.ranking[1].score, true, 'rank 1 skor tertinggi');
+});
+
+test('deck habis tapi discard masih bisa di-reshuffle -> game jalan terus', () => {
+  const st = U.newGame(2, rng(7));
+  // Empty deck, but the discard pile has spare cards to reshuffle.
+  st.deck = [];
+  const spare = st.hands[0].slice(0, 3);
+  st.discard = [...spare, st.discard[st.discard.length - 1]];
+  st.turn = 0;
+  st.drewThisTurn = false;
+  const before = st.hands[0].length;
+  const r = U.drawCard(st, 0);
+  assert.equal(r.ok, true, 'draw berhasil setelah reshuffle');
+  assert.equal(st.over, null, 'game tidak berakhir');
+  assert.equal(st.hands[0].length, before + 1, '1 kartu diambil');
+});

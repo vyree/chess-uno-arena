@@ -8,8 +8,10 @@ COPY package.json package-lock.json ./
 ARG NODE_EXTRA_CA_CERTS
 RUN npm ci --omit=dev
 COPY server.js ./
+COPY start.js ./
 COPY game ./game
+COPY ai ./ai
 COPY public ./public
 ENV NODE_ENV=production
 # Cloud Run injects PORT; server.js already honors it (default 3000).
-CMD ["node", "server.js"]
+CMD ["node", "start.js"]

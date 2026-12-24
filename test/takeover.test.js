@@ -2,9 +2,12 @@
 /**
  * Misi 4C integration tests: a bot takes over a disconnected player's
  * seat in a multiplayer room (name + "bot"), keeps playing it, and the
- * human can reclaim the seat even AFTER the reconnect grace expired
- * (regressions: "kartu jadi 0" destruction + "room sudah mulai main"
- * lockout). Runs a real server on a test port with fast env pins.
+ * human can reclaim the seat while the reconnect grace lasts.
+ * 2026-11-09 (Sensei): the old "reclaim even AFTER grace" contract is
+ * GONE — a player who never returns within grace is REMOVED firmly
+ * (forfeit; UNO swaps in a real bot), and a late rejoin is rejected
+ * ("Sesi tidak ditemukan"). Runs a real server on a test port with
+ * fast env pins.
  */
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
@@ -13,6 +16,11 @@ const path = require('path');
 const WebSocket = require('ws');
 
 const PORT = 3217;
+// BUG #8 (2026-11-07): a unique run id — the health check only
+// accepts a /healthz that echoes it, so a stale server from an
+// earlier run (or another agent's run on the same port) can never
+// poison this run.
+const RUN_ID = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const WSURL = `ws://127.0.0.1:${PORT}`;
 let server = null;
 
@@ -84,7 +92,13 @@ async function makeRoom(game, hostNick, guestNick) {
   const host = new Client(hostNick);
   await host.connect(); host.hello();
   await host.waitFor((m) => m.type === 'welcome', 4000, 'host welcome');
-  host.send('create_room', { game });
+  // Opsi B: join an EMPTY pool room from the list (no create_room).
+  host.send('list_rooms');
+  const list = await host.waitFor((m) => m.type === 'room_list', 4000, 'room list');
+  const room = list.rooms.find((r) => r.game === game
+    && r.status === 'lobby' && r.players.length === 0);
+  assert.ok(room, `tidak ada pool room ${game} yang kosong`);
+  host.send('join_room', { code: room.code });
   const lobby = await host.waitFor((m) => m.type === 'lobby_update', 4000, 'host lobby');
   const guest = new Client(guestNick);
   await guest.connect(); guest.hello();
@@ -94,13 +108,21 @@ async function makeRoom(game, hostNick, guestNick) {
   return { host, guest, code: lobby.code };
 }
 
+// Opsi B: the dealer starts once everyone in the lobby is Ready.
+async function startGame(a, b) {
+  a.send('ready', { ready: true });
+  b.send('ready', { ready: true });
+  await a.waitFor((m) => m.type === 'game_state' && m.status === 'playing', 4000, 'game mulai');
+}
+
 const seatOf = (state, playerId) => state.players.find((p) => p.id === playerId);
 
 before(async () => {
   server = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
     env: {
       ...process.env,
-      PORT: String(PORT),
+      PORT: String(PORT), TEST_RUN_ID: RUN_ID,
+      COUNTDOWN_MS: '300', // dealer countdown cepat di tes
       BOT_TAKEOVER_MS: '500',
       RECONNECT_GRACE_MS: '1500',
       UNO_BOT_THINK_MS: '50',
@@ -116,10 +138,13 @@ before(async () => {
   const start = Date.now();
   for (;;) {
     try {
-      const r = await fetch(`http://127.0.0.1:${PORT}/healthz`);
-      if (r.ok) break;
+            // BUG #8 (2026-11-07): the fetch MUST time out (a wedged server
+      // used to hang the suite for ~11 min) and the body must echo
+      // this run's id (a stale server on the port answers too).
+const r = await fetch(`http://127.0.0.1:${PORT}/healthz`, { signal: AbortSignal.timeout(1500) });
+      if (r.ok && (await r.text()).trim() === `ok ${RUN_ID}`) break;
     } catch { /* not up yet */ }
-    if (Date.now() - start > 8000) throw new Error('server tidak mau naik');
+    if (Date.now() - start > 8000) throw new Error(`server tidak mau naik di port ${PORT} (mungkin dipakai server lain)`);
     await sleep(100);
   }
 });
@@ -150,9 +175,9 @@ function unoAutoplay(client, mySeat) {
   }, 250);
 }
 
-test('UNO: kursi diambil alih bot, bot main, manusia klaim balik LEWAT masa tenggang', { timeout: 40000 }, async () => {
+test('UNO: kursi diambil alih bot saat grace, SESUDAH grace pemain HILANG tegas (rejoin ditolak)', { timeout: 40000 }, async () => {
   const { host: a, guest: b, code } = await makeRoom('uno', 'Alpha', 'Beta');
-  a.send('start_game', { mode: 'normal' });
+  await startGame(a, b);
   const s0 = await a.waitFor((m) => m.type === 'game_state' && m.status === 'playing', 4000, 'game mulai');
   const aSeat = seatOf(s0, a.playerId).seat;
   const bSeat = seatOf(s0, b.playerId).seat;
@@ -187,7 +212,9 @@ test('UNO: kursi diambil alih bot, bot main, manusia klaim balik LEWAT masa teng
     assert.ok(botTurnDone, 'giliran kursi bot harus selesai dimainkan bot');
     assert.strictEqual(zeroSeen, false, 'kartu kursi yang diambil alih tidak boleh jadi 0');
 
-    // 3) manusia kembali SETELAH grace (1500ms) habis: rejoin diterima.
+    // 3) manusia kembali SETELAH grace (1500ms) habis: rejoin DITOLAK
+    // (2026-11-09, Sensei — pemain yang tidak kembali dalam grace
+    // dihapus tegas; klaim-balik sesudah grace sudah tidak ada lagi).
     // 1700ms, bukan lebih lama: dengan jeda mikir bot 50ms satu ronde
     // penuh ~300ms, jadi sebelum ~2,1 detik TIDAK ada tangan yang bisa
     // habis (7 kartu = 7 giliran) — ronde dijamin masih berjalan dan
@@ -199,19 +226,20 @@ test('UNO: kursi diambil alih bot, bot main, manusia klaim balik LEWAT masa teng
       'prasyarat tes: ronde harus masih berjalan saat rejoin');
     const b2 = new Client('Beta');
     await b2.connect();
-    const markA = a.mark();
     b2.send('rejoin', { playerId: bId, code });
-    const w = await b2.waitFor((m) => m.type === 'welcome' || m.type === 'error', 4000, 'rejoin diterima');
-    assert.strictEqual(w.type, 'welcome', `rejoin harus diterima, dapat: ${JSON.stringify(w)}`);
-    assert.strictEqual(w.rejoined, true);
-    assert.ok(!b2.errors.some((e) => e.includes('Sesi tidak ditemukan')));
-
-    // 4) nama kembali bersih di mata pemain lain
-    const sBack = await a.waitFrom(markA, (m) => m.type === 'game_state'
-      && seatOf(m, bId) && seatOf(m, bId).nickname === 'Beta' && !seatOf(m, bId).takenOver,
-    5000, 'nama kembali Beta');
-    assert.ok(sBack);
+    const w = await b2.waitFor((m) => m.type === 'welcome' || m.type === 'error', 4000, 'rejoin sesudah grace');
+    assert.strictEqual(w.type, 'error', `rejoin sesudah grace harus ditolak, dapat: ${JSON.stringify(w)}`);
+    assert.match(w.message, /Sesi tidak ditemukan/);
     b2.close();
+
+    // 4) kursi tidak lagi berisi id Beta: kursi yang sama dipegang bot
+    // pengganti ber-id BARU (bukan ghost) dan ronde tetap berjalan.
+    const sGone = await a.waitNext((m) => m.type === 'game_state'
+      && m.status === 'playing' && !seatOf(m, bId), 8000, 'kursi Beta hilang tegas');
+    const seat = sGone.players[bSeat];
+    assert.ok(seat, 'kursi Beta tetap ada di roster (indeks engine)');
+    assert.strictEqual(seat.isBot, true, 'kursi Beta kini dipegang bot pengganti');
+    assert.notStrictEqual(seat.id, bId, 'bot pengganti ber-id baru, bukan id Beta');
   } finally {
     clearInterval(auto);
     a.close();
@@ -220,8 +248,7 @@ test('UNO: kursi diambil alih bot, bot main, manusia klaim balik LEWAT masa teng
 
 test('UNO: rejoin CEPAT (sebelum takeover) tidak pernah dilabeli bot', { timeout: 20000 }, async () => {
   const { host: a, guest: b, code } = await makeRoom('uno', 'Alpha', 'Beta');
-  a.send('start_game', { mode: 'normal' });
-  await a.waitFor((m) => m.type === 'game_state' && m.status === 'playing', 4000, 'game mulai');
+  await startGame(a, b);
   const bId = b.playerId;
   b.close();
   await sleep(200); // takeover baru di 500ms — rejoin harus menang balapan
@@ -238,10 +265,9 @@ test('UNO: rejoin CEPAT (sebelum takeover) tidak pernah dilabeli bot', { timeout
   a.close();
 });
 
-test('CATUR: kursi yang ditinggal diisi bot pengisi, lalu diklaim balik', { timeout: 40000 }, async () => {
+test('CATUR: kursi ditinggal diisi bot pengisi saat grace, SESUDAH grace game berakhir forfeit (rejoin ditolak)', { timeout: 40000 }, async () => {
   const { host: a, guest: b, code } = await makeRoom('chess', 'Alpha', 'Beta');
-  a.send('start_game', {});
-  await a.waitFor((m) => m.type === 'game_state' && m.status === 'playing', 4000, 'game mulai');
+  await startGame(a, b);
   // Alpha = host = Putih: e2-e4, lalu Beta (Hitam) pergi
   a.send('chess_move', { from: 'e2', to: 'e4' });
   await a.waitNext((m) => m.type === 'game_state' && m.state.turn === 'b', 4000, 'giliran hitam');
@@ -259,23 +285,26 @@ test('CATUR: kursi yang ditinggal diisi bot pengisi, lalu diklaim balik', { time
 
   const wait = tDrop + 2200 - Date.now();
   if (wait > 0) await sleep(wait);
+  // 2026-11-09 (Sensei): sesudah grace habis, pemain yang pergi
+  // di-forfeit — game berakhir, Putih (Alpha) menang — dan rejoin
+  // dengan id lama DITOLAK ("Sesi tidak ditemukan").
+  const over = await a.waitFor((m) => m.type === 'game_over'
+    && m.result && m.result.reason === 'forfeit', 8000, 'game over forfeit');
+  assert.strictEqual(over.result.winnerColor, 'w');
+  assert.strictEqual(over.result.leaverId, bId);
   const b2 = new Client('Beta');
   await b2.connect();
-  const markA = a.mark();
   b2.send('rejoin', { playerId: bId, code });
-  const w = await b2.waitFor((m) => m.type === 'welcome' || m.type === 'error', 4000, 'rejoin diterima');
-  assert.strictEqual(w.type, 'welcome', `rejoin harus diterima, dapat: ${JSON.stringify(w)}`);
-  await a.waitFrom(markA, (m) => m.type === 'game_state'
-    && seatOf(m, bId) && seatOf(m, bId).nickname === 'Beta' && !seatOf(m, bId).takenOver,
-  5000, 'nama kembali Beta');
+  const w = await b2.waitFor((m) => m.type === 'welcome' || m.type === 'error', 4000, 'rejoin sesudah grace');
+  assert.strictEqual(w.type, 'error', `rejoin sesudah grace harus ditolak, dapat: ${JSON.stringify(w)}`);
+  assert.match(w.message, /Sesi tidak ditemukan/);
   b2.close();
   a.close();
 });
 
 test('TRUTH: penjawab yang putus dijawabkan bot, bukan timeout 8 detik', { timeout: 60000 }, async () => {
   const { host: a, guest: b } = await makeRoom('truth', 'Alpha', 'Beta');
-  a.send('start_game', {});
-  await a.waitFor((m) => m.type === 'game_state' && m.status === 'playing', 4000, 'game mulai');
+  await startGame(a, b);
   const aId = a.playerId;
   const bId = b.playerId;
   b.close(); // Beta pergi sejak awal; bot harus menutup giliran jawabnya

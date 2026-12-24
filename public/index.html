@@ -3,77 +3,488 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>MABAR.io — Main Bareng ♟️🃏🎡</title>
+<title>MABAR.io — Main Bareng</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@700;800;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css?v=78">
+<link rel="stylesheet" href="theme.css?v=45">
 </head>
 <body>
+<!-- ============ SVG ICON SET (2D flat, Minimalista) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24">
+      <rect x="2" y="2" width="9" height="9" rx="2.5" fill="#c43c2a"/>
+      <rect x="13" y="2" width="9" height="9" rx="2.5" fill="#c43c2a" opacity=".45"/>
+      <rect x="2" y="13" width="9" height="9" rx="2.5" fill="#c43c2a" opacity=".7"/>
+      <rect x="13" y="13" width="9" height="9" rx="2.5" fill="#c43c2a" opacity=".9"/>
+    </symbol>
+    <symbol id="i-home" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M12 3l9 8h-3v9h-4v-6h-4v6H6v-9H3z"/>
+    </symbol>
+    <symbol id="i-user" viewBox="0 0 24 24">
+      <circle cx="12" cy="8" r="4.2" fill="currentColor"/>
+      <path fill="currentColor" d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5v1H4z"/>
+    </symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.7 7.7 0 0 0-1.7-1L14.9 3h-4l-.4 2.6a7.7 7.7 0 0 0-1.7 1l-2.4-1-2 3.4L6.4 11a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.7 7.7 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.7 7.7 0 0 0 1.7-1l2.4 1 2-3.4zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/>
+    </symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M12 3C6.5 3 2 6.8 2 11.5c0 3 1.9 5.6 4.7 7.1l-1.1 3.4 4-2.2c.8.2 1.6.2 2.4.2 5.5 0 10-3.8 10-8.5S17.5 3 12 3z"/>
+      <circle cx="8.5" cy="11.5" r="1.3" fill="#fff"/>
+      <circle cx="12" cy="11.5" r="1.3" fill="#fff"/>
+      <circle cx="15.5" cy="11.5" r="1.3" fill="#fff"/>
+    </symbol>
+    <!-- Voice chat (Sensei 2026-11-19): mic on / off / speaker-off / headphone -->
+    <symbol id="i-mic" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M12 14a3.5 3.5 0 0 0 3.5-3.5V6a3.5 3.5 0 1 0-7 0v4.5A3.5 3.5 0 0 0 12 14z"/>
+      <path fill="currentColor" d="M19 11.5a7 7 0 0 1-6 6.9V21h-2v-2.6a7 7 0 0 1-6-6.9H7a5 5 0 0 0 10 0z"/>
+    </symbol>
+    <symbol id="i-mic-off" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M12 14a3.5 3.5 0 0 0 3.5-3.5V6a3.5 3.5 0 1 0-7 0v4.5A3.5 3.5 0 0 0 12 14z"/>
+      <path fill="currentColor" d="M19 11.5a7 7 0 0 1-6 6.9V21h-2v-2.6a7 7 0 0 1-6-6.9H7a5 5 0 0 0 10 0z"/>
+      <path stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M4 4l16 16"/>
+    </symbol>
+    <symbol id="i-vol-off" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M4 9v6h4l5 4V5L8 9z"/>
+      <path stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M16 9.5l5 5M21 9.5l-5 5"/>
+    </symbol>
+    <symbol id="i-headphone" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M12 3a8 8 0 0 0-8 8v6a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2H6.5A5.5 5.5 0 0 1 12 5.5 5.5 5.5 0 0 1 17.5 11H16a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-6a8 8 0 0 0-8-8z"/>
+    </symbol>
+  </defs>
+</svg>
+
 <div id="app">
 
   <!-- ============ SHELL HEADER (MABAR.io) ============ -->
   <header id="app-header">
-    <span id="hdr-title">Beranda</span>
-    <span class="logo">MABAR<span class="logo-io">.io</span></span>
+    <span id="hdr-title"></span>
+    <span class="logo"><svg class="logo-mark"><use href="#i-logo"/></svg>MABAR<em>.io</em></span>
+    <span class="hdr-actions">
+      <!-- Inbox (2026-11-07, Sensei): kotak surat developer (hadiah +
+           pengumuman) di header menu utama, dengan badge belum dibaca. -->
+      <button id="hdr-inbox" class="hdr-inbox" title="Kotak Masuk">📬<span class="inbox-badge hidden">0</span></button>
+      <button id="hdr-account" class="hdr-account" title="Akun Google">Google</button>
+    </span>
   </header>
+
+  <!-- Maintenance marquee (police line): shown when maintenance is on
+       or scheduled; the text scrolls below the header. -->
+  <div id="maint-marquee" class="maint-marquee hidden" aria-live="polite"><div class="maint-marquee-track"><span id="maint-marquee-text"></span><span id="maint-marquee-text2"></span></div></div>
+
+  <!-- Maintenance screen: shown when the socket closes while
+       maintenance is active (the server rejected this client). -->
+  <div id="maint-screen" class="maint-screen hidden"><div class="maint-card"><h2>🔧 Server sedang maintenance</h2><p id="maint-screen-text" class="muted"></p><p id="maint-screen-return" class="muted hidden"></p><button id="maint-retry" class="btn">Coba lagi</button></div></div>
+
+  <!-- ============ LOGIN GATE "PRESS START" (login wajib Opsi A, Sensei 2026-11-19) ============ -->
+  <!-- Layar judul game, bukan form login (desain ACC Sensei 19 Nov
+       2026): satu tombol START besar — Google auth adalah apa yang
+       terjadi saat START ditekan. Maskot arona.gif (112x112, kunci
+       via CSS — JANGAN atribut width/height di tag img, itu yang
+       bikin strip vertikal saat mockup). 4 state: loading / login /
+       connecting / error. Tidak ada state sukses terpisah — home
+       yang asli adalah momen suksesnya. -->
+  <section id="screen-login-gate" class="screen hidden">
+    <div class="gate-bg" aria-hidden="true">
+      <div class="gate-float gate-fp-catur">
+        <svg viewBox="0 0 48 48" fill="none"><path d="M24 4l3 6h-6l3-6zM17 12h14M15 14c0 6-4 7-4 12h6c0-3 2-4 3-5v13H14v4h20v-4h-6V21c1 1 3 2 3 5h6c0-5-4-6-4-12H15z" fill="#fff"/></svg>
+      </div>
+      <div class="gate-float gate-fp-uno">
+        <svg viewBox="0 0 48 48" fill="none"><rect x="8" y="14" width="18" height="26" rx="4" transform="rotate(-14 17 27)" fill="#fff" opacity=".55"/><rect x="22" y="8" width="18" height="26" rx="4" transform="rotate(10 31 21)" fill="#fff"/><ellipse cx="31" cy="21" rx="6" ry="9" transform="rotate(10 31 21)" fill="#c43c2a"/></svg>
+      </div>
+      <div class="gate-float gate-fp-ludo" id="gate-bg-die" title="Lempar dadu">
+        <svg viewBox="0 0 48 48" fill="none"><rect x="7" y="7" width="34" height="34" rx="9" fill="#fff"/><circle cx="17" cy="17" r="3.4" fill="#2b2b33"/><circle cx="31" cy="17" r="3.4" fill="#2b2b33"/><circle cx="24" cy="24" r="3.4" fill="#2b2b33"/><circle cx="17" cy="31" r="3.4" fill="#2b2b33"/><circle cx="31" cy="31" r="3.4" fill="#2b2b33"/></svg>
+      </div>
+      <div class="gate-float gate-fp-truth">
+        <svg viewBox="0 0 48 48" fill="none"><path d="M10 8h28a5 5 0 015 5v14a5 5 0 01-5 5H24l-9 8v-8h-5a5 5 0 01-5-5V13a5 5 0 015-5z" fill="#fff"/><text x="24" y="30" text-anchor="middle" font-family="Nunito,sans-serif" font-weight="900" font-size="19" fill="#4177b5">?</text></svg>
+      </div>
+    </div>
+    <div class="gate-wrap">
+      <div class="gate-view" id="gate-view-loading" aria-label="Memuat">
+        <div class="gate-center">
+          <div class="gate-big-die" id="gate-load-die" aria-hidden="true">
+            <span class="pip on"></span><span class="pip"></span><span class="pip on"></span>
+            <span class="pip"></span><span class="pip on"></span><span class="pip"></span>
+            <span class="pip on"></span><span class="pip"></span><span class="pip on"></span>
+          </div>
+          <h2 class="gate-stage-title">Memuat…</h2>
+          <p class="gate-stage-sub">Mohon tunggu sebentar</p>
+        </div>
+      </div>
+      <div class="gate-view" id="gate-view-login" aria-label="Gate login">
+        <div class="gate-logo-row">
+          <svg class="logo-mark"><use href="#i-logo"/></svg>
+          <div class="gate-wordmark">MABAR<em>.io</em></div>
+        </div>
+        <p class="gate-tagline">Satu akun, semua game, semua teman.</p>
+        <div class="gate-mascot-row">
+          <button id="gate-mascot-btn" class="gate-mascot-btn" type="button" aria-label="Sapa Arona"><img class="gate-mascot" src="assets/arona.gif" alt="Arona"></button>
+          <div class="gate-bubble" id="gate-bubble">Hai, Sensei~! Masuk dulu yuk, gamenya udah <span class="pink">nungguin!</span></div>
+        </div>
+        <button class="gate-start-btn" id="gate-start-btn" type="button">
+          <span class="gate-g-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.2H12v4.3h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.3-2.1 3.7-5.2 3.7-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-5.9-2.1-6.8-5.1L1.3 17.2C3.3 21.2 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3L1.3 6.8C.5 8.4 0 10.1 0 12s.5 3.6 1.3 5.2l3.9-2.9z"/><path fill="#EA4335" d="M12 4.7c1.8 0 3 .8 3.7 1.4l3.3-3.2C17.9 1.1 15.2 0 12 0 7.3 0 3.3 2.8 1.3 6.8l3.9 2.9c.9-2.9 3.6-5 6.8-5z"/></svg>
+          </span>
+          Main dengan Google
+        </button>
+        <p class="gate-press-hint">TEKAN START UNTUK MASUK</p>
+        <div class="gate-daily">
+          <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="20" fill="#f3d149"/><circle cx="24" cy="24" r="14" fill="none" stroke="#c9a227" stroke-width="3"/><text x="24" y="31" text-anchor="middle" font-family="Nunito,sans-serif" font-weight="900" font-size="20" fill="#8a6d00">C</text></svg>
+          <div><b>Login harian • +200 Coin</b><span>klaim tiap hari di dalam</span></div>
+        </div>
+        <div class="gate-die-toy">
+          <button class="gate-die-btn" id="gate-die-btn" type="button" aria-label="Lempar dadu interaktif"></button>
+          <div class="gate-die-label" id="gate-die-label">Ketuk dadunya — lempar <b>keberuntunganmu!</b></div>
+        </div>
+        <p class="gate-privacy">Login dengan Google — kami hanya memakai namamu untuk akun gamemu. Email tidak disimpan.</p>
+      </div>
+      <div class="gate-view" id="gate-view-connecting" aria-label="Menghubungkan">
+        <div class="gate-center">
+          <div class="gate-shuffle" aria-hidden="true">
+            <div class="gate-scard gate-s1"></div><div class="gate-scard gate-s2"></div><div class="gate-scard gate-s3"></div>
+          </div>
+          <h2 class="gate-stage-title">Menghubungkan<span class="gate-dots"></span></h2>
+          <p class="gate-stage-sub">Kartumu lagi dikocok, sebentar ya…</p>
+          <div class="gate-connect-btn" aria-hidden="true">
+            <span class="gate-g-badge"><svg viewBox="0 0 24 24"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.2H12v4.3h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.3-2.1 3.7-5.2 3.7-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-5.9-2.1-6.8-5.1L1.3 17.2C3.3 21.2 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3L1.3 6.8C.5 8.4 0 10.1 0 12s.5 3.6 1.3 5.2l3.9-2.9z"/><path fill="#EA4335" d="M12 4.7c1.8 0 3 .8 3.7 1.4l3.3-3.2C17.9 1.1 15.2 0 12 0 7.3 0 3.3 2.8 1.3 6.8l3.9 2.9c.9-2.9 3.6-5 6.8-5z"/></svg></span>
+            Menghubungkan…
+          </div>
+        </div>
+      </div>
+      <div class="gate-view" id="gate-view-error" aria-label="Login gagal">
+        <div class="gate-center">
+          <div class="gate-error-card">
+            <div class="gate-error-icon">
+              <svg width="34" height="34" viewBox="0 0 48 48" fill="none"><path d="M10 20a14 14 0 0128 0M14 27a10 10 0 0120 0" stroke="#ff2e93" stroke-width="4" stroke-linecap="round"/><path d="M8 34l6 6M40 34l-6 6" stroke="#ff2e93" stroke-width="4" stroke-linecap="round"/><circle cx="24" cy="38" r="2.6" fill="#ff2e93"/></svg>
+            </div>
+            <h2>Login gagal — koneksi bermasalah?</h2>
+            <p>Periksa koneksimu lalu coba lagi ya. Gamenya tetap nungguin kamu kok.</p>
+            <button class="gate-retry-btn" id="gate-retry-btn" type="button">Coba lagi</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <!-- ============ HOME ============ -->
   <section id="screen-landing" class="screen">
-    <p class="tagline">Main bareng teman — tanpa daftar, tanpa ribet!</p>
+    <div class="home-hero">
+      <div class="logo big"><svg class="logo-mark"><use href="#i-logo"/></svg>MABAR<em>.io</em></div>
+      <p class="tagline">Satu akun, semua game, semua teman.</p>
+    </div>
 
-    <div class="game-grid">
-      <button id="pick-chess" class="game-card card-chess" data-game="chess">
-        <span class="gc-head"><span class="gc-name">Catur</span><span class="gc-meta"><i class="dot"></i>2 pemain</span></span>
-        <span class="gc-art art-chess" aria-hidden="true"><span class="knight knight-b">♞</span><span class="knight knight-w">♞</span></span>
+    <!-- Player status strip (Sensei 2026-11-19): real data from
+         S.account, same source as the Me screen — never fake numbers. -->
+    <div id="home-status" class="home-status hidden">
+      <button id="home-avatar" class="home-avatar" type="button" aria-label="Buka profil saya"></button>
+      <div class="home-status-main">
+        <div class="home-status-top">
+          <span id="home-name" class="home-name"></span>
+          <span id="home-level" class="home-level"></span>
+        </div>
+        <div class="home-xp-wrap" aria-hidden="true"><div id="home-xp-bar" class="home-xp-bar"></div></div>
+        <div id="home-xp-text" class="home-xp-text"></div>
+      </div>
+      <div class="home-status-coins">
+        <span class="home-stat"><svg class="home-ic home-ic-coin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="2" opacity=".45"/></svg><strong id="home-coins">0</strong>&nbsp;Coin</span>
+        <span class="home-stat"><svg class="home-ic home-ic-flame" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C12 2 5 8.5 5 14a7 7 0 0 0 14 0C19 8.5 12 2 12 2Z" fill="currentColor"/></svg><strong id="home-streak">0</strong>&nbsp;hari</span>
+      </div>
+    </div>
+
+    <!-- Daily login claim on home (Sensei 2026-11-19): same claim_daily
+         flow as the Me screen — one server decision, both buttons stay
+         in sync via renderDaily(). -->
+    <div id="home-daily" class="home-daily hidden">
+      <span class="home-daily-title"><svg class="home-ic home-ic-gift" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2" fill="currentColor"/><rect x="3" y="7" width="18" height="4" rx="1.5" fill="currentColor"/><path d="M12 7c-1.5-2.5-4-3-4.5-1.5C7 7 9 8 12 8c3 0 5-1 4.5-2.5C16 4 13.5 4.5 12 7z" fill="currentColor"/></svg>Login Harian • <span id="home-daily-reward">+200 Coin</span></span>
+      <button id="btn-claim-daily-home" class="btn primary small daily-claim-btn" type="button">Klaim</button>
+    </div>
+
+    <div class="game-grid" id="home-grid-main">
+      <button id="pick-uno" class="game-card g-red" data-game="uno">
+        <span class="gicon" aria-hidden="true">
+          <svg viewBox="0 0 64 64">
+            <rect x="8" y="18" width="30" height="40" rx="6" fill="#fff" opacity=".45" transform="rotate(-10 23 38)"/>
+            <rect x="26" y="10" width="30" height="42" rx="6" fill="#fff"/>
+            <ellipse cx="41" cy="31" rx="9" ry="12" fill="#c43c2a"/>
+          </svg>
+        </span>
+        <span class="gc-name">UNO</span>
+        <span class="gc-sub">2–8 pemain · Chaos / Hell</span>
+        <span class="gc-go">Main →</span>
       </button>
-      <button id="pick-uno" class="game-card card-uno" data-game="uno">
-        <span class="gc-head"><span class="gc-name">UNO</span><span class="gc-meta"><i class="dot"></i>2–8 pemain</span></span>
-        <span class="gc-art art-uno" aria-hidden="true"><span class="mini-card mc-red"><span class="oval"><span class="val">7</span></span></span><span class="mini-card mc-yellow"><span class="oval"><span class="val">3</span></span></span><span class="mini-card mc-blue"><span class="oval"><span class="val">5</span></span></span></span>
+      <button id="pick-ludo" class="game-card g-green" data-game="ludo">
+        <span class="gicon" aria-hidden="true">
+          <svg viewBox="0 0 64 64">
+            <rect x="12" y="12" width="40" height="40" rx="11" fill="#fff"/>
+            <circle cx="24" cy="24" r="4.2" fill="#9cbf46"/>
+            <circle cx="40" cy="24" r="4.2" fill="#9cbf46"/>
+            <circle cx="32" cy="32" r="4.2" fill="#9cbf46"/>
+            <circle cx="24" cy="40" r="4.2" fill="#9cbf46"/>
+            <circle cx="40" cy="40" r="4.2" fill="#9cbf46"/>
+          </svg>
+        </span>
+        <span class="gc-name">Ludo Jahat</span>
+        <span class="gc-sub">4 pemain · mode Normal / Jahat</span>
+        <span class="gc-go">Main →</span>
       </button>
-      <button id="pick-ludo" class="game-card card-ludo" data-game="ludo">
-        <span class="gc-head"><span class="gc-name">Ludo Jahat</span><span class="gc-meta"><i class="dot"></i>4 pemain · kartu skill</span></span>
-        <span class="gc-art art-ludo" aria-hidden="true"><span class="ludo-pawn p-red">♟</span><span class="ludo-pawn p-green">♟</span><span class="ludo-pawn p-yellow">♟</span><span class="ludo-pawn p-blue">♟</span></span>
-        <span class="gc-badges"><span class="gc-badge">( Under Construction )</span></span>
+      <button id="pick-chess" class="game-card g-purple" data-game="chess">
+        <span class="gicon" aria-hidden="true">
+          <svg viewBox="0 0 64 64">
+            <rect x="29.8" y="4" width="4.4" height="12" rx="1.2" fill="#fff"/>
+            <rect x="25" y="7" width="14" height="4.4" rx="1.2" fill="#fff"/>
+            <path d="M22 30 a10 10 0 0 1 20 0 z" fill="#fff"/>
+            <path d="M27 30 L37 30 L40 50 L24 50 Z" fill="#fff"/>
+            <rect x="20" y="48" width="24" height="9" rx="4.5" fill="#fff"/>
+          </svg>
+        </span>
+        <span class="gc-name">Catur</span>
+        <span class="gc-sub">VS AI · Meriam Kaca</span>
+        <span class="gc-go">Main →</span>
       </button>
-      <button id="pick-truth" class="game-card card-truth" data-game="truth">
-        <span class="gc-head"><span class="gc-name">Truth or Truth</span><span class="gc-meta"><i class="dot"></i>2–8 pemain</span></span>
-        <span class="gc-art art-wheel" aria-hidden="true"><span class="wheel"><span class="wheel-needle"></span></span></span>
-        <span class="gc-badges"><span class="gc-badge">( Under Construction )</span></span>
+      <button id="pick-seemore" class="game-card g-slate see-more-card" data-game="seemore" aria-expanded="false">
+        <span class="gicon" aria-hidden="true">
+          <svg viewBox="0 0 64 64">
+            <rect x="10" y="10" width="18" height="18" rx="5" fill="#fff"/>
+            <rect x="36" y="10" width="18" height="18" rx="5" fill="#fff" opacity=".65"/>
+            <rect x="10" y="36" width="18" height="18" rx="5" fill="#fff" opacity=".65"/>
+            <rect x="36" y="36" width="18" height="18" rx="5" fill="#fff"/>
+          </svg>
+        </span>
+        <span class="gc-name">See more game</span>
+        <span class="gc-sub">Semua game lainnya</span>
+        <span class="gc-go" id="seemore-go">Lihat ↓</span>
       </button>
     </div>
 
-    <div id="local-stats" class="stats-pill">🏆 Progresmu tersimpan lokal di perangkat ini</div>
-    <p class="landing-note">Pilih game untuk mulai. Nickname diminta sekali saja, lalu tersimpan di perangkat ini.</p>
+    <div class="game-grid hidden" id="home-grid-more">
+      <button id="pick-truth" class="game-card g-blue is-uc" data-game="truth">
+        <span class="gc-badge uc">⚠️ Dalam Pengembangan</span>
+        <span class="gicon" aria-hidden="true">
+          <svg viewBox="0 0 64 64">
+            <path fill="#fff" d="M32 8 C18 8 8 18 8 30 c0 8 5 15 12 19 l-3 9 11-6 c1 .2 3 .2 4 .2 14 0 24-10 24-22 S46 8 32 8 z"/>
+            <text x="32" y="39" text-anchor="middle" font-family="Nunito,sans-serif" font-size="24" font-weight="900" fill="#4177b5">?</text>
+          </svg>
+        </span>
+        <span class="gc-name">Truth or Truth</span>
+        <span class="gc-sub">2–8 pemain</span>
+        <span class="gc-go">Info</span>
+      </button>
+      <button id="pick-getbroke" class="game-card g-orange is-uc" data-game="getbroke">
+        <span class="gc-badge uc">⚠️ Dalam Pengembangan</span>
+        <span class="gicon" aria-hidden="true">
+          <svg viewBox="0 0 64 64">
+            <rect x="8" y="18" width="48" height="28" rx="5" fill="#fff"/>
+            <text x="32" y="39" text-anchor="middle" font-family="Nunito,sans-serif" font-size="20" font-weight="900" fill="#e67e22">$</text>
+            <path d="M18 18 L26 28 L22 36 L30 46" stroke="#e67e22" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span class="gc-name">Get Broke</span>
+        <span class="gc-sub">Monopoli unik · tujuannya bangkrut!</span>
+        <span class="gc-go">Info</span>
+      </button>
+      <button id="pick-ular" class="game-card g-teal is-uc" data-game="ular">
+        <span class="gc-badge uc">⚠️ Dalam Pengembangan</span>
+        <span class="gicon" aria-hidden="true">
+          <svg viewBox="0 0 64 64">
+            <g stroke="#fff" stroke-width="4" stroke-linecap="round" fill="none">
+              <path d="M22 8 V56"/><path d="M42 8 V56"/>
+              <path d="M22 20 H42"/><path d="M22 34 H42"/><path d="M22 48 H42"/>
+            </g>
+            <path d="M12 56 C20 48 28 52 36 44 C42 38 48 40 52 34" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="gc-name">Ular Tangga</span>
+        <span class="gc-sub">Ular tangga · keunikan sendiri</span>
+        <span class="gc-go">Info</span>
+      </button>
+      <button id="pick-tower" class="game-card g-pink is-uc" data-game="tower">
+        <span class="gc-badge uc">⚠️ Dalam Pengembangan</span>
+        <span class="gicon" aria-hidden="true">
+          <svg viewBox="0 0 64 64">
+            <rect x="18" y="14" width="8" height="8" fill="#fff"/>
+            <rect x="28" y="14" width="8" height="8" fill="#fff"/>
+            <rect x="38" y="14" width="8" height="8" fill="#fff"/>
+            <rect x="24" y="22" width="16" height="34" fill="#fff"/>
+            <circle cx="32" cy="34" r="3" fill="#d63384"/>
+            <rect x="29" y="44" width="6" height="12" fill="#d63384"/>
+          </svg>
+        </span>
+        <span class="gc-name">Tower Defense</span>
+        <span class="gc-sub">Tower defense · keunikan sendiri</span>
+        <span class="gc-go">Info</span>
+      </button>
+      <button id="pick-mystery" class="game-card g-slate is-uc" data-game="mystery">
+        <span class="gc-badge uc">⚠️ Dalam Pengembangan</span>
+        <span class="gicon" aria-hidden="true">
+          <svg viewBox="0 0 64 64">
+            <circle cx="32" cy="32" r="24" fill="none" stroke="#fff" stroke-width="4"/>
+            <text x="32" y="42" text-anchor="middle" font-family="Nunito,sans-serif" font-size="30" font-weight="900" fill="#fff">?</text>
+          </svg>
+        </span>
+        <span class="gc-name">???</span>
+        <span class="gc-sub">Masih dirahasiakan...</span>
+        <span class="gc-go">Info</span>
+      </button>
+    </div>
+
+    <button id="btn-hide-more" class="btn secondary hidden" type="button">Sembunyikan ↑</button>
+
+    <button id="btn-ngintip" class="btn secondary big ngintip-btn">👁 Ngintip — Lihat game yang sedang berlangsung</button>
+
+    <!-- Turnamen (Sensei 2026-11-21): room berwasit — host membuat
+         room (judul + game + mode), wasit menonton + bisa jeda/kick. -->
+    <button id="btn-tournament" class="btn secondary big ngintip-btn">🏆 Turnamen — Buat atau ikuti room turnamen</button>
+
+    <p class="landing-note">Pilih game untuk mulai — progres, Coin &amp; koleksimu tersimpan di akunmu.</p>
   </section>
 
+  <!-- Home Arona shopkeeper cluster (Sensei 2026-11-19 companion;
+       2026-12-17 shop): fixed bottom-right, shown only on home
+       (toggled in showScreen). Arona keeps the shop — the Toko pill
+       sits attached directly BELOW her like a shop sign, her layer
+       under the pill so she never covers its icon/label. The pill
+       shows only after login (syncShopFab); without it Arona rests
+       in her original spot. The img has NO width/height attributes —
+       CSS locks the size (attributes once stretched it). -->
+  <div id="home-arona" class="home-arona hidden">
+    <div class="home-arona-row">
+      <div id="home-arona-bubble" class="home-arona-bubble hidden" role="status"></div>
+      <button id="home-arona-btn" class="home-arona-btn" type="button" aria-label="Sapa Arona">
+        <img class="home-arona-img" src="assets/arona.gif" alt="Arona">
+      </button>
+    </div>
+    <button id="btn-shop-fab" class="shop-fab hidden" type="button" aria-label="Buka toko avatar dan bingkai">
+      <svg class="shop-fab-ic" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l1.2-3h13.6L20 7"/><path d="M4 7a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0A2.7 2.7 0 0 0 20 7"/><path d="M5.5 12.5V20h13v-7.5"/><path d="M9.5 20v-4h5v4"/></svg>
+      <span>Toko</span>
+    </button>
+  </div>
+
   <!-- ============ PROFILE ============ -->
+  <!-- v40 (Sensei 7 Nov 15:16): layout ala profil HoYoLAB — banner di
+       atas, avatar + bingkai menumpang tindih banner/kartu, nama +
+       badge Level + gelar, baris statistik (HANYA data MABAR: Main /
+       Menang / Coin / Streak), lalu tab Profil / Achievement /
+       Peringkat. Edit profil (klik avatar -> menu Avatar/Bingkai ->
+       picker preview besar + grid + Simpan) mengikuti "Data Pribadi"
+       + "Ganti Bingkai Avatar". Semua fitur lama tetap ada, hanya
+       tata ulang — tidak ada fitur sosial (Postingan/Ikuti/dll). -->
   <section id="screen-profile" class="screen hidden">
-    <div class="card">
-      <div class="profile-top">
-        <button id="profile-avatar" class="avatar-big" title="Ganti avatar" aria-label="Ganti avatar">🦊</button>
-        <div class="profile-facts">
-          <div class="pf-name" id="profile-name">Tamu</div>
-          <div class="pf-line">⭐ Level <strong id="profile-level">1</strong></div>
-          <div class="pf-line">🏆 Score <strong id="profile-score">0</strong></div>
+    <div class="pf-banner" aria-hidden="true"><span class="pf-banner-glow"></span></div>
+    <div class="pf-avatar-wrap">
+      <button id="profile-avatar" class="avatar-big pf-avatar" title="Ganti avatar" aria-label="Ganti avatar">🦊</button>
+      <span class="pf-avatar-badge" aria-hidden="true">✏️</span>
+    </div>
+    <div class="card pf-card">
+      <p class="pf-edit-hint">Tekan untuk mengubah foto profil</p>
+      <div class="pf-name-row">
+        <span class="pf-name" id="profile-name">Tamu</span>
+        <span class="pf-lv-badge">Lv. <span id="profile-level">1</span></span>
+        <span class="pf-title-badge hidden" id="profile-title-badge"></span>
+        <button id="btn-profile-edit" class="icon-btn" title="Ubah profil" aria-label="Ubah profil">✏️</button>
+      </div>
+      <p id="profile-substats" class="muted"></p>
+      <div class="xp-wrap"><div id="xp-bar" class="xp-bar"></div></div>
+      <!-- Baris statistik: 4 kolom angka + label (data MABAR saja). -->
+      <div class="pf-stats">
+        <div class="pf-stat"><strong id="pf-stat-played">0</strong><span>Main</span></div>
+        <div class="pf-stat"><strong id="pf-stat-won">0</strong><span>Menang</span></div>
+        <div class="pf-stat"><strong id="profile-coins" class="shop-coins">0</strong><span>Coin</span></div>
+        <div class="pf-stat"><strong id="profile-streak">0</strong><span>🔥 Streak</span></div>
+      </div>
+      <div class="pf-tabs" role="tablist" aria-label="Menu profil">
+        <button class="pf-tab active" data-pftab="info" role="tab">Profil</button>
+        <button class="pf-tab" data-pftab="ach" role="tab">Achievement</button>
+        <button class="pf-tab" data-pftab="rank" role="tab">Peringkat</button>
+      </div>
+      <div class="pf-tab-panel" id="pf-tab-info">
+        <!-- Fase 3 (2026-11-07): login harian + misi harian — hanya untuk
+             pemain login (tamu melihat satu baris ajakan login di bawah).
+             Klaim via WS claim_daily / claim_mission; server yang
+             menentukan kelayakan + hadiah. Status selalu dirender (satu
+             baris, tinggi tetap) supaya label tidak menggeser layout. -->
+        <div id="daily-box" class="hidden">
+          <div class="daily-row">
+            <span class="daily-title">🎁 Login Harian</span>
+            <span id="daily-reward" class="muted"></span><!-- flex spacer: pushes the claim button right -->
+            <button id="btn-claim-daily" class="btn primary small daily-claim-btn">Klaim</button>
+          </div>
+          <div id="daily-status" class="muted daily-status"></div>
+          <h4 class="picker-label">Misi Harian</h4>
+          <div id="mission-list"></div>
+          <div id="mission-bonus-note" class="muted daily-status"></div>
+          <!-- Fase 5 (2026-11-07): spin gratis 1x/hari — tombol kirim
+               pesan 'spin' saja; hadiah SELALU dari server (angka yang
+               tampil di #spin-result berasal dari balasan 'account',
+               animasi putar klien hanya hiasan). -->
+          <div class="daily-row">
+            <span class="daily-title">🎡 Spin Gratis</span>
+            <span id="spin-result" class="muted"></span><!-- flex spacer -->
+            <button id="btn-spin" class="btn primary small daily-claim-btn">Putar</button>
+          </div>
+        </div>
+        <p id="daily-guest-note" class="muted hidden">Masuk dengan Google untuk klaim login harian &amp; misi harian.</p>
+        <!-- Fase 4 (toko, Sensei 7 Nov 12:42): tombol toko BESAR — alur:
+             Me -> tombol toko -> toko -> kembali ke Me. Bukan menu utama terpisah. -->
+        <button id="btn-open-shop" class="btn primary big shop-open-btn">🛍️ Toko — Beli Avatar &amp; Bingkai</button>
+        <!-- Turnamen v2 (Fase 1, 2026-11-25): riwayat turnamen saya —
+             dimuat via my_tournament_history saat profil dibuka (pola
+             leaderboard: throttle 1 menit, render saat balasan datang). -->
+        <div id="t2-history-box">
+          <h4 class="picker-label">🏆 Riwayat Turnamen</h4>
+          <div id="t2-history-list"><p class="muted">Memuat riwayat…</p></div>
         </div>
       </div>
-      <div class="xp-wrap"><div id="xp-bar" class="xp-bar"></div></div>
-      <p id="profile-substats" class="muted"></p>
-      <div id="avatar-picker" class="avatar-picker hidden"></div>
-      <label for="profile-nick-input">Nickname</label>
-      <div class="edit-nick-row">
-        <input id="profile-nick-input" maxlength="16" placeholder="Nickname kamu" autocomplete="off">
-        <button id="btn-profile-save-nick" class="btn primary small">Simpan</button>
+      <div class="pf-tab-panel hidden" id="pf-tab-ach">
+        <!-- Fase 5 (2026-11-07): achievement. Hanya untuk pemain login
+             (daftar tetap tampil terkunci untuk tamu, tanpa error). -->
+        <div id="achievement-box">
+          <h4 class="picker-label">🏆 Achievement</h4>
+          <div id="achievement-list"></div>
+          <p id="achievement-guest-note" class="muted hidden">Masuk dengan Google untuk membuka achievement.</p>
+        </div>
       </div>
-      <div id="profile-nick-msg" class="field-error"></div>
-      <div class="bio-head">
-        <label for="profile-bio">Tentang Ku</label>
-        <button id="btn-bio-edit" class="icon-btn" title="Ubah bio" aria-label="Ubah bio">✏️</button>
+      <div class="pf-tab-panel hidden" id="pf-tab-rank">
+        <!-- Fase 5 (2026-11-07): leaderboard mingguan. PUBLIK — tamu
+             boleh melihat (hanya nickname + level + XP mingguan);
+             peringkat sendiri hanya tampil bila login + punya XP minggu ini. -->
+        <div id="leaderboard-box">
+          <div class="daily-row">
+            <span class="daily-title">🏆 Peringkat Mingguan</span>
+            <span id="leaderboard-week" class="muted"></span><!-- flex spacer -->
+            <button id="btn-leaderboard-refresh" class="btn ghost small">Refresh</button>
+          </div>
+          <div id="leaderboard-list"><p class="muted">Memuat peringkat…</p></div>
+          <div id="leaderboard-mine" class="muted daily-status"></div>
+        </div>
       </div>
-      <textarea id="profile-bio" maxlength="120" rows="3" placeholder="Ceritakan sedikit tentang kamu…" disabled></textarea>
-      <div class="row modal-row hidden" id="bio-actions">
-        <button id="btn-bio-save" class="btn primary small">Simpan Bio</button>
+    </div>
+  </section>
+
+  <!-- ============ TOKO (Fase 4, 2026-11-07) ============ -->
+  <!-- BUKAN menu utama: hanya diakses lewat tombol toko di layar Me
+       (screen-profile) — alur: Me -> tombol toko -> toko -> kembali ke
+       Me. Galeri SEMUA avatar + bingkai (beda dengan picker di Me yang
+       hanya tampilkan item dimiliki). Tamu melihat ajakan login, bukan
+       error; alur main tamu tidak berubah. -->
+  <section id="screen-shop" class="screen hidden">
+    <div class="gm-header">
+      <button id="btn-back-shop" class="icon-btn" title="Kembali ke Me" aria-label="Kembali">←</button>
+      <div class="gm-title-box">
+        <h2>Toko</h2>
+        <p class="muted">Coin kamu: <strong id="shop-coins" class="shop-coins">0</strong> Coin</p>
+      </div>
+    </div>
+    <div class="card">
+      <p id="shop-guest-note" class="muted hidden">Masuk dengan Google untuk membeli avatar &amp; bingkai. Koleksimu tersimpan di akunmu.</p>
+      <button id="btn-shop-login" class="btn secondary big hidden">Masuk dengan Google</button>
+      <div id="shop-loading" class="muted">Memuat toko…</div>
+      <div id="shop-content" class="hidden">
+        <h4 class="picker-label">Avatar</h4>
+        <div id="shop-avatars" class="shop-grid"></div>
+        <h4 class="picker-label">Bingkai</h4>
+        <div id="shop-frames" class="shop-grid"></div>
       </div>
     </div>
   </section>
@@ -81,25 +492,65 @@
   <!-- ============ SETTINGS ============ -->
   <section id="screen-settings" class="screen hidden">
     <div class="card">
-      <h3 class="card-title">⚙️ Setting</h3>
+      <h3 class="card-title">Setting</h3>
       <div class="setting-row">
-        <span>🔊 Sound</span>
+        <span>Sound</span>
         <label class="switch" title="Suara nyala/mati">
           <input type="checkbox" id="set-sound">
           <span class="track"></span>
         </label>
       </div>
       <div class="setting-row">
-        <span>🎨 Graphic</span>
+        <span>Graphic</span>
         <div class="seg" id="set-gfx">
           <button data-gfx="high" class="seg-btn">High</button>
           <button data-gfx="low" class="seg-btn">Low</button>
         </div>
       </div>
       <p class="muted">Graphic Low mematikan animasi &amp; efek visual — lebih ringan untuk HP lama.</p>
+      <!-- Fase 6 (2026-11-07): mode gelap + skin lokal — preferensi
+           perangkat (localStorage), berlaku untuk tamu juga. -->
       <div class="setting-row">
-        <span>🏓 Koneksi</span>
+        <span>Mode Gelap</span>
+        <label class="switch" title="Mode gelap nyala/mati">
+          <input type="checkbox" id="set-dark">
+          <span class="track"></span>
+        </label>
+      </div>
+      <div class="setting-row">
+        <span>Punggung Kartu UNO</span>
+        <div class="seg" id="set-uno-back">
+          <button data-uno-back="klasik" class="seg-btn">Klasik</button>
+          <button data-uno-back="bintang" class="seg-btn">Bintang</button>
+          <button data-uno-back="pelangi" class="seg-btn">Pelangi</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span>Aksen Papan Ludo</span>
+        <div class="seg" id="set-ludo-accent">
+          <button data-ludo-accent="klasik" class="seg-btn">Klasik</button>
+          <button data-ludo-accent="pink" class="seg-btn">Pink</button>
+          <button data-ludo-accent="laut" class="seg-btn">Laut</button>
+        </div>
+      </div>
+      <div id="profile-skin-msg" class="field-error"></div>
+      <p class="muted">Punggung kartu &amp; aksen papan hanya terlihat di perangkatmu sendiri.</p>
+      <div class="setting-row">
+        <span>Koneksi</span>
         <button id="btn-ping" class="btn secondary small">Test Ping</button>
+      </div>
+      <!-- Release announce (Sensei 2026-11-08): re-read the current
+           "Yang Baru" — the version shows once announce.json loads. -->
+      <div class="setting-row">
+        <span>Yang Baru <span id="announce-version" class="muted"></span></span>
+        <button id="btn-announce" class="btn secondary small">Lihat</button>
+      </div>
+      <!-- Logout (Sensei 2026-11-08): satu-satunya tombol keluar —
+           hanya di Settings, dengan konfirmasi Yes/No. Baris ini
+           disembunyikan untuk tamu (renderAuthUI). -->
+      <div class="setting-row hidden" id="settings-logout-row">
+        <span>Akun</span>
+        <button id="btn-logout-settings" class="btn danger small">Keluar</button>
       </div>
       <p id="ping-result" class="muted">Ukur kecepatan koneksimu ke server game.</p>
       <p class="muted" id="server-info"></p>
@@ -110,6 +561,14 @@
   <section id="screen-gamemenu" class="screen hidden">
     <div class="gm-header">
       <button id="btn-back-menu" class="icon-btn" title="Kembali ke menu utama" aria-label="Kembali">←</button>
+      <!-- Lobby interaktif (Sensei 2026-11-19): game icon chip in the
+           game's color — same inline SVGs as the home game cards. -->
+      <span id="gm-icon" class="gm-icon-chip" aria-hidden="true">
+        <span class="gm-ic" data-game="uno"><svg viewBox="0 0 64 64"><rect x="8" y="18" width="30" height="40" rx="6" fill="#fff" opacity=".45" transform="rotate(-10 23 38)"/><rect x="26" y="10" width="30" height="42" rx="6" fill="#fff"/><ellipse cx="41" cy="31" rx="9" ry="12" fill="#c43c2a"/></svg></span>
+        <span class="gm-ic hidden" data-game="ludo"><svg viewBox="0 0 64 64"><rect x="12" y="12" width="40" height="40" rx="11" fill="#fff"/><circle cx="24" cy="24" r="4.2" fill="#9cbf46"/><circle cx="40" cy="24" r="4.2" fill="#9cbf46"/><circle cx="32" cy="32" r="4.2" fill="#9cbf46"/><circle cx="24" cy="40" r="4.2" fill="#9cbf46"/><circle cx="40" cy="40" r="4.2" fill="#9cbf46"/></svg></span>
+        <span class="gm-ic hidden" data-game="chess"><svg viewBox="0 0 64 64"><rect x="29.8" y="4" width="4.4" height="12" rx="1.2" fill="#fff"/><rect x="25" y="7" width="14" height="4.4" rx="1.2" fill="#fff"/><path d="M22 30 a10 10 0 0 1 20 0 z" fill="#fff"/><path d="M27 30 L37 30 L40 50 L24 50 Z" fill="#fff"/><rect x="20" y="48" width="24" height="9" rx="4.5" fill="#fff"/></svg></span>
+        <span class="gm-ic hidden" data-game="truth"><svg viewBox="0 0 64 64"><path fill="#fff" d="M32 8 C18 8 8 18 8 30 c0 8 5 15 12 19 l-3 9 11-6 c1 .2 3 .2 4 .2 14 0 24-10 24-22 S46 8 32 8 z"/><text x="32" y="39" text-anchor="middle" font-family="Nunito,sans-serif" font-size="24" font-weight="900" fill="#4177b5">?</text></svg></span>
+      </span>
       <div class="gm-title-box">
         <h2 id="gm-title">UNO</h2>
         <p id="gm-sub" class="muted">2–8 pemain</p>
@@ -117,10 +576,18 @@
       </div>
     </div>
 
-    <div class="card hidden" id="bot-card">
-      <h3 class="card-title">🤖 Lawan Bot</h3>
+    <div class="card hidden gm-card" id="bot-card">
+      <h3 class="card-title">Lawan Bot</h3>
       <div class="bot-row">
-        <select id="bot-size" title="Total pemain termasuk kamu">
+        <!-- Lobby interaktif (Sensei 2026-11-19): stepper walks the
+             same values (2/4/6/8); the select stays as the value store
+             so the bot-room flow reads it unchanged. -->
+        <div class="stepper" id="bot-size-stepper">
+          <button type="button" class="stepper-btn" id="bot-size-minus" aria-label="Kurangi jumlah pemain">−</button>
+          <span class="stepper-value" id="bot-size-value">4 pemain</span>
+          <button type="button" class="stepper-btn" id="bot-size-plus" aria-label="Tambah jumlah pemain">+</button>
+        </div>
+        <select id="bot-size" class="visually-hidden" tabindex="-1" aria-hidden="true" title="Total pemain termasuk kamu">
           <option value="2">2 pemain</option>
           <option value="4" selected>4 pemain</option>
           <option value="6">6 pemain</option>
@@ -131,8 +598,8 @@
           <select id="bot-mode">
             <option value="normal" selected>Normal</option>
             <option value="hard">Hard</option>
-            <option value="chaos">Chaos 🌀</option>
-            <option value="hell">Hell 🔥</option>
+            <option value="chaos">Chaos</option>
+            <option value="hell">Hell</option>
           </select>
         </label>
         <label class="extreme-toggle" title="Unlimited: game tidak berakhir saat ada yang habis — yang habis finis dan keluar, game lanjut sampai tersisa 1 pemain yang kalah">
@@ -140,12 +607,12 @@
           <input type="checkbox" id="bot-unlimited">
         </label>
       </div>
-      <button id="btn-bot" class="btn primary big">▶️ Mulai Lawan Bot</button>
+      <button id="btn-bot" class="btn primary big">Mulai Lawan Bot</button>
     </div>
 
-    <div class="card hidden" id="ai-card">
-      <h3 class="card-title">🤖 VS AI</h3>
-      <p class="muted">Pilih lawan AI-mu — kamu bermain sebagai Putih ♔</p>
+    <div class="card hidden gm-card" id="ai-card">
+      <h3 class="card-title">VS AI</h3>
+      <p class="muted">Pilih lawan AI-mu — kamu bermain sebagai Putih</p>
       <div class="ai-grid">
         <button class="ai-btn" data-persona="gemini"><strong>Gemini</strong></button>
         <button class="ai-btn" data-persona="gpt"><strong>GPT</strong></button>
@@ -154,56 +621,338 @@
       </div>
     </div>
 
-    <div class="card hidden" id="ludo-card">
-      <h3 class="card-title">🎲 Ludo Jahat — Lawan Komputer</h3>
-      <p class="muted">Kamu (merah) melawan 3 Komputer. Mendarat tepat di block skill untuk dapat kartu — attack langsung dipakai, defense &amp; netral bisa disimpan maks 3.</p>
-      <button id="btn-ludo-bot" class="btn primary big">▶️ Mulai Ludo Jahat</button>
+    <div class="card hidden gm-card" id="ludo-card">
+      <h3 class="card-title">Ludo — Lawan Komputer</h3>
+      <p class="muted">Kamu (merah) melawan 3 Komputer. Mode Jahat ada 4 block serangan merah di papan!</p>
+      <div class="bot-row">
+        <label class="extreme-toggle" title="Normal: Ludo klasik tanpa block serangan. Jahat: 4 block merah — Api, Racun, Petir, Es.">
+          Mode
+          <select id="ludo-bot-mode">
+            <option value="normal" selected>Normal</option>
+            <option value="jahat">Jahat 😈</option>
+          </select>
+        </label>
+      </div>
+      <button id="btn-ludo-bot" class="btn primary big">Mulai Lawan Komputer</button>
+
     </div>
 
-    <div class="card" id="room-card">
-      <button id="btn-create" class="btn primary big">🚪 Buat Room</button>
-      <div class="divider"><span>atau gabung room teman</span></div>
+    <div class="card gm-card" id="room-card">
+      <h3>Pilih Room</h3>
+      <p class="muted">Room disediakan server — 4 room per game. Pilih yang sama dengan temanmu, lalu tekan Ready saat semua sudah siap.</p>
       <div class="join-row">
         <input id="room-code" maxlength="6" placeholder="Kode room" autocomplete="off" class="code-input">
         <button id="btn-join" class="btn secondary">Masuk</button>
       </div>
       <div id="join-error" class="field-error"></div>
-      <h3>Room yang menunggu</h3>
       <div id="room-list" class="room-list"><p class="muted">Memuat…</p></div>
-      <button id="btn-refresh" class="btn ghost small">🔄 Refresh</button>
+      <button id="btn-refresh" class="btn ghost small">Refresh</button>
     </div>
     <p id="truth-testbot-row" class="testbot-row hidden">( <button id="btn-testbot" class="linklike">test bot</button> )</p>
   </section>
 
+  <!-- ============ NGINTIP (2026-11-06) ============ -->
+  <section id="screen-ngintip" class="screen hidden">
+    <div class="gm-header">
+      <button id="btn-back-ngintip" class="icon-btn" title="Kembali ke menu utama" aria-label="Kembali">←</button>
+      <div class="gm-title-box">
+        <h2>👁 Ngintip</h2>
+        <p class="muted">Game yang sedang berlangsung — pilih satu untuk menonton.</p>
+      </div>
+    </div>
+    <div class="card">
+      <div id="watch-list" class="room-list"><p class="muted">Memuat…</p></div>
+      <div id="watch-error" class="field-error"></div>
+      <button id="btn-watch-refresh" class="btn ghost small">Refresh</button>
+    </div>
+  </section>
+
+  <!-- ============ TURNAMEN (Sensei 2026-11-21) ============ -->
+  <!-- Daftar room turnamen berjudul + buat room baru. Host (wasit)
+       tidak bermain: menonton, bisa jeda game (maks 5 menit) dan kick
+       pemain. Game/mode terkunci sejak room dibuat. -->
+  <section id="screen-tournament-list" class="screen hidden">
+    <div class="gm-header">
+      <button id="btn-back-tournament-list" class="icon-btn" title="Kembali ke menu utama" aria-label="Kembali">←</button>
+      <div class="gm-title-box">
+        <h2>🏆 Turnamen</h2>
+        <p class="muted">Room berwasit — ikuti sebagai pemain, atau buat room sendiri dan jadi wasitnya.</p>
+      </div>
+    </div>
+    <div class="card">
+      <button id="btn-tournament-create" class="btn primary big">+ Buat Turnamen</button>
+      <button id="btn-tournament-v2" class="btn secondary">🏆 Turnamen v2 — Pendaftaran</button>
+      <div id="tournament-list" class="room-list"><p class="muted">Memuat…</p></div>
+      <button id="btn-tournament-refresh" class="btn ghost small">Refresh</button>
+    </div>
+  </section>
+
+  <section id="screen-tournament-create" class="screen hidden">
+    <div class="gm-header">
+      <button id="btn-back-tournament-create" class="icon-btn" title="Kembali ke daftar turnamen" aria-label="Kembali">←</button>
+      <div class="gm-title-box">
+        <h2>Buat Turnamen</h2>
+        <p class="muted">Kamu jadi wasit: menonton, bisa jeda &amp; kick. Game/mode terkunci setelah dibuat.</p>
+      </div>
+    </div>
+    <div class="card">
+      <label class="tournament-label" for="tournament-title">Judul turnamen</label>
+      <input id="tournament-title" class="tournament-input" maxlength="40" placeholder="cth: Piala UNO Jumat" autocomplete="off">
+      <div id="tournament-title-error" class="field-error"></div>
+      <span class="tournament-label">Game</span>
+      <div class="seg tournament-game-seg" id="tournament-game" role="tablist" aria-label="Game turnamen">
+        <button type="button" class="seg-btn active" data-game="uno" role="tab">UNO</button>
+        <button type="button" class="seg-btn" data-game="ludo" role="tab">Ludo</button>
+        <button type="button" class="seg-btn" data-game="chess" role="tab">Catur</button>
+        <button type="button" class="seg-btn" data-game="truth" role="tab">Truth</button>
+      </div>
+      <div id="tournament-mode-uno" class="tournament-mode">
+        <label class="extreme-toggle">
+          Mode UNO
+          <select id="tournament-uno-mode">
+            <option value="normal" selected>Normal</option>
+            <option value="hard">Hard</option>
+            <option value="chaos">Chaos</option>
+            <option value="hell">Hell</option>
+          </select>
+        </label>
+        <label class="extreme-toggle">
+          ∞ Unlimited
+          <input type="checkbox" id="tournament-uno-unlimited">
+        </label>
+      </div>
+      <div id="tournament-mode-ludo" class="tournament-mode hidden">
+        <label class="extreme-toggle">
+          Mode Ludo
+          <select id="tournament-ludo-mode">
+            <option value="normal" selected>Normal</option>
+            <option value="jahat">Jahat 😈</option>
+          </select>
+        </label>
+      </div>
+      <div id="tournament-mode-truth" class="tournament-mode hidden">
+        <div class="setting-row">
+          <span>Batas pertanyaan</span>
+          <select id="tournament-truth-total" title="Total pertanyaan dalam satu game">
+            <option value="">Otomatis</option>
+            <option value="8">8</option>
+            <option value="10">10</option>
+            <option value="12">12</option>
+            <option value="16">16</option>
+            <option value="20">20</option>
+            <option value="24">24</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <span>Mode Eksplisit</span>
+          <label class="switch" title="Soal khusus dewasa keluar acak; tombol ASK mati">
+            <input type="checkbox" id="tournament-truth-explicit">
+            <span class="track"></span>
+          </label>
+        </div>
+      </div>
+      <p id="tournament-mode-chess" class="muted hidden">Catur tidak punya mode — langsung main.</p>
+      <button id="btn-tournament-submit" class="btn primary big">Buat Room Turnamen</button>
+    </div>
+  </section>
+
+  <!-- ============ TURNAMEN v2 — PENDAFTARAN + ARSIP (Fase 1, 2026-11-25) ============ -->
+  <!-- Beda dengan turnamen v1 (room langsung main): v2 dibuka dengan
+       pendaftaran (slot + batas waktu + waitlist), hasil tiap game
+       dicatat server, dan turnamen selesai masuk arsip. Host dikenali
+       dari nickname (server tidak pernah mengirim uid ke klien). -->
+  <section id="screen-tournament-v2-list" class="screen hidden">
+    <div class="gm-header">
+      <button id="btn-back-t2-list" class="icon-btn" title="Kembali ke daftar turnamen" aria-label="Kembali">←</button>
+      <div class="gm-title-box">
+        <h2>🏆 Turnamen v2</h2>
+        <p class="muted">Daftar dulu, main nanti — hasil tercatat di arsip.</p>
+      </div>
+    </div>
+    <div class="card">
+      <button id="btn-t2-create" class="btn primary big">+ Buat Turnamen v2</button>
+      <button id="btn-t2-archive" class="btn secondary">📂 Arsip Turnamen</button>
+      <div id="t2-list" class="room-list"><p class="muted">Memuat…</p></div>
+      <button id="btn-t2-refresh" class="btn ghost small">Refresh</button>
+    </div>
+  </section>
+
+  <section id="screen-tournament-v2-create" class="screen hidden">
+    <div class="gm-header">
+      <button id="btn-back-t2-create" class="icon-btn" title="Kembali ke daftar turnamen v2" aria-label="Kembali">←</button>
+      <div class="gm-title-box">
+        <h2>Buat Turnamen v2</h2>
+        <p class="muted">Kamu jadi host: buka pendaftaran, tutup saat siap, lalu mulai turnamen.</p>
+      </div>
+    </div>
+    <div class="card">
+      <label class="tournament-label" for="t2-title">Judul turnamen</label>
+      <input id="t2-title" class="tournament-input" maxlength="40" placeholder="cth: Piala UNO Jumat" autocomplete="off">
+      <div id="t2-title-error" class="field-error"></div>
+      <span class="tournament-label">Game</span>
+      <div class="seg tournament-game-seg" id="t2-game" role="tablist" aria-label="Game turnamen">
+        <button type="button" class="seg-btn active" data-game="uno" role="tab">UNO</button>
+        <button type="button" class="seg-btn" data-game="ludo" role="tab">Ludo</button>
+        <button type="button" class="seg-btn" data-game="chess" role="tab">Catur</button>
+        <button type="button" class="seg-btn" data-game="truth" role="tab">Truth</button>
+      </div>
+      <div id="t2-mode-uno" class="tournament-mode">
+        <label class="extreme-toggle">
+          Mode UNO
+          <select id="t2-uno-mode">
+            <option value="normal" selected>Normal</option>
+            <option value="hard">Hard</option>
+            <option value="chaos">Chaos</option>
+            <option value="hell">Hell</option>
+          </select>
+        </label>
+        <label class="extreme-toggle">
+          ∞ Unlimited
+          <input type="checkbox" id="t2-uno-unlimited">
+        </label>
+      </div>
+      <div id="t2-mode-ludo" class="tournament-mode hidden">
+        <label class="extreme-toggle">
+          Mode Ludo
+          <select id="t2-ludo-mode">
+            <option value="normal" selected>Normal</option>
+            <option value="jahat">Jahat 😈</option>
+          </select>
+        </label>
+      </div>
+      <div id="t2-mode-truth" class="tournament-mode hidden">
+        <div class="setting-row">
+          <span>Batas pertanyaan</span>
+          <select id="t2-truth-total" title="Total pertanyaan dalam satu game">
+            <option value="">Otomatis</option>
+            <option value="8">8</option>
+            <option value="10">10</option>
+            <option value="12">12</option>
+            <option value="16">16</option>
+            <option value="20">20</option>
+            <option value="24">24</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <span>Mode Eksplisit</span>
+          <label class="switch" title="Soal khusus dewasa keluar acak; tombol ASK mati">
+            <input type="checkbox" id="t2-truth-explicit">
+            <span class="track"></span>
+          </label>
+        </div>
+      </div>
+      <p id="t2-mode-chess" class="muted hidden">Catur tidak punya mode — langsung main.</p>
+      <span class="tournament-label">Slot peserta</span>
+      <div class="seg" id="t2-slots" role="tablist" aria-label="Slot peserta"></div>
+      <label class="tournament-label" for="t2-registration">Batas pendaftaran</label>
+      <select id="t2-registration" class="tournament-input">
+        <option value="" selected>Host menutup manual</option>
+        <option value="30">30 menit</option>
+        <option value="60">1 jam</option>
+        <option value="180">3 jam</option>
+        <option value="720">12 jam</option>
+        <option value="1440">24 jam</option>
+      </select>
+      <button id="btn-t2-submit" class="btn primary big">Buat Turnamen v2</button>
+    </div>
+  </section>
+
+  <section id="screen-tournament-v2-detail" class="screen hidden">
+    <div class="gm-header">
+      <button id="btn-back-t2-detail" class="icon-btn" title="Kembali ke daftar turnamen v2" aria-label="Kembali">←</button>
+      <div class="gm-title-box">
+        <h2 id="t2-detail-title">Detail Turnamen</h2>
+        <p class="muted" id="t2-detail-subtitle">Memuat…</p>
+      </div>
+    </div>
+    <div class="card">
+      <div id="t2-detail-info" class="tournament-v2-info"></div>
+      <h4 class="picker-label">Peserta</h4>
+      <div id="t2-detail-registrants"><p class="muted">Memuat…</p></div>
+      <div id="t2-detail-matches"></div>
+      <div id="t2-detail-standings"></div>
+      <div id="t2-detail-actions" class="tournament-v2-actions"></div>
+      <button id="btn-t2-detail-refresh" class="btn ghost small">Refresh</button>
+    </div>
+  </section>
+
+  <section id="screen-tournament-archive" class="screen hidden">
+    <div class="gm-header">
+      <button id="btn-back-t2-archive" class="icon-btn" title="Kembali ke daftar turnamen v2" aria-label="Kembali">←</button>
+      <div class="gm-title-box">
+        <h2>📂 Arsip Turnamen</h2>
+        <p class="muted">Turnamen yang sudah selesai atau dibatalkan.</p>
+      </div>
+    </div>
+    <div class="card">
+      <div id="t2-archive-list" class="room-list"><p class="muted">Memuat…</p></div>
+      <button id="btn-t2-archive-refresh" class="btn ghost small">Refresh</button>
+    </div>
+  </section>
+
   <!-- ============ LOBBY ============ -->
   <section id="screen-lobby" class="screen hidden">
-    <div class="card">
+    <div class="card lobby-card">
       <h2>Lobby Room</h2>
       <div class="room-code-box">
-        <span class="muted">Kode room:</span>
+        <span class="muted">Room:</span>
+        <strong id="lobby-name" class="big-code">—</strong>
+        <span class="muted">Kode:</span>
         <strong id="lobby-code" class="big-code">------</strong>
-        <button id="btn-copy" class="btn ghost small">📋 Salin</button>
+        <button id="btn-copy" class="btn ghost small">Salin</button>
       </div>
+      <div id="lobby-ludo-mode-row" class="ludo-color-row hidden">
+        <div title="Normal: Ludo klasik tanpa block serangan. Jahat: 4 block merah di papan — Api, Racun, Petir, Es.">Mode Ludo</div>
+        <div class="seg" id="lobby-ludo-mode" role="tablist" aria-label="Mode Ludo">
+          <button type="button" class="seg-btn" data-mode="normal" role="tab">Normal</button>
+          <button type="button" class="seg-btn" data-mode="jahat" role="tab">Jahat 😈</button>
+        </div>
+        <div id="lobby-ludo-mode-note" class="muted hidden">Hanya leader yang bisa mengubah ini</div>
+      </div>
+      <p id="lobby-countdown" class="lobby-countdown hidden">Game mulai dalam <strong id="lobby-countdown-n">5</strong>…</p>
       <h3>Pemain (<span id="lobby-count">0</span>)</h3>
       <ul id="lobby-players" class="player-list"></ul>
+      <div id="ludo-color-row" class="ludo-color-row hidden">
+        <h3>Pilih warna zonamu</h3>
+        <div id="ludo-color-swatches" class="zone-swatches"></div>
+        <p id="ludo-color-hint" class="muted">Pilih warna dulu ya — tombol Siap Main aktif setelah kamu pilih warna.</p>
+      </div>
+      <div id="ludo-bot-row" class="ludo-color-row hidden">
+        <label class="extreme-toggle" title="Kalau dimatikan, kursi kosong tidak diisi bot — game Ludo baru mulai kalau sudah ada 4 pemain manusia.">
+          Isi kursi kosong dengan bot
+          <input type="checkbox" id="lobby-bot-fill" checked>
+        </label>
+        <p id="ludo-bot-hint" class="muted hidden">Bot dimatikan — game mulai kalau sudah ada minimal 2 pemain.</p>
+      </div>
+      <p id="lobby-min-players-hint" class="muted hidden">Minimal 2 pemain untuk mulai — ajak 1 teman lagi ya.</p>
+      <p id="lobby-leader-note" class="muted hidden">Kamu leader room ini — kick member bila perlu.</p>
+      <!-- Turnamen (Sensei 2026-11-21): panel wasit — hanya tampil
+           untuk wasit room turnamen. Destroy hanya di lobby. -->
+      <div id="tournament-ref-panel" class="tournament-ref-panel hidden">
+        <p class="tournament-ref-note">🏆 <strong id="tournament-ref-title">Turnamen</strong> — Kamu wasit room ini. Menonton saja, tidak bermain. Mode terkunci sejak room dibuat.</p>
+        <p class="muted">Selama game: jeda (maks 5 menit), kick pemain, dan lihat semua kartu UNO dari layar game.</p>
+        <button id="btn-destroy-tournament" class="btn danger small">Hancurkan Room</button>
+      </div>
+      <button id="btn-takeover" class="btn ghost small hidden">Ambil Alih Leader</button>
+      <button id="btn-invite-arona" class="btn ghost small hidden">✨ Undang Arona AI</button>
       <div id="lobby-extreme-row" class="extreme-row hidden">
         <label class="extreme-toggle" title="Normal: hanya +2 bisa ditumpuk, +4 tidak bisa dilawan. Hard: +2 bisa dieskalasi +4. Hell: aturan Hard + kartu Reverse Black & Null White">
-          🎛️ Mode UNO
+          Mode UNO
           <select id="lobby-mode">
             <option value="normal" selected>Normal</option>
             <option value="hard">Hard</option>
-            <option value="chaos">Chaos 🌀</option>
-            <option value="hell">Hell 🔥</option>
+            <option value="chaos">Chaos</option>
+            <option value="hell">Hell</option>
           </select>
         </label>
         <label class="extreme-toggle" title="Unlimited: game tidak berakhir saat ada yang habis — yang habis finis dan keluar, game lanjut sampai tersisa 1 pemain yang kalah">
           ∞ Unlimited
           <input type="checkbox" id="lobby-unlimited">
         </label>
-        <div id="lobby-extreme-note" class="muted hidden">Hanya host yang bisa mengubah ini</div>
+        <div id="lobby-extreme-note" class="muted hidden">Hanya leader yang bisa mengubah ini</div>
       </div>
       <div id="truth-rules-row" class="truth-rules hidden">
-        <h3>🎡 Set Aturan Truth</h3>
+        <h3>Set Aturan Truth</h3>
         <div class="setting-row">
           <span>Batas pertanyaan</span>
           <select id="truth-total" title="Total pertanyaan dalam satu game">
@@ -218,45 +967,170 @@
         </div>
         <p class="muted">Otomatis: 10 pertanyaan (room 2–5 pemain) · 16 pertanyaan (room 6–8 pemain).</p>
         <div class="setting-row">
-          <span>🔞 Mode Eksplisit</span>
+          <span>Mode Eksplisit</span>
           <label class="switch" title="Soal khusus dewasa keluar acak; tombol ASK mati">
             <input type="checkbox" id="truth-explicit">
             <span class="track"></span>
           </label>
         </div>
         <p class="muted">Mode Eksplisit: kartu khusus dewasa, tombol ASK dimatikan total.</p>
-        <div id="truth-rules-note" class="muted hidden">Hanya host yang bisa mengubah aturan</div>
+        <div id="truth-rules-note" class="muted hidden">Hanya leader yang bisa mengubah aturan</div>
       </div>
+      <!-- Siap Main + Keluar live in the fixed action bar below
+           (outside this section — the .screen fadein transform
+           re-anchors fixed descendants; see home-arona). -->
+    </div>
+    <button id="fab-chat" class="chat-fab" aria-label="Buka chat">
+      <svg><use href="#i-chat"/></svg>
+      <span id="fab-badge" class="fab-badge hidden"></span>
+    </button>
+    <div id="chat-panel" class="chat-panel hidden" role="dialog" aria-label="Chat room">
+      <div class="chat-panel-head">
+        <strong>Chat Room</strong>
+        <button class="icon-btn chat-eye" aria-label="Lihat penonton" title="Penonton">👁</button>
+        <button id="chat-close" class="icon-btn" aria-label="Tutup chat">×</button>
+      </div>
+      <div class="spectator-list"></div>
       <div id="chat-box" class="chat-box"></div>
       <div class="chat-row">
         <input id="chat-input" maxlength="200" placeholder="Tulis chat…" autocomplete="off">
         <button id="btn-chat" class="btn secondary">Kirim</button>
       </div>
-      <div class="row">
-        <button id="btn-start" class="btn primary big">▶️ Mulai Main</button>
-        <button id="btn-leave-lobby" class="btn danger">Keluar</button>
-      </div>
     </div>
   </section>
+
+  <!-- Lobby action bar (Sensei 2026-11-19): Siap Main stays pinned
+       to the bottom of the lobby screen. Fixed, OUTSIDE #screen-lobby
+       (the .screen fadein transform re-anchors fixed descendants);
+       showScreen toggles it. The "Keluar" label is pinned by
+       test/logout_settings.test.js — keep it exact. -->
+  <div id="lobby-action-bar" class="lobby-action-bar hidden">
+    <div class="lobby-action-inner">
+      <!-- Voice chat (Sensei 2026-11-19): big mic button next to Siap
+           Main. Hidden when the server disables voice (VOICE_ENABLED=0)
+           or before the welcome arrives; syncVoiceUI owns its state. -->
+      <button id="btn-voice" class="mic-btn hidden" type="button" aria-pressed="false" aria-label="Mic">
+        <svg class="mic-ico" aria-hidden="true"><use href="#i-mic-off"/></svg>
+        <span class="mic-text"><span class="mic-label">Mic mati</span><span class="mic-sub">Ketuk untuk bicara</span></span>
+      </button>
+      <button id="btn-ready" class="btn primary big">Siap Main ✓</button>
+      <button id="btn-leave-lobby" class="btn danger">Keluar</button>
+    </div>
+  </div>
+
+  <!-- Lobby Arona companion (Sensei 2026-11-19): same pattern as
+       home-arona — fixed, outside the animated section, bottom-RIGHT
+       stacked above the chat FAB (bottom-left covered the
+       left-aligned "Undang Arona AI" button on phones).
+       The img has NO width/height attributes — CSS locks the size. -->
+  <div id="lobby-arona" class="lobby-arona hidden">
+    <button id="lobby-arona-btn" class="lobby-arona-btn" type="button" aria-label="Sapa Arona">
+      <img class="lobby-arona-img" src="assets/arona.gif" alt="Arona">
+    </button>
+    <div id="lobby-arona-bubble" class="lobby-arona-bubble hidden" role="status"></div>
+  </div>
+
+  <!-- Turnamen (Sensei 2026-11-21): elemen wasit + jeda. Fixed di LUAR
+       section (pola yang sama dengan lobby-arona — .screen fadein
+       me-re-anchor turunan fixed); showScreen + syncTournamentUI yang
+       mengatur tampil/sembunyinya.
+       - #pause-banner: tampil di layar game saat wasit menjeda (semua
+         pemain + wasit melihatnya); hitung mundur ke auto-resume.
+       - #ref-action-bar: tombol wasit di layar game (Jeda/Lanjut +
+         daftar pemain untuk kick). Hanya untuk wasit.
+       - #ref-sheet-*: daftar pemain + tombol Kick per pemain. -->
+  <div id="pause-banner" class="pause-banner hidden" role="status">
+    <span class="pause-banner-text">⏸ Game dijeda wasit — lanjut otomatis dalam <strong id="pause-countdown">5:00</strong></span>
+    <button id="btn-pause-resume" class="btn primary small hidden" type="button">Lanjutkan</button>
+  </div>
+  <div id="ref-action-bar" class="ref-action-bar hidden">
+    <div class="ref-action-inner">
+      <button id="btn-ref-pause" class="btn secondary" type="button">⏸ Jeda Game</button>
+      <button id="btn-ref-players" class="btn secondary" type="button">👥 Pemain</button>
+    </div>
+  </div>
+  <div id="ref-sheet-backdrop" class="voice-sheet-backdrop hidden">
+    <div id="ref-sheet" class="voice-sheet" role="dialog" aria-label="Pemain turnamen">
+      <div class="voice-sheet-head">
+        <strong>Pemain Turnamen</strong>
+        <span class="muted">Ketuk Kick untuk mengeluarkan pemain (kartu kembali ke deck / pion dikosongkan).</span>
+      </div>
+      <div id="ref-player-list" class="ref-player-list"></div>
+      <button id="ref-sheet-close" class="btn ghost" type="button">Tutup</button>
+    </div>
+  </div>
+
+  <!-- Voice chat (Sensei 2026-11-19, staging trial): all fixed elements
+       live OUTSIDE the animated sections (same pattern as lobby-arona)
+       so the .screen fadein transform never re-anchors them.
+       - #voice-mic-fab: the in-game mic button (lobby uses #btn-voice
+         in the action bar instead). showScreen toggles it on game
+         screens; syncVoiceUI owns its on/off state.
+       - #voice-sheet-*: bottom sheet when tapping another player's
+         seat — local mute only in v1 (no leader force-close).
+       - #voice-ear-hint: shown once when the mic is first turned on.
+       - #voice-audio: remote <audio> elements land here (off-screen,
+         never display:none — some browsers refuse to play hidden audio). -->
+  <button id="voice-mic-fab" class="voice-mic-fab hidden" type="button" aria-label="Mic" aria-pressed="false" title="Mic">
+    <svg aria-hidden="true"><use href="#i-mic-off"/></svg>
+  </button>
+  <div id="voice-ear-hint" class="voice-ear-hint hidden" role="status">
+    <svg aria-hidden="true"><use href="#i-headphone"/></svg>
+    <span>Pakai earphone biar tidak bergema ya~</span>
+    <button id="voice-ear-hint-close" class="voice-ear-hint-close" type="button" aria-label="Tutup hint earphone">×</button>
+  </div>
+  <div id="voice-sheet-backdrop" class="voice-sheet-backdrop hidden">
+    <div id="voice-sheet" class="voice-sheet" role="dialog" aria-label="Opsi voice pemain">
+      <div class="voice-sheet-head">
+        <span id="voice-sheet-avatar" class="voice-sheet-avatar"></span>
+        <div class="voice-sheet-who">
+          <strong id="voice-sheet-name">—</strong>
+          <span id="voice-sheet-status" class="muted">—</span>
+        </div>
+      </div>
+      <button id="voice-sheet-mute" class="sheet-opt" type="button">
+        <svg aria-hidden="true"><use href="#i-vol-off"/></svg>
+        <span><span id="voice-sheet-mute-label">Bisukan (hanya di HP saya)</span><span id="voice-sheet-mute-sub" class="sheet-opt-sub">Saya tidak dengar dia; pemain lain tetap dengar</span></span>
+      </button>
+      <button id="voice-sheet-close" class="btn ghost" type="button">Tutup</button>
+    </div>
+  </div>
+  <div id="voice-audio" class="voice-audio" aria-hidden="true"></div>
 
   <!-- ============ CHESS ============ -->
   <section id="screen-chess" class="screen hidden">
     <div class="game-bar">
-      <div>
-        <strong id="chess-opponent">Lawan</strong>
+      <span id="chess-me"></span>
+      <div class="game-bar-mid">
+        <span class="chess-vs">vs</span>
         <span id="chess-turn" class="turn-badge"></span>
+        <div id="chess-timer" class="timer">--</div>
       </div>
-      <div id="chess-timer" class="timer">⏱️ 60</div>
+      <span id="chess-opponent"></span>
     </div>
     <div id="chess-status" class="status-line"></div>
-    <div id="board" class="board"></div>
-    <div class="row">
-      <button id="btn-resign" class="btn danger small">🏳️ Menyerah</button>
-      <button id="btn-leavegame-chess" class="btn ghost small">Keluar Game</button>
-      <button id="btn-leave-chess" class="btn ghost small">Keluar Room</button>
+    <div id="chess-matebar" class="matebar hidden">
+      <span>♔ <strong>Skakmat!</strong></span>
+      <button id="btn-mate-ok" class="btn primary small">Lihat Hasil</button>
     </div>
-    <div class="card chat-card">
-      <div id="chat-box-chess" class="chat-box small"></div>
+    <div id="board" class="board"></div>
+    <div class="row arena-actions">
+      <button id="btn-resign" class="btn danger small">Menyerah</button>
+      <button id="btn-leavegame-chess" class="btn ghost small">Keluar Game</button>
+    </div>
+    <div id="chess-log" class="chess-log" aria-label="Log langkah"></div>
+    <button id="fab-chat-chess" class="chat-fab" aria-label="Buka chat">
+      <svg><use href="#i-chat"/></svg>
+      <span id="fab-badge-chess" class="fab-badge hidden"></span>
+    </button>
+    <div id="chat-panel-chess" class="chat-panel hidden" role="dialog" aria-label="Chat">
+      <div class="chat-panel-head">
+        <strong>Chat</strong>
+        <button class="icon-btn chat-eye" aria-label="Lihat penonton" title="Penonton">👁</button>
+        <button id="chat-close-chess" class="icon-btn" aria-label="Tutup chat">×</button>
+      </div>
+      <div class="spectator-list"></div>
+      <div id="chat-box-chess" class="chat-box"></div>
       <div class="chat-row">
         <input id="chat-input-chess" maxlength="200" placeholder="Chat…" autocomplete="off">
         <button id="btn-chat-chess" class="btn secondary small">Kirim</button>
@@ -267,11 +1141,11 @@
   <!-- ============ UNO ============ -->
   <section id="screen-uno" class="screen hidden">
     <div class="game-bar">
-      <div><strong>🃏 UNO</strong> <span id="uno-mode-badge" class="extreme-badge hidden">HARD</span></div>
+      <div><strong>UNO</strong> <span id="uno-mode-badge" class="extreme-badge hidden">HARD</span></div>
       <div class="game-bar-right">
-        <button id="btn-sound" class="btn ghost small" title="Suara nyala/mati">🔊</button>
-        <div id="uno-play-meta" class="timer">🕐 00:00 · 🔄 Turn 1</div>
-        <div id="uno-timer" class="timer">⏱️ 60</div>
+        <button id="btn-sound" class="btn ghost small" title="Suara nyala/mati">ON</button>
+        <div id="uno-play-meta" class="timer">Turn 1</div>
+        <div id="uno-timer" class="timer">--</div>
       </div>
     </div>
     <div id="uno-status" class="status-line"></div>
@@ -288,45 +1162,66 @@
     </div>
     <div class="uno-actions">
       <div class="uno-actions-left">
-        <button id="btn-uno-say" class="btn warning">📢 UNO!</button>
-        <button id="btn-uno-pass" class="btn secondary hidden">⏭️ Lewati</button>
+        <button id="btn-uno-say" class="btn warning">UNO!</button>
+        <button id="btn-uno-pass" class="btn secondary hidden">Lewati</button>
       </div>
+      <div id="emote-strip" class="emote-strip" aria-label="Kirim emote"></div>
       <div id="deck-hint" class="deck-hint hidden">‹ draw di sini</div>
       <div id="uno-deck" class="uno-card deck" title="Ambil kartu"><div class="unologo"><span>UNO</span></div><small id="deck-count"></small></div>
     </div>
-    <h3>Kartumu (<span id="hand-count">0</span>)</h3>
+    <h3 class="hand-title"><span id="hand-title-text">Kartumu</span> (<span id="hand-count">0</span>)</h3>
     <div id="uno-hand" class="uno-hand"></div>
-    <div class="card chat-card">
-      <div id="chat-box-uno" class="chat-box small"></div>
+    <div class="row arena-actions">
+      <button id="btn-leavegame-uno" class="btn ghost small">Keluar Game</button>
+      <button id="btn-surrender-uno" class="btn danger small">Menyerah</button>
+    </div>
+    <button id="fab-chat-uno" class="chat-fab" aria-label="Buka chat">
+      <svg><use href="#i-chat"/></svg>
+      <span id="fab-badge-uno" class="fab-badge hidden"></span>
+    </button>
+    <div id="chat-panel-uno" class="chat-panel hidden" role="dialog" aria-label="Chat">
+      <div class="chat-panel-head">
+        <strong>Chat</strong>
+        <button class="icon-btn chat-eye" aria-label="Lihat penonton" title="Penonton">👁</button>
+        <button id="chat-close-uno" class="icon-btn" aria-label="Tutup chat">×</button>
+      </div>
+      <div class="spectator-list"></div>
+      <div id="chat-box-uno" class="chat-box"></div>
       <div class="chat-row">
         <input id="chat-input-uno" maxlength="200" placeholder="Chat…" autocomplete="off">
         <button id="btn-chat-uno" class="btn secondary small">Kirim</button>
       </div>
-    </div>
-    <div class="row">
-      <button id="btn-leavegame-uno" class="btn ghost small">Keluar Game</button>
-      <button id="btn-leave-uno" class="btn ghost small">Keluar Room</button>
     </div>
   </section>
 
   <!-- ============ TRUTH OR TRUTH ============ -->
   <section id="screen-truth" class="screen hidden">
     <div class="game-bar">
-      <div><strong>🎡 Truth or Truth</strong> <span id="truth-round" class="turn-badge"></span></div>
+      <div><strong>Truth or Truth</strong> <span id="truth-round" class="turn-badge"></span></div>
       <div class="game-bar-right">
-        <div id="truth-timer" class="timer">⏱️ --</div>
+        <div id="truth-timer" class="timer">--</div>
         <button id="btn-leavegame-truth" class="btn ghost small">Keluar Game</button>
-        <button id="btn-leave-truth" class="btn ghost small">Keluar</button>
+        <button id="btn-surrender-truth" class="btn danger small">Menyerah</button>
       </div>
     </div>
-    <div id="truth-banner" class="truth-banner">🎡 Rodanya berputar…</div>
+    <div id="truth-banner" class="truth-banner">Rodanya berputar…</div>
     <div class="truth-wheel-wrap">
       <div id="truth-disc" class="truth-disc"><span class="wheel-needle"></span></div>
       <div id="truth-ring"></div>
     </div>
     <div id="truth-panel" class="card truth-panel"></div>
-    <div class="card chat-card">
-      <div id="chat-box-truth" class="chat-box small"></div>
+    <button id="fab-chat-truth" class="chat-fab" aria-label="Buka chat">
+      <svg><use href="#i-chat"/></svg>
+      <span id="fab-badge-truth" class="fab-badge hidden"></span>
+    </button>
+    <div id="chat-panel-truth" class="chat-panel hidden" role="dialog" aria-label="Chat">
+      <div class="chat-panel-head">
+        <strong>Chat</strong>
+        <button class="icon-btn chat-eye" aria-label="Lihat penonton" title="Penonton">👁</button>
+        <button id="chat-close-truth" class="icon-btn" aria-label="Tutup chat">×</button>
+      </div>
+      <div class="spectator-list"></div>
+      <div id="chat-box-truth" class="chat-box"></div>
       <div class="chat-row">
         <input id="chat-input-truth" maxlength="200" placeholder="Chat…" autocomplete="off">
         <button id="btn-chat-truth" class="btn secondary small">Kirim</button>
@@ -338,38 +1233,74 @@
   <!-- ============ LUDO JAHAT ============ -->
   <section id="screen-ludo" class="screen hidden">
     <div class="game-bar">
-      <div><strong>🎲 Ludo Jahat</strong> <span id="ludo-turn-badge" class="turn-badge"></span></div>
+      <div><strong>Ludo Jahat</strong> <span id="ludo-mode-badge" class="ludo-mode-badge">Normal</span> <span id="ludo-turn-badge" class="turn-badge"></span></div>
       <div class="game-bar-right">
-        <div id="ludo-timer" class="timer">⏱️ --</div>
-        <button id="btn-leave-ludo" class="btn ghost small">Keluar Room</button>
+        <div id="ludo-timer" class="timer">--</div>
+        <button id="btn-leavegame-ludo" class="btn ghost small">Keluar Game</button>
+        <button id="btn-surrender-ludo" class="btn danger small">Menyerah</button>
       </div>
     </div>
-    <div id="ludo-announce" class="ludo-announce hidden"></div>
-    <div class="ludo-wrap">
-      <div id="ludo-board" class="ludo-board"></div>
-      <div id="ludo-prompt" class="ludo-prompt hidden"></div>
+    <div class="ludo-main">
+      <div class="ludo-side">
+        <div class="card ludo-info-card">
+          <h3 class="card-title" id="ludo-cards-title">🃏 Kartu</h3>
+          <div id="ludo-info" class="ludo-info"></div>
+        </div>
+        <div class="card ludo-log-card">
+          <h3 class="card-title">Log Permainan</h3>
+          <div id="ludo-log" class="ludo-log"></div>
+        </div>
+      </div>
+      <div class="ludo-stage">
+        <div class="ludo-wrap">
+          <div id="ludo-board" class="ludo-board"></div>
+        </div>
+        <div id="ludo-status" class="ludo-status muted"></div>
+        <div id="ludo-effects" class="ludo-effects muted"></div>
+        <div id="ludo-attack-picker" class="ludo-attack-picker hidden"></div>
+        <div class="ludo-emote-row">
+          <div id="ludo-quick-emotes" class="ludo-quick-emotes" aria-label="Kirim stiker cepat"></div>
+          <button id="btn-ludo-attack-pass" class="btn ghost small hidden" title="Lewati serangan — serangan hangus">Lewati serangan</button>
+          <button id="btn-ludo-next" class="btn" title="Lanjut ke pemain berikutnya">Next →<span id="ludo-next-timer" class="next-timer-badge hidden"></span></button>
+        </div>
+      </div>
     </div>
-    <div id="ludo-status" class="ludo-status muted"></div>
-    <div id="ludo-actions" class="ludo-actions"></div>
-    <div class="card">
-      <h3 class="card-title">🃏 Kartu Kamu <span id="ludo-deck" class="muted"></span></h3>
-      <div id="ludo-hand" class="ludo-hand"></div>
-      <p class="muted">Klik kartu untuk melihat penjelasannya. Kartu attack dipakai langsung saat didapat; kartu defense hanya aktif saat kamu diserang.</p>
+    <button id="fab-chat-ludo" class="chat-fab" aria-label="Buka chat">
+      <svg><use href="#i-chat"/></svg>
+      <span id="fab-badge-ludo" class="fab-badge hidden"></span>
+    </button>
+    <div id="chat-panel-ludo" class="chat-panel hidden" role="dialog" aria-label="Chat">
+      <div class="chat-panel-head">
+        <strong>Chat</strong>
+        <button class="icon-btn chat-eye" aria-label="Lihat penonton" title="Penonton">👁</button>
+        <button id="chat-close-ludo" class="icon-btn" aria-label="Tutup chat">×</button>
+      </div>
+      <div class="spectator-list"></div>
+      <div id="chat-box-ludo" class="chat-box"></div>
+      <div class="chat-row">
+        <input id="chat-input-ludo" maxlength="200" placeholder="Chat…" autocomplete="off">
+        <button id="btn-chat-ludo" class="btn secondary small">Kirim</button>
+      </div>
     </div>
-    <div class="card">
-      <h3 class="card-title">📜 Log Permainan</h3>
-      <div id="ludo-log" class="ludo-log"></div>
+    <div id="ludo-card-modal" class="ludo-card-modal hidden" role="dialog" aria-label="Kartu Ludo">
+      <div id="ludo-card-modal-box" class="ludo-card-modal-box"></div>
     </div>
-    <div id="ludo-card-bubble" class="ludo-bubble hidden"></div>
   </section>
 
 </div>
 
 <!-- ============ TAB BAR ============ -->
 <nav id="tabbar">
-  <button class="tab active" data-tab="home"><span class="tab-ic">🏠</span><span class="tab-label">Home</span></button>
-  <button class="tab" data-tab="profile"><span class="tab-ic">👤</span><span class="tab-label">ME</span></button>
-  <button class="tab" data-tab="settings"><span class="tab-ic">⚙️</span><span class="tab-label">Settings</span></button>
+  <span class="tabbar-logo"><svg class="logo-mark"><use href="#i-logo"/></svg>MABAR<em>.io</em></span>
+  <button class="tab active" data-tab="home"><svg class="tab-ic"><use href="#i-home"/></svg><span class="tab-label">Home</span></button>
+  <button class="tab" data-tab="profile"><svg class="tab-ic"><use href="#i-user"/></svg><span class="tab-label">ME</span></button>
+  <button class="tab" data-tab="settings"><svg class="tab-ic"><use href="#i-gear"/></svg><span class="tab-label">Settings</span></button>
+  <!-- v39: chip akun di nav atas laptop — #app-header disembunyikan di
+       desktop, jadi tanpa chip ini pengguna laptop tidak bisa login
+       dari dalam aplikasi. Hanya tampil ≥1024px (lihat style.css). -->
+  <button id="hdr-account-desk" class="hdr-account tab-account" title="Akun Google">Google</button>
+  <!-- Inbox (2026-11-07, Sensei): tombol yang sama di nav atas laptop. -->
+  <button id="hdr-inbox-desk" class="hdr-inbox tab-inbox" title="Kotak Masuk">📬<span class="inbox-badge hidden">0</span></button>
 </nav>
 
 <!-- ============ MODAL ============ -->
@@ -381,40 +1312,111 @@
   </div>
 </div>
 
-<!-- ============ NICKNAME GATE ============ -->
-<div id="nick-modal" class="modal hidden">
-  <div class="modal-box">
-    <h2>Nickname kamu</h2>
-    <p class="muted">Nama ini yang tampil di room. Tersimpan di perangkat ini, bisa diubah lagi di tab Profile 👤.</p>
-    <input id="nick-input" maxlength="16" placeholder="cth: Noir" autocomplete="off">
-    <div id="nick-modal-error" class="field-error"></div>
+<!-- ============ PICKER MODAL (v40, Sensei 7 Nov 15:14-15:15) ============ -->
+<!-- Ganti avatar/bingkai ala "Ganti Bingkai Avatar" HoYoLAB: preview
+     besar di atas, grid kartu kotak di bawah, detail item + Simpan.
+     Dibuka lewat menu klik-avatar di layar Me (bukan lagi inline).
+     Tutup tanpa Simpan = batal (staged di-reset). -->
+<div id="picker-modal" class="modal hidden">
+  <div class="modal-box picker-box">
+    <div class="picker-head">
+      <button id="btn-picker-back" class="icon-btn" title="Kembali" aria-label="Kembali">←</button>
+      <h2 id="picker-title">Ganti Avatar</h2>
+      <button id="btn-picker-close" class="icon-btn" title="Tutup" aria-label="Tutup">✕</button>
+    </div>
+    <div id="picker-preview" class="picker-preview" aria-live="polite"></div>
+    <p id="picker-detail" class="picker-detail muted"></p>
+    <div id="picker-body">
+      <div id="avatar-picker" class="avatar-picker"></div>
+      <div id="frame-picker" class="avatar-picker hidden"></div>
+    </div>
+    <div class="picker-foot">
+      <button id="btn-save-avatar" class="btn primary picker-save-btn" disabled>💾 Simpan Avatar</button>
+      <button id="btn-save-frame" class="btn primary picker-save-btn hidden" disabled>💾 Simpan Bingkai</button>
+    </div>
+    <div id="picker-msg" class="field-error"></div>
+  </div>
+</div>
+
+<!-- ============ EDIT PROFIL (Sensei 2026-11-10) ============ -->
+<!-- Satu menu edit: warna nama + gelar + nickname + bio — dibuka dari
+     icon pensil di baris nama Me. Isi PINDAH dari tab Profil (ID dan
+     handler sama, jadi aturan simpan + cooldown per-field tidak berubah);
+     tab Profil hanya menampilkan, tidak lagi mengedit. -->
+<div id="profile-edit-modal" class="modal hidden">
+  <div class="modal-box profile-edit">
+    <h2>Ubah Profil</h2>
+    <div id="profile-edit-body">
+        <!-- Fase 6 (2026-11-07): warna nama + gelar — GRATIS, level /
+             achievement-gated, tampil ke pemain lain (server-side,
+             allowlist saja). Hanya untuk pemain login; tamu melihat
+             ajakan login, alur main tamu tidak berubah. -->
+        <div id="skin-box" class="hidden">
+          <h4 class="picker-label">🎨 Warna Nama</h4>
+          <div id="name-color-row" class="skin-row"></div>
+          <h4 class="picker-label">👑 Gelar</h4>
+          <div id="title-row" class="skin-row"></div>
+          <p id="skin-status" class="muted daily-status"></p>
+        </div>
+        <p id="skin-guest-note" class="muted hidden">Masuk dengan Google untuk memakai warna nama &amp; gelar — gratis, terbuka lewat level &amp; achievement.</p>
+        <label for="profile-nick-input">Nickname</label>
+        <div class="edit-nick-row">
+          <input id="profile-nick-input" maxlength="8" placeholder="Nickname kamu" autocomplete="off">
+          <button id="btn-profile-save-nick" class="btn primary small">Simpan</button>
+        </div>
+        <div id="profile-nick-msg" class="field-error"></div>
+        <div class="bio-head">
+          <label for="profile-bio">Tentang Ku</label>
+          <button id="btn-bio-edit" class="icon-btn" title="Ubah bio" aria-label="Ubah bio">✏️</button>
+        </div>
+        <textarea id="profile-bio" maxlength="120" rows="3" placeholder="Ceritakan sedikit tentang kamu…" disabled></textarea>
+        <div id="profile-bio-msg" class="field-error"></div>
+        <div class="row modal-row hidden" id="bio-actions">
+          <button id="btn-bio-save" class="btn primary small">Simpan Bio</button>
+        </div>
+    </div>
     <div class="row modal-row">
-      <button id="btn-nick-cancel" class="btn ghost">Batal</button>
-      <button id="btn-nick-save" class="btn primary">Simpan &amp; Main</button>
+      <button id="btn-profile-edit-close" class="btn primary">Selesai</button>
     </div>
   </div>
 </div>
 
-<!-- ============ DECISION PANEL (Misi 9) ============ -->
-<div id="decision-panel" class="modal hidden">
-  <div class="modal-box decision">
-    <h2>🏁 Game Selesai!</h2>
-    <div id="decision-scroll">
-      <div id="decision-result"></div>
-      <p class="muted">Game berikutnya mulai setelah <strong>semua pemain sesi ini</strong> memutuskan.<br>
-      Sisa waktu: <strong id="decision-countdown">60</strong> detik</p>
-      <div id="decision-roster" class="decision-list"></div>
-      <div id="decision-spectators" class="decision-list"></div>
-    </div>
-    <div id="decision-actions" class="row modal-row"></div>
-  </div>
-</div>
-
-<div id="spectate-badge" class="spectate-badge hidden">👀 Kamu sedang <strong>menonton</strong> game ini — kamu bisa ikut game berikutnya lewat panel keputusan!</div>
+<div id="spectate-badge" class="spectate-badge hidden">Kamu sedang <strong>menonton</strong> game ini 👀 <button id="btn-spectate-exit" class="btn small" type="button">Keluar</button></div>
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="firebase-config.js"></script>
-<script src="app.js"></script>
+<!-- ============ LOGIN LOADING LOCK (Sensei, 2026-11-08) ============ -->
+<!-- Full-screen lock shown right after a successful Google sign-in,
+     until the account is loaded and the profile is shown. While it is
+     visible nothing behind it can be tapped or clicked. It always
+     hides: on welcome with account, on login failure/cancel, and on a
+     10s timeout fallback — never stuck. 2026-11-09: while the login
+     retry backoff is still running the timeout re-arms (max 3x); once
+     the budget is spent the lock turns into a "Coba lagi" button
+     instead of silently landing as a guest. -->
+<div id="login-loading" class="login-loading hidden">
+  <div class="login-loading-card">
+    <div class="login-loading-spinner"></div>
+    <p class="login-loading-text">Memuat profil…</p>
+    <p class="login-loading-sub">Mohon tunggu sebentar</p>
+    <button id="login-retry" class="btn primary hidden" type="button" style="margin-top:16px">Coba lagi</button>
+  </div>
+</div>
+
+<!-- Firebase Auth SDK (compat, pinned 10.14.1 — login WAJIB Opsi A).
+     No npm install: CDN only. If it fails to load, the login gate
+     shows its error state.
+     /__/firebase/init.js (v39) auto-initialises the app with the real
+     project config served by Firebase Hosting itself — no credentials
+     in the repo (AGENTS.md §5). Without it, firebase-config.js still
+     carries only the WS-endpoint routing + placeholder values. -->
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="/__/firebase/init.js"></script>
+<script src="firebase-config.js?v=20"></script>
+<script src="backguard.js?v=1"></script>
+<script src="voice.js?v=1"></script>
+<script src="app.js?v=106"></script>
+<script src="ui-shell.js?v=22"></script>
 </body>
 </html>

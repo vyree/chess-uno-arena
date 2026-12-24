@@ -1,0 +1,33 @@
+# Render Blueprint — MABAR.io server (migrasi dari Fly.io, 2026-12-24)
+# Secret values are set in the Render dashboard only (sync: false).
+services:
+  - type: web
+    name: mabar-io
+    runtime: docker
+    region: singapore
+    plan: free
+    branch: prod-bugfixes
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: false
+    envVars:
+      - key: FIREBASE_PROJECT_ID
+        value: fir-pro2-d77c3
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false
+      - key: AI_TOKEN
+        sync: false
+      - key: AI_LLM_URL
+        sync: false
+      - key: AI_LLM_MODEL
+        sync: false
+      - key: AI_LLM_KEY
+        sync: false
+      - key: AI_LLM_FALLBACK_URL
+        sync: false
+      - key: AI_LLM_FALLBACK_MODEL
+        sync: false
+      - key: AI_LLM_FALLBACK_KEY
+        sync: false

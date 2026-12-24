@@ -48,7 +48,11 @@ function createVerifier(projectId, opts) {
     return certs;
   }
 
-  // Resolves to { uid } for a genuine token; rejects with a coded Error.
+  // Resolves to { uid, name, email } for a genuine token; rejects
+  // with a coded Error. name/email are the VERIFIED Google claims
+  // (Sensei 2026-11-08: a new account's nickname comes from these,
+  // never from anything the client sends) — null when the token
+  // carries no display name / email.
   async function verify(idToken) {
     const fail = (msg) => { throw new Error(msg); };
     if (typeof idToken !== 'string' || idToken.length > 8192) fail('token tidak valid');
@@ -79,7 +83,11 @@ function createVerifier(projectId, opts) {
     if (payload.aud !== projectId) fail('audiens token salah');
     if (!payload.exp || payload.exp < now - CLOCK_SKEW_S) fail('token kedaluwarsa');
     if (!payload.sub || typeof payload.sub !== 'string') fail('token tidak valid');
-    return { uid: payload.sub };
+    return {
+      uid: payload.sub,
+      name: typeof payload.name === 'string' && payload.name ? payload.name : null,
+      email: typeof payload.email === 'string' && payload.email ? payload.email : null,
+    };
   }
 
   return { verify };

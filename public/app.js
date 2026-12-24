@@ -3,15 +3,31 @@
 
 const S = {
   ws: null, playerId: null, nickname: '', game: 'chess',
-  roomCode: null, players: [], hostId: null,
+  roomCode: null, players: [], leaderId: null,
+  screen: 'screen-landing', // current screen id (set by showScreen; voice UI reads it)
+  voiceEnabled: true, // Voice chat (Sensei 2026-11-19): server flag from welcome (VOICE_ENABLED env, default ON)
+  myReady: false, countdownEndsAt: null, // Opsi B: dealer countdown
+  zoneColor: null, // 2026-11-06: my lobby zone color (Ludo, Sensei)
   chess: null, uno: null, unoMeta: {}, truth: null,
   selected: null, legalMoves: [],
   saidUnoArmed: false, deadline: null, helloSent: false,
   welcomed: false, queue: [], // Misi 4B: outbound queue gated on 'welcome'
   lastFrameAt: 0, lastPingAt: 0, // Bug 1 fix B: heartbeat bookkeeping
-  spectating: false, decision: null, lastResult: '', // Misi 9
-  authMode: false, // login PARKED (Sensei, 2026-10-21): nickname-only, local progress
+  spectating: false, resultsOpen: false, pendingLobby: null, ngintip: false, // 2026-11-06: results -> confirm -> lobby; ngintip = watching via the Ngintip menu
+  referee: false, isTournament: false, tournamentTitle: null, // Turnamen (Sensei 2026-11-21): wasit room turnamen — menonton + jeda/kick; bukan pemain
+  t2List: null, t2Archive: null, t2Detail: null, t2DetailId: null, t2DetailFrom: 'list', // Turnamen v2 (Fase 1, 2026-11-25): pendaftaran + arsip — daftar/detail/arsip dari server; t2DetailFrom = 'list' | 'archive' (tombol kembali)
+  t2History: null, _t2HistAt: 0, // Turnamen v2: riwayat turnamen saya (cache + throttle 1 menit, pola leaderboard)
+  paused: false, pauseEndsAt: null, // Turnamen Fase 2: jeda wasit (maks 5 menit, lalu auto-resume)
+  account: null, loggedIn: false, // Login WAJIB (Opsi A, Sensei 2026-11-19) — akun server (Coin/koleksi); tidak ada lagi tamu
+  accountUpdatedAt: null, profileAwaiting: false, // Profile sync (2026-11-07): newest applied account version + whether a set_profile still waits for its account reply
+  leaderboard: null, // Fase 5: ranking mingguan dari server (nickname + level + XP mingguan)
+  inbox: null, inboxOpen: false, // Inbox (2026-11-07, Sensei): pesan developer + hadiah gratis
+  maintenance: null, // Maintenance (2026-11-07, Sensei): last public state from GET /maintenance or WS
+  maintenanceInfo: null, // Last maintenance notice pushed over WS; set only while the server rejects us
   fbUser: null, profileNickname: null,
+  _authResolved: false, _authWaiters: null, // 2026-11-10: first Firebase Auth resolution; the rejoin waits for it (see waitForAuth)
+  _rejoinPending: false, _rejoinRetried: false, // 2026-11-10: a rejoin in flight + its one token retry (see retryRejoinOnce)
+  clientLogs: [], // 2026-11-06 (Fase 1): outbound client log queue
 };
 
 const PIECES = {
@@ -33,12 +49,15 @@ function toast(msg, ms) {
 // The MABAR.io shell (header + tab bar) frames the three tab screens;
 // game-flow screens (menu, lobby, arenas) run chrome-less and full-bleed.
 const TAB_SCREENS = { 'screen-landing': 'home', 'screen-profile': 'profile', 'screen-settings': 'settings' };
-const TAB_TITLES = { home: 'Beranda', profile: 'Profile', settings: 'Settings' };
+const TAB_TITLES = { home: '', profile: '', settings: '' };
 
 function showScreen(id) {
+  S.screen = id;
   for (const s of document.querySelectorAll('.screen')) s.classList.add('hidden');
   $(id).classList.remove('hidden');
-  window.scrollTo(0, 0);
+  // No auto-scroll (Sensei 2026-11-10): switching screens must not yank the page.
+  if (id === 'screen-uno') layoutEmoteStrip();
+  else closeEmotePopup();
   const tab = TAB_SCREENS[id];
   document.body.classList.toggle('on-tabs', !!tab);
   if (tab) {
@@ -48,13 +67,86 @@ function showScreen(id) {
     if (id === 'screen-profile') renderProfile();
     if (id === 'screen-settings') syncSettings();
   }
+  // Home interaktif: refresh the status strip when home shows, and
+  // show the floating Arona companion only on home.
+  if (id === 'screen-landing') renderHomeStatus();
+  const homeArona = $('home-arona');
+  if (homeArona) homeArona.classList.toggle('hidden', id !== 'screen-landing');
+  syncShopFab();
+  // Lobby interaktif: the fixed action bar + Arona companion live
+  // outside #screen-lobby (the .screen fadein transform re-anchors
+  // fixed descendants) and show only on the lobby screen.
+  const lobbyBar = $('lobby-action-bar');
+  if (lobbyBar) lobbyBar.classList.toggle('hidden', id !== 'screen-lobby');
+  const lobbyArona = $('lobby-arona');
+  if (lobbyArona) lobbyArona.classList.toggle('hidden', id !== 'screen-lobby');
+  // Back guard: every screen change updates the navigation stack (the
+  // stack is the source of truth for browser-back; see backGuardOnScreen).
+  backGuardOnScreen(id);
+  // Voice chat: the in-game mic FAB shows only on game screens, so a
+  // screen change re-syncs the mic buttons (see syncVoiceUI).
+  syncVoiceUI();
+  // Turnamen: the referee bar + pause banner are fixed elements
+  // outside the screens — re-sync them on every screen change.
+  syncTournamentUI();
+}
+// Floating shop entry (Sensei 2026-12-17): visible only on the main
+// menu after login — hidden on the login gate, in the lobby, and on
+// every game screen. Called from showScreen and renderHomeStatus
+// (the account can arrive while home is already showing). Arona
+// keeps the shop: her bubble rotates shopkeeper lines while the
+// pill is up, and the rotation stops the moment it hides.
+function syncShopFab() {
+  const fab = $('btn-shop-fab');
+  const visible = S.screen === 'screen-landing' && S.loggedIn && S.account;
+  if (fab) fab.classList.toggle('hidden', !visible);
+  syncShopkeeperDialog(!!visible);
+}
+// Arona the shopkeeper (Sensei 2026-12-17): rotating shop greetings
+// in her bubble while the Toko pill is up (pointer-events: none in
+// CSS, so the bubble never blocks a tap).
+const HOME_ARONA_SHOP_LINES = [
+  'Mampir ke toko Arona yuk, Sensei~!',
+  'Ada avatar baru lho, lihat-lihat dulu~!',
+  'Coin-nya ditukar jadi gaya, Sensei~!',
+];
+let homeAronaShopIdx = 0;
+let homeAronaShopTimer = null;
+let homeAronaShopFadeTimer = null;
+function syncShopkeeperDialog(visible) {
+  if (!visible) {
+    if (homeAronaShopTimer) { clearInterval(homeAronaShopTimer); homeAronaShopTimer = null; }
+    if (homeAronaShopFadeTimer) { clearTimeout(homeAronaShopFadeTimer); homeAronaShopFadeTimer = null; }
+    const b = $('home-arona-bubble');
+    if (b) { b.classList.add('hidden'); b.classList.remove('fading'); }
+    return;
+  }
+  if (homeAronaShopTimer) return; // already greeting
+  showHomeAronaTip(HOME_ARONA_SHOP_LINES[homeAronaShopIdx], true);
+  homeAronaShopTimer = setInterval(nextShopkeeperLine, 6500);
+}
+function nextShopkeeperLine() {
+  const b = $('home-arona-bubble');
+  if (!b) return;
+  homeAronaShopIdx = (homeAronaShopIdx + 1) % HOME_ARONA_SHOP_LINES.length;
+  b.classList.add('fading');
+  if (homeAronaShopFadeTimer) clearTimeout(homeAronaShopFadeTimer);
+  homeAronaShopFadeTimer = setTimeout(() => {
+    b.textContent = HOME_ARONA_SHOP_LINES[homeAronaShopIdx];
+    b.classList.remove('hidden', 'fading');
+  }, 190);
 }
 function escapeHtml(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[c]));
 }
+// Modal confirm (e.g. exit confirmation) must NOT auto-close on game
+// state updates (Sensei 2026-11-05): other players' actions re-render
+// state, which used to kill the confirm dialog mid-click.
+let modalIsConfirm = false;
 function showModal(title, bodyHTML, actions, cls) {
+  modalIsConfirm = (cls === 'confirm');
   $('modal-title').textContent = title;
   $('modal-body').innerHTML = bodyHTML;
   $('modal').querySelector('.modal-box').className = 'modal-box' + (cls ? ' ' + cls : '');
@@ -64,19 +156,377 @@ function showModal(title, bodyHTML, actions, cls) {
     const b = document.createElement('button');
     b.className = 'btn ' + (a.cls || 'secondary');
     b.textContent = a.label;
-    b.onclick = () => { $('modal').classList.add('hidden'); a.onClick && a.onClick(); };
+    b.onclick = () => { modalIsConfirm = false; $('modal').classList.add('hidden'); a.onClick && a.onClick(); };
     box.appendChild(b);
   }
   $('modal').classList.remove('hidden');
 }
-function hideModal() { $('modal').classList.add('hidden'); }
+function hideModal() { modalIsConfirm = false; $('modal').classList.add('hidden'); }
+// Auto-hide only for non-confirm modals (game-over etc). Confirm dialogs
+// stay until the user clicks Ya/Batal.
+function hideModalUnlessConfirm() { if (!modalIsConfirm) hideModal(); }
 // Themed exit confirmation (2026-11-01, Sensei): same look as the
 // game-over box instead of the native browser confirm().
-function confirmExit(message, onYes) {
-  showModal('Keluar?', `<p class="muted">${message}</p>`, [
+// `title` is optional ('Keluar?' by default). It MUST be a string:
+// confirmLeaveGame is also wired directly as an onclick handler, so its
+// first argument can be a click Event — a non-string title falls back
+// to the default instead of rendering "[object PointerEvent]".
+function confirmExit(message, onYes, title) {
+  showModal(typeof title === 'string' && title ? title : 'Keluar?', `<p class="muted">${message}</p>`, [
     { label: 'Ya, keluar', cls: 'danger', onClick: onYes },
     { label: 'Batal', cls: 'secondary', onClick: null },
   ], 'confirm');
+}
+// Exit + surrender (2026-11-11, Sensei): two buttons on every game
+// screen. "Keluar Game" hands the seat to a bot (rejoinable via
+// "Masuk Lagi"); "Menyerah" disqualifies the player (0 points).
+// Chess is the exception server-side: surrender ends the game at once.
+function confirmLeaveGame(title) {
+  confirmExit('Kursi kamu digantikan bot. Kamu bisa masuk lagi lewat tombol Masuk Lagi di daftar room.', () => send('leave_game'), title);
+}
+function confirmSurrender() {
+  confirmExit('Kamu menyerah dan didiskualifikasi (0 poin). Pemain lain lanjut main. Tindakan ini tidak bisa dibatalkan.', () => send('surrender'));
+}
+
+// 2026-11-11 (Sensei, "tiba-tiba jadi penonton" bug): the "Keluar"
+// button inside the spectate badge. Ngintip watchers go back to the
+// watch list (unspectate); an ex-player leaves the game instead — the
+// seat stays bot-held and rejoinable, like the normal Keluar Game.
+function exitSpectating() {
+  // Turnamen: the referee also leaves via unspectate (no seat to
+  // leave_game from) — the room stands without them (scheme §3.5),
+  // and left_room takes them back to the tournament list.
+  if (S.ngintip || S.referee) send('unspectate');
+  else send('leave_game');
+}
+
+// ---------- back guard (Sensei 2026-11-19) ----------
+// Browser back / swipe-back must not throw the player out of the app:
+// it navigates in-app (game -> lobby -> menu -> home) like the in-app
+// <- button, and asks "Keluar game?" inside a live game or at home (the
+// exit point). The app never used the History API before this; the
+// design is a SINGLE trap entry, so the browser history can never
+// accumulate stale screens:
+//
+//   [base entry] [trap entry]   <- the pointer normally sits on the trap
+//
+// Back always lands on the base entry (popstate); the handler navigates
+// from the internal screen stack (the source of truth) and re-arms the
+// trap at once. In-app navigation never touches the history — only the
+// stack — so the <- buttons need no rewiring and can never desync it.
+// BackGuardCore (public/backguard.js) holds the pure stack + decision
+// logic and is unit-tested in Node; this section is the DOM wiring.
+// Deliberately NO beforeunload (Sensei: only back/swipe is in scope).
+const BackGuard = { started: false, exiting: false, stack: [] };
+
+function backGuardCurrentScreen() {
+  for (const s of document.querySelectorAll('.screen')) {
+    if (!s.classList.contains('hidden')) return s.id;
+  }
+  return null;
+}
+function backGuardModalOpen() { return !$('modal').classList.contains('hidden'); }
+function backGuardPickerOpen() {
+  const p = $('picker-modal');
+  return !!p && !p.classList.contains('hidden');
+}
+// Push a fresh trap entry. History can throw (e.g. sandboxed iframes):
+// the guard then degrades to the in-app stack only — back just leaves
+// the page, exactly like before this feature.
+function backGuardRearm() {
+  try { history.pushState({ bg: 'trap' }, ''); } catch (e) { /* history unavailable */ }
+}
+// Arm the guard as the gate opens into home: the current entry becomes
+// the base, a trap is pushed on top, and the stack starts at home.
+// Idempotent — a second welcome (reconnect) while already armed is a no-op.
+function backGuardStart() {
+  if (BackGuard.started) return;
+  BackGuard.started = true;
+  BackGuard.exiting = false;
+  BackGuard.stack = ['screen-landing'];
+  try {
+    history.replaceState({ bg: 'base' }, '');
+    history.pushState({ bg: 'trap' }, '');
+  } catch (e) { /* history unavailable */ }
+}
+// Disarm (logout / session replaced / back to the gate): the gate has
+// no history entries of its own, so back there behaves as before.
+function backGuardReset() {
+  BackGuard.started = false;
+  BackGuard.exiting = false;
+  BackGuard.stack = [];
+}
+// showScreen hook: keeps the stack in sync with what is actually shown.
+// Runs after the rendering — it never changes what showScreen displays.
+// The gate is never stacked (it disarms the guard instead).
+function backGuardOnScreen(id) {
+  if (!BackGuard.started) return;
+  if (id === 'screen-login-gate') { backGuardReset(); return; }
+  if (typeof BackGuardCore === 'undefined') return; // backguard.js failed to load — degrade gracefully
+  BackGuard.stack = BackGuardCore.stackOnScreen(BackGuard.stack, id);
+}
+// Confirmed exit at home: go back past the base entry, leaving the app
+// for whatever was before it. In a fresh tab there is no earlier entry —
+// the traversal clamps to the base, popstate fires, and the handler
+// below re-arms the trap instead of leaving (a browser limit, not a bug).
+function backGuardExitApp() {
+  BackGuard.exiting = true;
+  try { history.go(-2); } catch (e) { BackGuard.exiting = false; }
+}
+function backGuardOnPopState() {
+  if (!BackGuard.started) return;
+  // A confirmed exit that could not leave the page (fresh tab: no entry
+  // before the base) lands back here — re-arm and stay on home.
+  if (BackGuard.exiting) { BackGuard.exiting = false; backGuardRearm(); return; }
+  // Re-arm FIRST: the next back press (e.g. while a confirm modal is
+  // open) must be caught again instead of leaving the page.
+  backGuardRearm();
+  const screen = backGuardCurrentScreen();
+  if (!screen || screen === 'screen-login-gate') return;
+  if (typeof BackGuardCore === 'undefined') return;
+  const d = BackGuardCore.decideBack({
+    screen,
+    stack: BackGuard.stack,
+    modalOpen: backGuardModalOpen(),
+    pickerOpen: backGuardPickerOpen(),
+    spectating: S.spectating,
+    ngintip: S.ngintip,
+    resultsOpen: S.resultsOpen,
+  });
+  if (d.action === 'close-overlay') {
+    if (d.overlay === 'picker') closePicker(false);
+    else hideModal();
+    return;
+  }
+  if (d.action === 'confirm-exit-game') { confirmLeaveGame('Keluar game?'); return; }
+  if (d.action === 'exit-spectating') { exitSpectating(); return; }
+  // Back from the lobby leaves the room (like the Keluar button, minus
+  // its confirm — Sensei: no modal outside a game). The server's
+  // left_room reply navigates to the menu; leave_room is idempotent
+  // server-side, so a stale lobby exits cleanly too.
+  if (d.action === 'leave-lobby') { send('leave_room'); return; }
+  if (d.action === 'confirm-results') {
+    confirmResults();
+    // No pending lobby snapshot (rare: it never arrived) — show the
+    // lobby anyway; resultsOpen is clear now, so the next lobby_update
+    // refreshes it.
+    if (backGuardCurrentScreen() === screen) showScreen('screen-lobby');
+    return;
+  }
+  if (d.action === 'navigate') { showScreen(d.screen); return; }
+  // confirm-exit-app (home / root).
+  confirmExit('Keluar dari MABAR.io?', backGuardExitApp, 'Keluar game?');
+}
+
+// ---------- voice chat (Sensei 2026-11-19, staging trial) ----------
+// WebRTC mesh: audio flows peer-to-peer; the server only relays
+// signaling (see game/voice.js). One channel per room, lobby through
+// game end. VoiceChat (public/voice.js) holds the pure WebRTC manager
+// and is unit-tested in Node; this section is the DOM + app wiring.
+// Feature flag: the server sends voiceEnabled in the welcome payload
+// (VOICE_ENABLED env, default ON). When OFF the mic buttons stay
+// hidden and no voice message is ever sent. No recording anywhere.
+const VOICE_GAME_SCREENS = (typeof BackGuardCore !== 'undefined' && BackGuardCore.GAME_SCREENS)
+  ? BackGuardCore.GAME_SCREENS
+  : ['screen-chess', 'screen-uno', 'screen-truth', 'screen-ludo'];
+const EAR_HINT_KEY = 'cua-ear-hint-shown';
+let voiceSheetPlayerId = null;
+
+// Degraded manager (voice.js failed to load): every call is a safe
+// no-op, so the game never breaks on a missing script.
+const VOICE_STUB = {
+  join: async () => false, rejoin: async () => {}, leaveRoom: () => {},
+  toggleMic: async () => false, setLocalMuted: () => {},
+  isLocalMuted: () => false, peerStates: () => ({}), handleMessage: () => {},
+  isActive: () => false, isMicOn: () => false, isSpeaking: () => false,
+};
+const voiceMgr = (typeof VoiceChat !== 'undefined')
+  ? VoiceChat.createVoiceManager(VoiceChat.browserDeps((t, d) => send(t, d), onVoiceEvent))
+  : VOICE_STUB;
+
+// Voice manager events -> UI. The manager never touches the DOM itself.
+function onVoiceEvent(ev) {
+  switch (ev.type) {
+    case 'mic':
+      if (ev.on && ev.first) maybeShowEarHint();
+      toast(ev.on ? 'Mic kamu nyala — semua di room bisa dengar.' : 'Mic kamu mati.');
+      syncVoiceUI();
+      refreshVoiceSeats();
+      break;
+    case 'micDenied':
+      toast('Mic tidak bisa diakses — periksa izin mic di browser ya');
+      syncVoiceUI();
+      break;
+    case 'peer':
+    case 'peerMuted':
+    case 'speaking':
+      refreshVoiceSeats();
+      if (ev.type === 'peerMuted') refreshVoiceSheet();
+      break;
+    case 'localMuted':
+      refreshVoiceSeats();
+      break;
+    case 'iceFailed':
+      // Data for the later TURN decision (see the voice plan doc).
+      clientLog('voice', 'ice failed with ' + ev.id);
+      break;
+  }
+}
+
+// Mic badge HTML for one seat: on (purple mic), off (grey mic-off),
+// locally muted (red speaker-off). Null/empty state = no badge.
+function voiceMicBadgeHTML(v) {
+  if (!v || !v.mic) return '';
+  const icon = v.mic === 'localmuted' ? '#i-vol-off' : (v.mic === 'on' ? '#i-mic' : '#i-mic-off');
+  return `<span class="mic-badge ${v.mic}" data-mic="${v.mic}"><svg aria-hidden="true"><use href="${icon}"/></svg></span>`;
+}
+
+// Voice state for one snapshot player: null = no mic badge (bots, AI,
+// taken-over seats, spectators — nobody with a microphone). Self reads
+// the manager; others read the peer store (absent = voice off).
+function voiceSeatState(p) {
+  if (!S.voiceEnabled || !p || p.isBot || p.isAI || p.takenOver || p.spectating) return null;
+  if (p.id === S.playerId) {
+    return { mic: voiceMgr.isMicOn() ? 'on' : 'off', speaking: voiceMgr.isSpeaking(S.playerId) };
+  }
+  const st = voiceMgr.peerStates()[p.id];
+  if (!st) return { mic: 'off', speaking: false };
+  return { mic: st.localMuted ? 'localmuted' : (st.muted ? 'off' : 'on'), speaking: st.speaking };
+}
+
+// Updates every seat's mic badge + speaking ring in place (no
+// re-render). Runs after every lobby/game render and on every voice
+// event; seats are keyed by the data-pid attribute playerSlotHTML adds.
+function refreshVoiceSeats() {
+  document.querySelectorAll('[data-pid]').forEach((slot) => {
+    const pid = slot.getAttribute('data-pid');
+    const wrap = slot.querySelector('.avatar-wrap');
+    if (!wrap) return;
+    const p = (S.players || []).find((x) => x.id === pid);
+    const v = p ? voiceSeatState(p) : null;
+    const html = voiceMicBadgeHTML(v);
+    const badge = wrap.querySelector('.mic-badge');
+    if (!html) { if (badge) badge.remove(); }
+    else if (!badge) { wrap.insertAdjacentHTML('beforeend', html); }
+    else if (badge.getAttribute('data-mic') !== v.mic) { badge.outerHTML = html; }
+    wrap.classList.toggle('speaking', !!(v && v.speaking));
+  });
+}
+
+// Shows/hides the mic buttons and paints their on/off state. Called
+// from showScreen (screen changed), welcome (flag arrived), and every
+// voice event. The lobby bar button shows in a room; the in-game FAB
+// only on game screens and never while spectating.
+function syncVoiceUI() {
+  const inRoom = !!S.roomCode;
+  const showBar = S.voiceEnabled && inRoom;
+  const barBtn = $('btn-voice');
+  if (barBtn) barBtn.classList.toggle('hidden', !showBar);
+  const fab = $('voice-mic-fab');
+  const onGameScreen = VOICE_GAME_SCREENS.indexOf(S.screen) !== -1;
+  if (fab) fab.classList.toggle('hidden', !showBar || !onGameScreen || S.spectating);
+  const on = voiceMgr.isMicOn();
+  if (barBtn) {
+    barBtn.classList.toggle('on', on);
+    barBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const use = barBtn.querySelector('use');
+    if (use) use.setAttribute('href', on ? '#i-mic' : '#i-mic-off');
+    const label = barBtn.querySelector('.mic-label');
+    if (label) label.textContent = on ? 'Mic nyala' : 'Mic mati';
+    const sub = barBtn.querySelector('.mic-sub');
+    if (sub) sub.textContent = on ? 'Ketuk untuk mute' : 'Ketuk untuk bicara';
+  }
+  if (fab) {
+    fab.classList.toggle('on', on);
+    fab.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const use = fab.querySelector('use');
+    if (use) use.setAttribute('href', on ? '#i-mic' : '#i-mic-off');
+  }
+}
+
+// Mic button tap (lobby bar or in-game FAB): first tap asks for the
+// microphone; later taps mute/unmute. The manager's 'mic' event
+// repaints the buttons + seats.
+async function toggleVoiceMic() {
+  if (!S.voiceEnabled || !S.roomCode) return;
+  await voiceMgr.toggleMic(S.playerId);
+}
+
+// Leaving a room (or signing out): close every peer connection, stop
+// the local mic, close the sheet. The server learns from its own
+// detach/leave hooks — no voice_leave message is sent in v1.
+function voiceLeaveRoom() {
+  voiceMgr.leaveRoom();
+  closeVoiceSheet();
+  syncVoiceUI();
+}
+
+// Server signaling relay -> manager (route() delegates the voice_*
+// cases here; the manager's events refresh the UI).
+function voiceHandleMessage(m) { voiceMgr.handleMessage(m); }
+
+// A seat tap opens the mute sheet for that player (or a toast for my
+// own seat). The player is read from the seat's data-pid at tap time,
+// so re-renders can never stale the handler.
+function voiceSeatTap(container) {
+  const slot = container.querySelector('[data-pid]');
+  const pid = slot && slot.getAttribute('data-pid');
+  if (!pid || !S.voiceEnabled) return;
+  const p = (S.players || []).find((x) => x.id === pid);
+  if (!p || p.isBot || p.isAI || p.spectating) return;
+  if (pid === S.playerId) { toast('Ini kursi kamu — pakai tombol mic besar di bawah ya.'); return; }
+  openVoiceSheet(pid);
+}
+
+function openVoiceSheet(playerId) {
+  const p = (S.players || []).find((x) => x.id === playerId);
+  if (!p) return;
+  voiceSheetPlayerId = playerId;
+  const av = $('voice-sheet-avatar');
+  if (av) {
+    av.textContent = avatarInitials(p.nickname);
+    av.style.background = avatarBg(p.nickname);
+  }
+  const name = $('voice-sheet-name');
+  if (name) name.textContent = p.nickname || 'Pemain';
+  refreshVoiceSheet();
+  const bd = $('voice-sheet-backdrop');
+  if (bd) bd.classList.remove('hidden');
+}
+
+function refreshVoiceSheet() {
+  if (!voiceSheetPlayerId) return;
+  const p = (S.players || []).find((x) => x.id === voiceSheetPlayerId);
+  if (!p) { closeVoiceSheet(); return; }
+  const st = voiceMgr.peerStates()[voiceSheetPlayerId];
+  const status = $('voice-sheet-status');
+  if (status) {
+    const leader = p.id === S.leaderId ? 'Leader room · ' : '';
+    status.textContent = leader + (st && !st.muted ? 'Mic nyala' : 'Mic mati');
+  }
+  const muted = voiceMgr.isLocalMuted(voiceSheetPlayerId);
+  const label = $('voice-sheet-mute-label');
+  if (label) label.textContent = muted ? 'Bunyikan lagi' : 'Bisukan (hanya di HP saya)';
+  const sub = $('voice-sheet-mute-sub');
+  if (sub) sub.textContent = muted ? 'Hanya berubah di HP saya' : 'Saya tidak dengar dia; pemain lain tetap dengar';
+}
+
+function closeVoiceSheet() {
+  voiceSheetPlayerId = null;
+  const bd = $('voice-sheet-backdrop');
+  if (bd) bd.classList.add('hidden');
+}
+
+// Earphone hint: shown once (per device) when the mic is first turned on.
+function maybeShowEarHint() {
+  try { if (localStorage.getItem(EAR_HINT_KEY)) return; } catch (e) { /* storage unavailable — show once per load */ }
+  const hint = $('voice-ear-hint');
+  if (hint) hint.classList.remove('hidden');
+}
+function dismissEarHint() {
+  const hint = $('voice-ear-hint');
+  if (hint) hint.classList.add('hidden');
+  try { localStorage.setItem(EAR_HINT_KEY, '1'); } catch (e) { /* ignore */ }
 }
 
 // ---------- websocket ----------
@@ -88,9 +538,15 @@ function serverEndpoint(proto) {
   const pick = new URLSearchParams(location.search).get('server');
   if (pick === 'railway') return 'wss://chess-uno-arena-production.up.railway.app';
   if (pick === 'fly') return 'wss://ayo-nge.fly.dev';
+  if (pick === 'staging') return 'wss://ayo-nge-staging.fly.dev';
   return window.CUA_WS_ENDPOINT || (proto + '://' + location.host);
 }
 function connect() {
+  // 2026-11-09 (Sensei): never open a second socket while one is
+  // alive — onclose's 2.5s reconnect can race a manual connect()
+  // (maintenance-lifted, retry button) and the room then sees two
+  // sockets for one player.
+  if (S.ws && (S.ws.readyState === WebSocket.OPEN || S.ws.readyState === WebSocket.CONNECTING)) return;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = new WebSocket(serverEndpoint(proto));
   S.ws = ws;
@@ -100,15 +556,30 @@ function connect() {
     S.helloSent = false; S.welcomed = false;
     const sess = loadSession();
     if (sess && sess.playerId && sess.code) {
-      send('rejoin', { playerId: sess.playerId, code: sess.code });
-    } else {
-      if (sess && sess.nickname) S.nickname = sess.nickname;
-      const nick = currentNick();
-      if (nick) {
-        send('hello', { nickname: nick });
-        S.helloSent = true;
-        S.nickname = nick;
+      // 2026-11-09 (Sensei): a logged-in seat must PROVE its uid on
+      // rejoin — the server rejects a uid seat without a matching
+      // token, so a bare rejoin always failed and the client fell
+      // back to a fresh identity (the "double" in the room).
+      // 2026-11-10 (Sensei): on a cold refresh onopen can fire BEFORE
+      // Firebase Auth restores the session — S.fbUser is still null,
+      // the rejoin goes out without idToken, and the same fallback
+      // mints one duplicate identity per refresh (3 Kumakuns in Red
+      // Room, 10 Nov 06:00 WIB). Wait for the first auth resolution
+      // (max 3s) so the token is attached when the rejoin goes out.
+      await waitForAuth(3000);
+      const payload = { playerId: sess.playerId, code: sess.code };
+      if (S.fbUser) {
+        const token = await getIdToken();
+        if (token) payload.idToken = token;
       }
+      S._rejoinPending = true; S._rejoinRetried = false;
+      send('rejoin', payload);
+    } else {
+      // Login wajib (Opsi A): no saved session — wait for the first
+      // auth resolution, then hello only when signed in. Without a
+      // user the gate stays up and no hello is sent at all.
+      await waitForAuth(3000);
+      if (S.fbUser) sendHello();
     }
   };
   ws.onmessage = (ev) => {
@@ -119,9 +590,76 @@ function connect() {
   };
   ws.onclose = () => {
     S.welcomed = false; // queued messages wait for the next socket's welcome
+    // A deliberate close after sign-out (login wajib): stay quiet —
+    // the gate is up, and the next login reconnects on its own.
+    if (S._logoutClose) { S._logoutClose = false; return; }
+    // Maintenance cutoff: the server closed us because maintenance is
+    // active — show the maintenance screen instead of reconnecting
+    // (reconnecting would just be rejected again).
+    if (S.maintenanceInfo && S.maintenanceInfo.enabled) { showMaintenanceScreen(); return; }
+    clientLog('ws', 'socket closed — reconnecting');
     toast('Koneksi putus — mencoba ulang…');
     setTimeout(connect, 2500);
   };
+}
+
+// ---------- maintenance (2026-11-07, Sensei) ----------
+// HTTP(S) origin of the game server, derived from the WS endpoint:
+// the public /maintenance poll runs over plain HTTPS, not the socket.
+function serverHttpOrigin() {
+  return serverEndpoint('https').replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
+}
+// "HH:MM WIB", with the date prepended when it is not today (WIB).
+function formatMaintTime(ms) {
+  const d = new Date(ms);
+  const time = d.toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' });
+  const today = new Date().toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta' });
+  const day = d.toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta' });
+  return day === today ? time : day + ' ' + time;
+}
+function showMaintenanceScreen() {
+  const m = S.maintenanceInfo || S.maintenance;
+  $('maint-screen-text').textContent = (m && m.announcement) || 'server will be maintenance';
+  const ret = $('maint-screen-return');
+  if (m && typeof m.estimatedReturnAt === 'number' && m.estimatedReturnAt > Date.now()) {
+    ret.textContent = 'Diperkirakan kembali jam ' + formatMaintTime(m.estimatedReturnAt);
+    ret.classList.remove('hidden');
+  } else ret.classList.add('hidden');
+  $('maint-screen').classList.remove('hidden');
+}
+function hideMaintenanceScreen() { $('maint-screen').classList.add('hidden'); }
+// Apply a public maintenance state: drive the police-line marquee and,
+// when maintenance was just lifted while the screen is up, close the
+// screen and reconnect. The announcement is rendered via textContent
+// (never innerHTML) — it comes from an admin.
+function applyMaintenance(m) {
+  S.maintenance = m || null;
+  const now = Date.now();
+  const scheduled = m && typeof m.scheduledAt === 'number' && m.scheduledAt > now ? m.scheduledAt : null;
+  const bar = $('maint-marquee');
+  if (!m || (!m.enabled && !scheduled)) {
+    bar.classList.add('hidden');
+  } else {
+    let text = m.announcement || 'server will be maintenance';
+    if (scheduled) text += ' — server akan mati jam ' + formatMaintTime(scheduled);
+    $('maint-marquee-text').textContent = text;
+    $('maint-marquee-text2').textContent = text;
+    bar.classList.remove('hidden');
+  }
+  if (m && m.enabled === false && !$('maint-screen').classList.contains('hidden')) {
+    hideMaintenanceScreen();
+    connect();
+  }
+}
+// Public poll: WS is the main channel (push + cutoff), HTTP only backs
+// it up — a failed poll is ignored silently.
+async function fetchMaintenance() {
+  try {
+    const res = await fetch(serverHttpOrigin() + '/maintenance');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && data.maintenance) applyMaintenance(data.maintenance);
+  } catch { /* WS remains the main channel */ }
 }
 
 // Bug 1 fix B (Sensei, 2026-10-23): heartbeat. A mobile socket can die
@@ -155,12 +693,18 @@ document.addEventListener('visibilitychange', () => {
 });
 // Misi 9: while spectating, game actions are blocked client-side too
 // (the server rejects them as well) — watching is watch-only.
+// 2026-11-11 (Sensei, "tiba-tiba jadi penonton" bug): 'leave_game' is
+// NOT blocked anymore — the spectate badge's "Keluar" button sends it
+// for an ex-player (seat stays bot-held, rejoinable). A pure spectator
+// can never reach it (ngintip sends 'unspectate' instead), and the
+// server still rejects leave_game when inSession is false, so this is
+// safe. 'surrender' stays blocked: a spectator must never surrender.
 const SPECTATE_BLOCKED = ['chess_move', 'chess_resign', 'chess_moves_for',
   'uno_play', 'uno_draw', 'uno_pass', 'truth_answer', 'uno_new_round', 'chess_new_round',
-  'uno_negate', 'uno_gift', 'uno_reset'];
+  'uno_negate', 'uno_gift', 'uno_reset', 'surrender'];
 function send(type, data) {
   if (S.spectating && SPECTATE_BLOCKED.includes(type)) {
-    toast('Kamu sedang menonton 👀 — ikut game berikutnya lewat panel keputusan ya');
+    toast('Kamu sedang menonton — kalau mau main, masuk room yang slotnya masih available ya');
     return;
   }
   // Misi 4B: identity first. Until this socket is welcomed, game messages
@@ -170,6 +714,14 @@ function send(type, data) {
     S.queue.push({ type, data: data || {} });
     return;
   }
+  // Fase 1 logging: key intents (not ping) so "I tapped roll but
+  // nothing happened" can be traced on the server side too.
+  const LOG_INTENTS = ['ready', 'set_ludo_color', 'ludo_roll', 'ludo_move', 'ludo_next',
+    'ludo_reclaim', 'ludo_card_draw', 'ludo_card_save', 'ludo_card_return', 'ludo_card_use',
+    'ludo_card_discard', 'ludo_card_defense',
+    'uno_play', 'uno_draw', 'uno_pass', 'chess_move', 'chess_resign',
+    'join_room', 'leave_room', 'leave_game', 'surrender', 'rejoin_game'];
+  if (LOG_INTENTS.includes(type)) clientLog('send:' + type, JSON.stringify(data || {}));
   if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type, data: data || {} }));
 }
 function flushQueue() {
@@ -177,6 +729,28 @@ function flushQueue() {
   S.queue = [];
   for (const m of pending) send(m.type, m.data);
 }
+// 2026-11-06 (Sensei, Fase 1): client-side log — window errors +
+// unhandled rejections + key intents, batched to the server every 5s
+// (max 20/batch) so a game can be traced from both sides. The queue
+// is capped at 50 (oldest dropped) — logging must never break play,
+// and a dead socket just holds its logs until the next welcome.
+function clientLog(type, msg) {
+  S.clientLogs.push({ type, msg: String(msg == null ? '' : msg).slice(0, 300), ts: Date.now() });
+  if (S.clientLogs.length > 50) S.clientLogs.splice(0, S.clientLogs.length - 50);
+}
+window.addEventListener('error', (e) => {
+  clientLog('error', (e.message || 'unknown error')
+    + (e.filename ? ' @ ' + String(e.filename).split('/').pop() : ''));
+});
+window.addEventListener('unhandledrejection', (e) => {
+  const r = e.reason;
+  clientLog('error', 'unhandledrejection: ' + (r && r.message ? r.message : String(r)));
+});
+setInterval(() => {
+  if (!S.clientLogs.length) return;
+  if (!S.ws || S.ws.readyState !== 1 || !S.welcomed) return;
+  send('client_log', { entries: S.clientLogs.splice(0, 20) });
+}, 5000);
 // Misi 4B: localStorage, not sessionStorage — the session must survive a
 // closed tab or a killed browser so reopening the app rejoins the game.
 // A session whose room is gone self-heals via the 'error' route below.
@@ -196,20 +770,36 @@ function loadSession() {
 }
 function clearSession() { try { localStorage.removeItem('cua'); } catch { /* ignore */ } }
 
-// The nickname lives in localStorage (cua-nick) + S.nickname; the gate
-// modal collects it once, Settings can change it later.
+// The nickname lives in localStorage (cua-nick) + S.nickname; the
+// server account is the source of truth for logged-in players, and
+// Settings can change it later (set_profile).
 function currentNick() {
   if (S.nickname) return S.nickname;
   try { return (localStorage.getItem(NICK_KEY) || '').trim(); } catch { return ''; }
 }
+// Login wajib (Opsi A): nothing past this point works without a
+// Firebase user — the gate is the only way forward.
 function ensureHello() {
-  const nick = currentNick();
-  if (!nick) { openNickModal(); return false; }
-  if (!S.helloSent) {
-    send('hello', { nickname: nick });
-    S.helloSent = true;
-  }
-  S.nickname = nick;
+  if (!S.fbUser) { showLoginGate(); return false; }
+  if (!S.helloSent) sendHello();
+  return true;
+}
+
+// 2026-11-10 (Sensei): a rejoin rejected for its token (auth was still
+// settling, or the token went stale) gets ONE retry with a
+// force-refreshed token before the session is dropped — dropping it
+// mints a duplicate identity while the old seat sits in grace. Returns
+// true when a retry was started (the caller must not fall back yet).
+// When no fresh token can be minted, the fallback runs at once.
+function retryRejoinOnce() {
+  if (!S._rejoinPending || S._rejoinRetried || !S.fbUser) return false;
+  const sess = loadSession();
+  if (!sess || !sess.playerId || !sess.code) return false;
+  S._rejoinRetried = true;
+  getIdToken(true).then((token) => {
+    if (token) { send('rejoin', { playerId: sess.playerId, code: sess.code, idToken: token }); return; }
+    clearSession(); S.queue = []; S.helloSent = false; ensureHelloQuiet();
+  });
   return true;
 }
 
@@ -217,47 +807,379 @@ function ensureHello() {
 function route(m) {
   switch (m.type) {
     case 'welcome':
+      S._rejoinPending = false;
       S.playerId = m.playerId; S.nickname = m.nickname; saveSession(); saveLocalNick();
       S.welcomed = true; flushQueue();
-      if (m.rejoined) toast('Kembali tersambung! 🎉');
+      // Fase 1: the server's account rides the welcome (owner only).
+      S.loggedIn = !!m.loggedIn;
+      S.account = (m.loggedIn && m.account) ? m.account : null;
+      // Profile sync (2026-11-07, Sensei): the server account is
+      // the single source of truth — FULL adoption replaces the v41
+      // avatar-only rule. Every profile field the account carries
+      // overwrites the local cache (avatar, frame, nickname, bio,
+      // UNO back, Ludo accent); score/progress already render from
+      // S.account in renderProfile, so there is no local score to
+      // keep. Fields the account does not carry yet (old server)
+      // leave the local value alone. One re-hello when anything
+      // moved, so the room sees the adopted profile too. No toast
+      // here — sync status lives quietly in Settings.
+      if (S.loggedIn && S.account) {
+        if (typeof S.account.updatedAt === 'number') S.accountUpdatedAt = S.account.updatedAt;
+        const moved = applyAccountToLocal(S.account);
+        // Login rule (a) (Sensei, 2026-11-08): ALWAYS render the
+        // profile from the server account — never gate it on a
+        // cosmetic field having moved, or the progress (Coin/Level/
+        // stats) stays invisible until a manual refresh. This mirrors
+        // the logout rule, which always re-renders as a guest.
+        renderProfile();
+        if (moved && S.helloSent) sendHello();
+        replayPendingProfile();
+        // Login loading lock: the account is loaded and shown — unlock.
+        S._loginRetryCount = 0;
+        hideLoginLoading();
+        // Login wajib (Opsi A): the welcome with an account is the
+        // moment the gate opens — show the real home.
+        enterHomeFromGate();
+      } else if (S.fbUser) {
+        // Login rule (b) (Sensei, 2026-11-08): the login hello went
+        // out without a token (token fetch failed/slow) — the server
+        // answered as guest even though Firebase has a user. Re-hello
+        // with the token, bounded backoff (800ms → 1.6s → 3.2s → 6s →
+        // 12s, max 5x) so it can never loop. The loading lock stays
+        // up while the retry runs. Once the budget is spent, do NOT
+        // leave the user as a silent guest — show the manual
+        // "Coba lagi" button instead (2026-11-09, Sensei).
+        const delay = nextLoginRetryDelay();
+        if (delay === null) showLoginRetry();
+        else setTimeout(() => { if (S.fbUser) sendHello(); }, delay);
+      }
+      // Account-switch detection (Cacat 2 Fix 1, 2026-11-07, Sensei):
+      // A welcome can bring a DIFFERENT account than the previous
+      // session (re-login with another Google identity). Detect it
+      // and clear stale UI (the cooldown message from the old
+      // account). Fingerprint: [createdAt || updatedAt, nickname,
+      // avatar] (per the investigation report), stored in
+      // S._accountSig. The warning fires only when the ACCOUNT
+      // identity (createdAt) provably changed — nickname/avatar/
+      // updatedAt move on legitimate set_profile updates, so
+      // comparing the whole fingerprint would false-positive on
+      // every profile change followed by a reconnect. createdAt
+      // never moves for the same account. (publicAccount now
+      // exposes createdAt for this purpose.)
+      // NOTE: console.warn alone does NOT reach the server log
+      // (clientLog only captures window error/unhandledrejection),
+      // so the event is also sent via clientLog('warn', ...) —
+      // that is the channel the server records as client:warn.
+      if (S.loggedIn && S.account) {
+        const prevSig = S._accountSig;
+        const sig = [S.account.createdAt || S.account.updatedAt, S.account.nickname, S.account.avatar].join('|');
+        const prevCreated = S._accountCreatedAt;
+        const newCreated = S.account.createdAt;
+        if (prevSig && prevCreated && newCreated && prevCreated !== newCreated) {
+          clearCooldownMessage();
+          console.warn('[account] akun berganti saat welcome');
+          clientLog('warn', '[account] akun berganti saat welcome');
+        }
+        S._accountSig = sig;
+        if (newCreated) S._accountCreatedAt = newCreated;
+      }
+      // Inbox (2026-11-07, Sensei): the message list rides the welcome
+      // (guests and logged-in players alike) so the header badge is
+      // correct at once.
+      if (Array.isArray(m.inbox)) { S.inbox = m.inbox; renderInboxBadge(); }
+      // Maintenance: a welcome means this client is allowed in — clear
+      // any maintenance screen and apply the announced state.
+      if (m.maintenance) { S.maintenanceInfo = null; hideMaintenanceScreen(); applyMaintenance(m.maintenance); }
+      renderAuthUI();
+      // Voice chat: the server flag (VOICE_ENABLED env, default ON).
+      // Missing on old servers = enabled (backwards compatible).
+      S.voiceEnabled = m.voiceEnabled !== false;
+      if (m.rejoined) {
+        toast('Kembali tersambung!');
+        // Voice peers are P2P and may survive a socket drop; if my mic
+        // was on, re-sync the peer list so newcomers still reach me.
+        if (voiceMgr.isMicOn()) voiceMgr.rejoin();
+      }
+      syncVoiceUI();
+      break;
+    case 'maintenance':
+      // The server pushed a new state. Do NOT show the screen here:
+      // the screen appears only when the socket closes (cutoff), so a
+      // whitelisted player who stays connected never sees it.
+      S.maintenanceInfo = m.maintenance;
+      applyMaintenance(m.maintenance);
+      break;
+    case 'account':
+      // Profile sync: ignore a stale account push (an updatedAt
+      // older than the one already applied) — a delayed reply must
+      // never overwrite newer values.
+      if (m.account && typeof m.account.updatedAt === 'number'
+        && typeof S.accountUpdatedAt === 'number' && m.account.updatedAt < S.accountUpdatedAt) break;
+      // Fase 2: the server just banked this game's coins/XP — refresh
+      // the profile numbers without a reload. This message is sent to
+      // the owner's socket only, never broadcast to other players.
+      if (m.account) {
+        S.account = m.account;
+        S.loggedIn = true;
+        if (typeof m.account.updatedAt === 'number') S.accountUpdatedAt = m.account.updatedAt;
+        // The fresh account is the source of truth: mirror its
+        // profile into the local cache (no toast — sync status lives
+        // quietly in Settings) and clear outbox entries it confirms.
+        applyAccountToLocal(m.account);
+        confirmPendingProfile(m.account);
+        renderProfile();
+        if (m.earnedCoins > 0) {
+          toast(`+${m.earnedCoins} Coin!${m.leveledUpTo ? ` Naik Level ${m.leveledUpTo}!` : ''}`);
+        }
+        // Fase 5: achievement baru (server yang memberi, sekali per
+        // akun) — satu toast gabungan supaya dua achievement dalam
+        // satu game tidak saling menimpa. Spin: angka hadiah SELALU
+        // dari server (m.spinPrize); animasi putar dihentikan dan
+        // teks hasil ditimpa dengan hadiah asli.
+        if (Array.isArray(m.achievementsUnlocked) && m.achievementsUnlocked.length) {
+          const total = m.achievementsUnlocked.reduce((s, a) => s + (a.coins || 0), 0);
+          toast(`🏆 Achievement terbuka: ${m.achievementsUnlocked.map((a) => a.name).join(', ')} (+${total} Coin!)`);
+        }
+        if (m.spinPrize) {
+          stopSpinAnim();
+          $('spin-result').textContent = `🎉 +${m.spinPrize} Coin!`;
+          toast(`🎡 Spin: +${m.spinPrize} Coin!`);
+        }
+        // Fase 4: pembelian dikonfirmasi server — akun segar sudah
+        // memperbarui S.account di atas; toast + render ulang toko
+        // dan picker supaya item baru langsung bisa dipakai, tanpa reload.
+        if (m.purchased) {
+          toast(`Berhasil membeli ${shopItemName(m.purchased.kind, m.purchased.id)}!`);
+          renderShop();
+          renderAvatarPicker();
+          renderFramePicker();
+        }
+        // Inbox (2026-11-07, Sensei): a gift claim the server just
+        // paid — toast what was granted and re-render the open inbox
+        // panel (and the pickers, when an item was granted).
+        if (m.inboxClaim) {
+          toast(`🎁 ${inboxGiftText(m.inboxClaim.gift)}`);
+          renderAvatarPicker(); renderFramePicker();
+          if (S.inboxOpen && !$('modal').classList.contains('hidden')) renderInboxModal();
+        }
+        renderInboxBadge();
+      }
       break;
     case 'pong': onPong(); break;
     case 'room_list': renderRoomList(m.rooms); break;
+    case 'watch_list': renderWatchList(m.rooms); break;
+    case 'tournament_list': renderTournamentList(m.rooms); break;
+    // Turnamen v2 (Fase 1, 2026-11-25): pendaftaran + arsip. The
+    // server owns every list/detail; the client only renders.
+    case 'tournament_v2_list': S.t2List = m.tournaments; renderTournamentV2List(m.tournaments); break;
+    case 'tournament_archive_list': S.t2Archive = m.tournaments; renderTournamentArchive(m.tournaments); break;
+    case 'tournament_v2_detail': {
+      S.t2Detail = m.tournament; renderTournamentV2Detail(m.tournament);
+      // A pending host action (close/cancel) just succeeded: confirm
+      // with a toast and reload the detail fresh from the server.
+      if (S.t2PendingConfirm && m.tournament && m.tournament.id === S.t2PendingConfirm.id) {
+        toast(S.t2PendingConfirm.action === 'cancel' ? 'Turnamen dibatalkan.' : 'Pendaftaran ditutup.');
+        clearT2PendingConfirm();
+        refreshTournamentV2Detail();
+      }
+      break;
+    }
+    case 'tournament_v2_created': onTournamentV2Created(m); break;
+    case 'tournament_v2_registered': onTournamentV2Registered(m); break;
+    case 'tournament_v2_cancelled': toast('Pendaftaran dibatalkan'); refreshTournamentV2Detail(); break;
+    case 'tournament_v2_started': toast('Turnamen dimulai!'); break;
+    case 'tournament_my_history': S.t2History = m.history; renderTournamentHistory(); break;
+    // Fase 5: leaderboard mingguan (server yang hitung) — render ulang
+    // bagian peringkat di layar Me (tamu pun boleh melihatnya).
+    case 'leaderboard': S.leaderboard = m; renderLeaderboard(); break;
+    // Inbox (2026-11-07, Sensei): refreshed message list from the
+    // server — re-render the badge and the open panel, if any.
+    case 'inbox':
+      S.inbox = Array.isArray(m.messages) ? m.messages : [];
+      renderInboxBadge();
+      if (S.inboxOpen && !$('modal').classList.contains('hidden')) renderInboxModal();
+      break;
     case 'lobby_update': onLobby(m); break;
     case 'game_state': onGameState(m); break;
-    case 'ludo_announce': showLudoAnnounce(m); break;
+    case 'ludo_announce': break; // removed (Sensei 2026-11-05) - use board notice instead
     case 'uno_events': handleUnoEvents(m.events); break;
     case 'truth_event': handleTruthEvents(m.events); break;
     case 'chess_legal': onChessLegal(m); break;
     case 'game_over': onGameOver(m); break;
-    case 'decision_update': onDecision(m); break;
-    case 'left_game': toast('Kamu keluar dari game — sekarang menonton dari lobby room 👀'); break;
-    case 'chat': addChat(m.from, m.text); break;
+    case 'left_game':
+      // Exit + surrender (2026-11-11, Sensei): the seat is now bot-held —
+      // back to the game menu, where the old room offers "Masuk Lagi".
+      S.spectating = false;
+      S.roomCode = null; S.resultsOpen = false; S.pendingLobby = null;
+      voiceLeaveRoom(); // voice channel closes with the room
+      hideModal();
+      openGameMenu();
+      toast(m.reason === 'surrender'
+        ? 'Kamu menyerah — 0 poin untuk game ini'
+        : 'Kursi kamu digantikan bot — bisa masuk lagi lewat tombol Masuk Lagi di daftar room');
+      break;
+    // Opsi B: leader takeover (request harus di-accept leader, auto-accept 30 detik)
+    case 'leader_takeover_request':
+      showModal('Ambil Alih Leader',
+        `<p><strong>${escapeHtml(m.requesterNickname || 'Seseorang')}</strong> ingin menjadi leader room ini.</p>` +
+        `<p class="muted">Kalau kamu tidak menjawab dalam 30 detik, kepemimpinan pindah otomatis.</p>`,
+        [
+          { label: 'Terima', cls: 'primary', onClick: () => send('leader_takeover_response', { accept: true }) },
+          { label: 'Tolak', cls: 'ghost', onClick: () => send('leader_takeover_response', { accept: false }) },
+        ]);
+      break;
+    // Opsi B: the request resolved (accept / decline / 30s auto-accept) —
+    // close any takeover modal still open (it never closed on auto-accept).
+    case 'leader_takeover_resolved': hideModalUnlessConfirm(); break;
+    case 'leader_takeover_sent': toast('Permintaan dikirim ke leader — auto-accept 30 detik'); break;
+    // 2026-11-06 (Sensei, P2): the leader invited Arona — she joins shortly.
+    case 'ai_invited': toast('Arona diundang — dia sedang bergabung...'); break;
+    case 'leader_takeover_declined':
+      $('btn-takeover').disabled = false;
+      toast('Leader menolak permintaan ambil alih');
+      break;
+    case 'chat': addChat(m.from, m.text, m.fromSpectator, m.fromIsAI); break;
+    case 'emote': showEmote(m.seat, m.emote); break;
+    case 'ludo_emote': showLudoEmote(m.seat, m.emote); break;
+    case 'card_reveal': ludoShowReveal(m.card); break;
+    // Voice chat: signaling relayed by the server; the manager owns
+    // every peer connection (see public/voice.js).
+    case 'voice_peers':
+    case 'voice_peer_joined':
+    case 'voice_peer_left':
+    case 'voice_offer':
+    case 'voice_answer':
+    case 'voice_ice':
+    case 'voice_state':
+      voiceHandleMessage(m);
+      break;
     case 'left_room':
       hideModal();
-      hideDecisionPanel();
       S.spectating = false;
+      $('spectate-badge').classList.add('hidden');
+      S.spectators = []; renderSpectatorList();
+      S.resultsOpen = false;
+      S.pendingLobby = null;
+      // Turnamen: reset referee/pause state on EVERY leave — a stale
+      // flag must never show the referee bar in a later normal game.
+      const wasReferee = S.referee;
+      S.referee = false; S.isTournament = false; S.tournamentTitle = null;
+      S.paused = false; S.pauseEndsAt = null;
       S.roomCode = null; clearSession();
+      voiceLeaveRoom(); // voice channel closes with the room
+      if (m.reason === 'kicked') toast('Kamu dikeluarkan dari room oleh leader');
+      if (m.reason === 'kicked_by_referee') toast('Kamu di-kick wasit dari turnamen');
+      if (m.reason === 'room_destroyed') toast('Room turnamen dihancurkan wasit');
+      if (m.reason === 'host_gone') toast('Host turnamen putus koneksi terlalu lama — room ditutup');
+      if (m.reason === 'idle') toast('Room dibersihkan karena tidak ada aktivitas selama 1 menit');
       // Misi 4A: never trust that the server still knows us after a leave —
       // drop queued room intents and re-hello at once, so the next
       // create/join can never be rejected with 'Kirim hello dulu ya'.
       S.queue = [];
       S.helloSent = false;
       ensureHello();
-      openGameMenu();
+      // 2026-11-06 (Sensei): a Ngintip watcher returns to the watch list,
+      // not to a game menu (this also covers being kicked while watching).
+      if (S.ngintip) { S.ngintip = false; openNgintip(); }
+      // Turnamen (Sensei 2026-11-21): a referee returns to the tournament
+      // list, not to a game menu (same for a kicked player / destroyed room).
+      else if (wasReferee || m.reason === 'kicked_by_referee' || m.reason === 'room_destroyed' || m.reason === 'host_gone') {
+        openTournamentList();
+      }
+      else openGameMenu();
       break;
     case 'error':
+      // A failed host action must not toast success later: an error
+      // while a close/cancel confirmation is pending clears it (the
+      // error itself is toasted below as usual).
+      if (S.t2PendingConfirm) clearT2PendingConfirm();
+      // Profile sync: a rejected set_profile arrives as a plain
+      // error — revert to the server values + show the cooldown
+      // (handled inside; returns false for unrelated errors).
+      if (handleProfileError(m)) break;
       if (/Sesi tidak ditemukan/.test(m.message)) {
+        // 2026-11-10 (Sensei): a token rejection is retried once with
+        // a force-refreshed token (see retryRejoinOnce) — a genuinely
+        // dead session fails the retry too and falls through below.
+        if (retryRejoinOnce()) break;
         // Misi 4A: the saved session is genuinely dead (room gone, server
         // restarted). Drop it, drop its queued intents, and take a fresh
-        // identity — never retry a corpse on every refresh.
+        // identity — never retry a corpse on every refresh. This is a
+        // routine restore failure: recovered silently, no toast.
         clearSession();
         S.queue = [];
         S.helloSent = false;
         ensureHelloQuiet();
+        // 2026-11-19 (Sensei): the session died because the server
+        // forgot the room (restart / idle-kick / grace expiry) — a
+        // lobby still on screen is stale. Leave it gracefully
+        // instead of stranding the player on a dead room (their next
+        // Keluar would only answer 'Kamu tidak di room mana pun').
+        if (S.roomCode && !$('screen-lobby').classList.contains('hidden')) {
+          S.roomCode = null;
+          toast('Kamu sudah tidak di room itu');
+          openGameMenu();
+        }
+        break;
       }
-      if (/room|kode/i.test(m.message)) $('join-error').textContent = m.message;
-      else toast(m.message);
+      // 2026-11-10 (Sensei): the token itself was rejected (invalid /
+      // expired) — same one-retry rule as above while a rejoin is in
+      // flight; otherwise just a toast, never a session drop.
+      if (/Login tidak valid/.test(m.message)) {
+        if (retryRejoinOnce()) break;
+        toast(m.message);
+        break;
+      }
+      // Login wajib (Opsi A): the hello went out without a token.
+      // With a Firebase user this is the token race (fetch
+      // failed/slow) — re-hello with the token, same bounded
+      // backoff as login rule (b). Without a user the gate is
+      // already up: drop the saved session (its seat cannot be
+      // reclaimed without a login) and stay on the gate.
+      if (/Masuk dengan Google dulu untuk main/.test(m.message)) {
+        if (S.fbUser) {
+          const delay = nextLoginRetryDelay();
+          if (delay === null) showLoginRetry();
+          else setTimeout(() => { if (S.fbUser) sendHello(); }, delay);
+        } else {
+          clearSession();
+        }
+        break;
+      }
+      // 2026-11-19 (Sensei): the server just proved we are in no room —
+      // a lobby still on screen is stale. Leave it gracefully instead
+      // of toasting an error at a dead room. (leave_room itself is
+      // idempotent server-side now, so this fires for other actions —
+      // chat, ready, mode changes — sent from a stale lobby.)
+      if (m.message === 'Kamu tidak di room mana pun'
+        && !$('screen-lobby').classList.contains('hidden')) {
+        S.roomCode = null;
+        toast('Kamu sudah tidak di room itu');
+        openGameMenu();
+        break;
+      }
+      if (/FULL|tidak bisa ditonton|belum mulai main/i.test(m.message)) {
+        const w = $('watch-error');
+        if (w && !$('screen-ngintip').classList.contains('hidden')) w.textContent = m.message;
+        else toast(m.message);
+      } else if (/room|kode/i.test(m.message)) {
+        // 2026-11-18 (Sensei): a "room" error belongs to the join box
+        // ONLY while the game menu is on screen. The old code wrote
+        // every such error there unconditionally — an invite rejection
+        // ("Arona sedang bermain di room lain") arrived while the
+        // leader sat in the lobby, so they saw NOTHING, and the stale
+        // line haunted the room list afterwards. Off-menu: toast it.
+        const j = $('join-error');
+        if (j && !$('screen-gamemenu').classList.contains('hidden')) j.textContent = m.message;
+        else toast(m.message);
+      } else toast(m.message);
+      break;
+    // Single session (2026-11-07, Sensei): this account just logged
+    // in on another device — this session is over. The server closes
+    // the socket right after this message; the room cleanup follows
+    // the normal disconnect path, like any dropped connection.
+    case 'session_replaced':
+      handleSessionReplaced();
       break;
   }
 }
@@ -268,41 +1190,169 @@ function refreshRooms() {
   send('list_rooms');
 }
 function ensureHelloQuiet() {
-  const nick = currentNick() || 'Tamu';
-  if (!S.helloSent) { send('hello', { nickname: nick }); S.helloSent = true; S.nickname = nick; }
+  // Login wajib (Opsi A): no Firebase user, no hello — and false,
+  // so callers that check the return value stop quietly.
+  if (!S.fbUser) return false;
+  if (!S.helloSent) sendHello();
   return true;
 }
 // ---------- two-level menu: game menu + nickname gate + settings ----------
+// Coming-soon games (Sensei, 2026-11-09): home cards that are
+// marketing only — they never start a game or a room. Clicking one
+// shakes the card and Arona says "Segera hadir~!" (Sensei 2026-11-19:
+// the old "sedang dibuat" modal was replaced by the bubble). The
+// descriptions below stay as the data source for a future info view.
+const COMING_SOON_GAMES = {
+  getbroke: ['Get Broke', 'Monopoli unik — kalau monopoli biasa tujuannya jadi kaya, di sini tujuannya jadi bangkrut! Gamenya dirancang setelah Ludo selesai.'],
+  ular: ['Ular Tangga', 'Game board ular tangga dengan keunikannya sendiri. Masih dibahas.'],
+  tower: ['Tower Defense', 'Game tower defense dengan keunikannya sendiri.'],
+  mystery: ['???', 'Game ini belum ditentukan — masih dirahasiakan.'],
+};
 function enterGame(game) {
+  // Home interaktif: "See more game" expands the extra cards.
+  if (game === 'seemore') { toggleHomeMore(); return; }
+  const cs = COMING_SOON_GAMES[game];
+  if (cs) { homeComingSoon(game); return; }
   S.game = game;
-  if (!currentNick()) { openNickModal(); return; }
+  if (!S.fbUser) { showLoginGate(); return; }
   openGameMenu();
 }
+
+// ---------- home interaktif (Sensei 2026-11-19) ----------
+// See more: the main grid shows 4 cards max (UNO, Ludo, Catur,
+// See more); the other 5 games live in a collapsed second grid.
+let homeMoreOpen = false;
+function toggleHomeMore() {
+  homeMoreOpen = !homeMoreOpen;
+  $('home-grid-more').classList.toggle('hidden', !homeMoreOpen);
+  $('btn-hide-more').classList.toggle('hidden', !homeMoreOpen);
+  $('pick-seemore').setAttribute('aria-expanded', homeMoreOpen ? 'true' : 'false');
+  $('seemore-go').textContent = homeMoreOpen ? 'Sembunyikan ↑' : 'Lihat ↓';
+}
+// Coming-soon card tap: gentle shake + Arona's "Segera hadir~!" bubble.
+// Never opens a menu or a room.
+function homeComingSoon(game) {
+  const card = document.querySelector(`.game-card[data-game="${game}"]`);
+  if (card) {
+    card.classList.remove('uc-shake');
+    void card.offsetWidth;
+    card.classList.add('uc-shake');
+    setTimeout(() => card.classList.remove('uc-shake'), 450);
+  }
+  showHomeAronaTip('Segera hadir~!');
+}
+// Arona companion tips (plain text only — rendered via textContent).
+const HOME_ARONA_TIPS = [
+  'Hai, Sensei~! Mau main apa hari ini?',
+  'Jangan lupa klaim Coin harian ya~!',
+  'UNO lagi rame lho, gas main bareng!',
+  'Streak-mu dijaga ya, klaim tiap hari!',
+  'Ketuk kartunya buat mulai main~!',
+];
+let homeAronaTipIdx = 0;
+let homeAronaBubbleTimer = null;
+function showHomeAronaTip(text, sticky) {
+  const b = $('home-arona-bubble');
+  if (!b) return;
+  b.textContent = text;
+  b.classList.remove('hidden', 'fading');
+  if (homeAronaBubbleTimer) clearTimeout(homeAronaBubbleTimer);
+  // Sticky = shopkeeper greeting: rotation replaces it, no auto-hide.
+  homeAronaBubbleTimer = sticky ? null
+    : setTimeout(() => b.classList.add('hidden'), 4500);
+}
+// Tap Arona: she hops (squash & stretch). As shopkeeper she cycles
+// shop greetings; otherwise the generic companion tips.
+function tapHomeArona() {
+  const btn = $('home-arona-btn');
+  if (btn) { btn.classList.remove('hop'); void btn.offsetWidth; btn.classList.add('hop'); }
+  if (homeAronaShopTimer) {
+    clearInterval(homeAronaShopTimer);
+    nextShopkeeperLine();
+    homeAronaShopTimer = setInterval(nextShopkeeperLine, 6500);
+    return;
+  }
+  homeAronaTipIdx = (homeAronaTipIdx + 1) % HOME_ARONA_TIPS.length;
+  showHomeAronaTip(HOME_ARONA_TIPS[homeAronaTipIdx]);
+}
+// Player status strip: real data from S.account (same source as the
+// Me screen). Refreshed from renderDaily (every account render) and
+// from showScreen (home shown). The coin value pops when it grows.
+let homeLastCoins = null;
+function renderHomeStatus() {
+  syncShopFab();
+  const strip = $('home-status');
+  const daily = $('home-daily');
+  if (!S.loggedIn || !S.account) {
+    strip.classList.add('hidden');
+    daily.classList.add('hidden');
+    return;
+  }
+  strip.classList.remove('hidden');
+  daily.classList.remove('hidden');
+  const av = $('home-avatar');
+  const meta = avatarMeta(getAvatarId());
+  if (meta) {
+    av.innerHTML = meta.emoji
+      ? `<span class="avatar-emoji" style="background:${meta.bg || ''}">${meta.emoji}</span>`
+      : `<img class="home-avatar-img" src="assets/avatars/${meta.file}" alt="">`;
+    av.style.background = meta.emoji ? (meta.bg || '') : '';
+  } else {
+    av.textContent = avatarInitials(currentNick());
+    av.style.background = avatarBg(currentNick());
+  }
+  $('home-name').textContent = currentNick() || 'Pemain';
+  $('home-level').textContent = 'Lv ' + S.account.level;
+  const xpInLevel = S.account.xp % 500;
+  $('home-xp-bar').style.width = Math.min(100, Math.round((xpInLevel / 500) * 100)) + '%';
+  $('home-xp-text').textContent = xpInLevel + '/500 XP';
+  const coins = S.account.coins || 0;
+  const coinsEl = $('home-coins');
+  coinsEl.textContent = coins.toLocaleString('id-ID');
+  if (homeLastCoins !== null && coins > homeLastCoins) {
+    coinsEl.classList.remove('coin-pop');
+    void coinsEl.offsetWidth;
+    coinsEl.classList.add('coin-pop');
+  }
+  homeLastCoins = coins;
+  $('home-streak').textContent = S.account.streak;
+}
 const GAME_MENU = {
-  chess: ['♟️ Catur', '2 pemain · klasik, timer per giliran'],
-  uno: ['🃏 UNO', '2–8 pemain · tumpuk +2/+4, jangan lupa teriak UNO!'],
-  truth: ['🎡 Truth or Truth', '2–8 pemain · roda acak, jawab jujur, kumpulkan reaksi!'],
-  ludo: ['🎲 Ludo Jahat', '4 pemain · kartu skill attack, defense & netral'],
+  chess: ['Catur', 'VS AI · Meriam Kaca'],
+  uno: ['UNO', '2–8 pemain · Chaos/Hell'],
+  truth: ['Truth or Truth', '2–8 pemain · roda acak, jawab jujur, kumpulkan reaksi!'],
+  ludo: ['Ludo Jahat', '4 pemain · Normal/Jahat'],
 };
 
 function openGameMenu() {
+  // 2026-11-18 (Sensei): a join error refers to a past attempt — never
+  // let it survive onto a fresh visit of the menu.
+  $('join-error').textContent = '';
   const [title, sub] = GAME_MENU[S.game] || GAME_MENU.chess;
   $('gm-title').textContent = title;
   $('gm-sub').textContent = sub;
   $('bot-card').classList.toggle('hidden', S.game !== 'uno');
   $('ai-card').classList.toggle('hidden', S.game !== 'chess');
   $('ludo-card').classList.toggle('hidden', S.game !== 'ludo');
-  $('room-card').classList.toggle('hidden', S.game === 'ludo');
+  $('room-card').classList.toggle('hidden', false); // Ludo juga punya room list (Sensei 2026-11-04)
   $('gm-beta').classList.toggle('hidden', S.game !== 'truth');
   // Sensei's playtest door (2026-10-22): a quiet "( test bot )" entry in
   // the Truth menu footer — solo Truth against simulated bot answers.
   $('truth-testbot-row').classList.toggle('hidden', S.game !== 'truth');
+  // Lobby interaktif (Sensei 2026-11-19): per-game accent + header
+  // icon follow the current game; the bot stepper mirrors #bot-size.
+  const menu = $('screen-gamemenu');
+  menu.dataset.game = S.game;
+  menu.querySelectorAll('#gm-icon .gm-ic').forEach((el) => {
+    el.classList.toggle('hidden', el.dataset.game !== S.game);
+  });
+  syncBotSizeStepper();
   showScreen('screen-gamemenu');
   refreshRooms();
 }
 
 function openTestBot() {
-  showModal('🤖 Test Bot — Truth or Truth',
+  showModal('Test Bot — Truth or Truth',
     '<p class="muted">Main Truth sendirian: kursi lain diisi bot yang menjawab dengan simulasi, supaya Sensei bisa uji coba alur gamenya.</p>' +
     '<label for="testbot-size">Total pemain (termasuk kamu)</label>' +
     '<select id="testbot-size"><option value="2">2 pemain</option>' +
@@ -310,7 +1360,7 @@ function openTestBot() {
     '<option value="8">8 pemain</option></select>',
     [
       {
-        label: '▶️ Mulai', cls: 'primary',
+        label: 'Mulai', cls: 'primary',
         onClick: () => {
           if (ensureHello()) {
             send('create_truth_bot_room', { size: parseInt($('testbot-size').value, 10) });
@@ -320,21 +1370,100 @@ function openTestBot() {
       { label: 'Batal', cls: 'ghost' },
     ]);
 }
-function openNickModal() {
-  $('nick-input').value = currentNick();
-  $('nick-modal-error').textContent = '';
-  $('nick-modal').classList.remove('hidden');
-  setTimeout(() => $('nick-input').focus(), 60);
+// Edit profil (Sensei 2026-11-10): satu menu edit — warna nama + gelar +
+// nickname + bio — dibuka dari icon pensil di baris nama Me. Re-sync
+// dulu supaya picker + isian selalu menampilkan nilai terbaru.
+function openProfileEdit() {
+  renderProfile();
+  $('profile-edit-modal').classList.remove('hidden');
 }
-function closeNickModal() { $('nick-modal').classList.add('hidden'); }
-function saveNickFromModal() {
-  const v = $('nick-input').value.trim();
-  if (!v) { $('nick-modal-error').textContent = 'Isi nickname dulu ya'; return; }
-  if (v.length > 16) { $('nick-modal-error').textContent = 'Maksimal 16 karakter'; return; }
-  S.nickname = v;
-  saveLocalNick();
-  closeNickModal();
-  openGameMenu();
+function closeProfileEdit() { $('profile-edit-modal').classList.add('hidden'); }
+// Nickname rule (Sensei 2026-11-08, baku): max 8 karakter, huruf +
+// angka + spasi saja. Mirrors the server validator (validate.js) so
+// the user sees the error before the round trip. Returns the error
+// message, or null when the nickname is fine.
+function nickClientError(v) {
+  if (!v) return 'Isi nickname dulu ya';
+  if (v.length > 8) return 'Maksimal 8 karakter';
+  if (!/^[\p{L}\p{N} ]+$/u.test(v)) return 'Nickname hanya boleh huruf, angka, dan spasi';
+  return null;
+}
+
+// ---------- release announce "Yang Baru" (Sensei, 2026-11-08) ----------
+// Every release ships a short outline of the new features. Content
+// lives in public/announce.json so the next release is a JSON edit
+// only (see the _howto field there): bump version to
+// 1.<release>.<day>.<month>, update date + items, deploy.
+// The popup is the FIRST thing a player sees on open after an update:
+// it fires at boot, on the home screen, before any interaction —
+// never gated on login, hello, or welcome. Once per version, then
+// never again for that version (re-open from Settings > Yang Baru).
+// A missing/offline JSON or an open modal means silently skip this
+// boot; the next open tries again. Nothing here blocks the app.
+const ANNOUNCE_SEEN_KEY = 'mabar-announce-seen';
+const ANNOUNCE = { data: null, loading: null };
+
+// Pure decision, kept testable: show only when the stored version
+// differs from the current one. A null/empty stored version (never
+// seen) shows; an empty current version never shows.
+function shouldShowAnnounce(seenVersion, currentVersion) {
+  if (!currentVersion || typeof currentVersion !== 'string') return false;
+  return seenVersion !== currentVersion;
+}
+function readSeenAnnounceVersion() {
+  try { return localStorage.getItem(ANNOUNCE_SEEN_KEY); } catch { return null; }
+}
+function saveSeenAnnounceVersion(version) {
+  try { localStorage.setItem(ANNOUNCE_SEEN_KEY, version); } catch { /* private mode */ }
+}
+function loadAnnounce() {
+  if (ANNOUNCE.data) return Promise.resolve(ANNOUNCE.data);
+  if (ANNOUNCE.loading) return ANNOUNCE.loading;
+  // Same no-store pattern as the cosmetics manifests (v40): a stale
+  // announce must never ship — the file is under 1 KB.
+  ANNOUNCE.loading = fetch('announce.json', { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      const ok = d && typeof d.version === 'string' && d.version
+        && typeof d.title === 'string' && d.title
+        && Array.isArray(d.items) && d.items.length > 0;
+      ANNOUNCE.data = ok ? d : null;
+      const vEl = $('announce-version');
+      if (vEl && ANNOUNCE.data) vEl.textContent = 'v' + ANNOUNCE.data.version;
+      return ANNOUNCE.data;
+    })
+    .catch(() => null);
+  return ANNOUNCE.loading;
+}
+function announceBodyHTML(data) {
+  const items = data.items.map((it) => `<li>${escapeHtml(it)}</li>`).join('');
+  return `<div class="announce-head"><span class="announce-badge">v${escapeHtml(data.version)}</span>`
+    + `<span class="muted announce-date">${escapeHtml(data.date || '')}</span></div>`
+    + `<ul class="announce-list">${items}</ul>`;
+}
+function showAnnounceModal(data) {
+  showModal(data.title || 'Yang Baru di MABAR.io', announceBodyHTML(data), [
+    { label: 'Siap, mengerti', cls: 'primary', onClick: () => saveSeenAnnounceVersion(data.version) },
+  ], 'announce');
+}
+async function maybeShowAnnounce() {
+  const data = await loadAnnounce();
+  if (!data) return;
+  if (!shouldShowAnnounce(readSeenAnnounceVersion(), data.version)) return;
+  // Never over another modal (confirm, game-over) and never outside
+  // the home screen: if the player already tapped into a game while
+  // the fetch was in flight, skip this boot. (The login gate is not
+  // home — the announce waits until the player is actually in.)
+  if (!$('modal').classList.contains('hidden')) return;
+  if ($('screen-landing').classList.contains('hidden')) return;
+  showAnnounceModal(data);
+}
+// Re-read from Settings > Yang Baru. Same modal, same content; the
+// version is already seen, so closing only re-saves it.
+async function openAnnounce() {
+  const data = await loadAnnounce();
+  if (!data) { toast('Belum ada pengumuman baru'); return; }
+  showAnnounceModal(data);
 }
 // Single sound switch: the Settings tab toggle and the in-game button
 // both call this; the nickname now lives in the Profile tab.
@@ -342,11 +1471,119 @@ function setSound(on) {
   soundOn = on;
   try { localStorage.setItem('cua-sound', on ? 'on' : 'off'); } catch { /* private mode */ }
   if (!on && 'speechSynthesis' in window) speechSynthesis.cancel();
-  const b = $('btn-sound'); if (b) b.textContent = on ? '🔊' : '🔇';
+  const b = $('btn-sound'); if (b) b.textContent = on ? 'ON' : 'OFF';
   const t = $('set-sound'); if (t) t.checked = on;
 }
-const GAME_LABEL = { chess: '♟️ Catur', uno: '🃏 UNO', truth: '🎡 Truth' };
-const GAME_NAME = { chess: 'catur', uno: 'UNO', truth: 'Truth or Truth' };
+const GAME_LABEL = { chess: 'Catur', uno: 'UNO', truth: 'Truth', ludo: 'Ludo' };
+const GAME_NAME = { chess: 'catur', uno: 'UNO', truth: 'Truth or Truth', ludo: 'Ludo' };
+
+// ---------- lobby interaktif (Sensei 2026-11-19) ----------
+// Room color: the server names rooms Red/Blue/Green/Yellow — the
+// color class comes from a whitelist, never from the raw name, so a
+// hostile room name cannot inject a class. Self-contained: the room
+// list test extracts this function alone (see room_list_names).
+function roomColorClass(name) {
+  const colors = { red: 'room-red', blue: 'room-blue', green: 'room-green', yellow: 'room-yellow' };
+  const n = String(name || '').toLowerCase();
+  for (const key of Object.keys(colors)) {
+    if (n.includes(key)) return colors[key];
+  }
+  return '';
+}
+// Occupancy dots: one dot per play seat, filled for each player in
+// the room. Pure HTML — counts only, no user content inside.
+// Self-contained (see roomColorClass).
+function roomOccupancyDots(filled, total) {
+  const t = Math.max(1, total || 1);
+  const f = Math.max(0, Math.min(t, filled || 0));
+  let dots = '';
+  for (let i = 0; i < t; i++) {
+    dots += `<span class="occ-dot${i < f ? ' filled' : ''}"></span>`;
+  }
+  return `<span class="room-dots" aria-hidden="true">${dots}</span>`;
+}
+// UNO bot size stepper: the stepper walks the same values the old
+// <select> offered (2/4/6/8); the select stays in the DOM as the
+// value store so the bot-room flow reads it unchanged.
+const BOT_SIZES = [2, 4, 6, 8];
+function syncBotSizeStepper() {
+  const sel = $('bot-size');
+  const val = $('bot-size-value');
+  if (!sel || !val) return;
+  const size = parseInt(sel.value, 10) || 4;
+  val.textContent = size + ' pemain';
+  const minus = $('bot-size-minus');
+  const plus = $('bot-size-plus');
+  if (minus) minus.disabled = size <= BOT_SIZES[0];
+  if (plus) plus.disabled = size >= BOT_SIZES[BOT_SIZES.length - 1];
+}
+function stepBotSize(dir) {
+  const sel = $('bot-size');
+  if (!sel) return;
+  const cur = BOT_SIZES.indexOf(parseInt(sel.value, 10));
+  const next = BOT_SIZES[Math.min(BOT_SIZES.length - 1, Math.max(0, cur + dir))];
+  sel.value = String(next);
+  syncBotSizeStepper();
+}
+// Lobby Arona companion: same hop + rotating-tips pattern as home.
+const LOBBY_ARONA_TIPS = [
+  'Tekan Siap Main kalau udah siap~!',
+  'Ajak temanmu pakai kode room ya!',
+  'Leader bisa atur mode gamenya lho~',
+  'Arona siap main kapan aja, undang ya!',
+];
+let lobbyAronaTipIdx = 0;
+let lobbyAronaBubbleTimer = null;
+function showLobbyAronaTip(text) {
+  const b = $('lobby-arona-bubble');
+  if (!b) return;
+  b.textContent = text;
+  b.classList.remove('hidden');
+  if (lobbyAronaBubbleTimer) clearTimeout(lobbyAronaBubbleTimer);
+  lobbyAronaBubbleTimer = setTimeout(() => b.classList.add('hidden'), 4500);
+}
+function tapLobbyArona() {
+  const btn = $('lobby-arona-btn');
+  if (btn) { btn.classList.remove('hop'); void btn.offsetWidth; btn.classList.add('hop'); }
+  lobbyAronaTipIdx = (lobbyAronaTipIdx + 1) % LOBBY_ARONA_TIPS.length;
+  showLobbyAronaTip(LOBBY_ARONA_TIPS[lobbyAronaTipIdx]);
+}
+// Leader crown (inline SVG, no emoji): gold crown on the avatar's
+// top-right corner, replacing the old ⭐ star.
+const LOBBY_CROWN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 8.5 6 5.5l3 2.5L12 3l3 5 3-2.5 3.5 3L19.5 19h-15z" fill="#f3d149" stroke="#b8860b" stroke-width="1" stroke-linejoin="round"/></svg>';
+// Copy the room code with a visible "Disalin ✓" on the button itself
+// — the clipboard API can fail (non-secure context, denied
+// permission), so a textarea + execCommand fallback runs and the
+// button feedback shows either way.
+function copyLobbyCode() {
+  const code = $('lobby-code').textContent;
+  const done = () => {
+    const b = $('btn-copy');
+    if (b) {
+      b.textContent = 'Disalin ✓';
+      setTimeout(() => { b.textContent = 'Salin'; }, 2000);
+    }
+    toast('Kode disalin!');
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(code).then(done, () => fallbackCopyText(code, done));
+  } else {
+    fallbackCopyText(code, done);
+  }
+}
+function fallbackCopyText(text, done) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+  } catch { /* clipboard unavailable — the toast still shows the code */ }
+  done();
+}
 
 function renderRoomList(rooms) {
   const box = $('room-list');
@@ -358,89 +1595,1205 @@ function renderRoomList(rooms) {
   }
   for (const r of mine) {
     const div = document.createElement('div');
-    div.className = 'room-item';
+    // Lobby interaktif (Sensei 2026-11-19): room cards carry their
+    // color + occupancy dots. The text line keeps its exact format
+    // (name · LABEL · n/seats + badges + muted name line) — see
+    // test/room_list_names.test.js.
+    const color = roomColorClass(r.name);
+    div.className = color ? 'room-item ' + color : 'room-item';
     const label = GAME_LABEL[r.game] || r.game;
-    // Misi 9: rooms mid-game stay joinable — as a spectator seat
-    const statusLabel = r.status === 'playing' ? ' · 🔴 sedang bermain (bisa menonton)'
-      : r.status === 'decision' ? ' · 🟡 fase keputusan' : '';
-    div.innerHTML = `<span><span class="code">${r.code}</span> · ${label} · ${r.players.length}/${r.maxPlayers}${statusLabel}</span>`;
+    // 2026-11-06 (Sensei): a playing room can no longer be joined —
+    // watching is only possible through the Ngintip menu.
+    const statusLabel = r.status === 'playing' ? ' · sedang bermain' : '';
+    // 2026-11-06 (Sensei, P3): Ludo rooms with bot fill off show it.
+    const botBadge = r.game === 'ludo' && r.fillBots === false ? ' · Tanpa Bot' : '';
+    // Ludo Jahat (Sensei 2026-11-09, Part 4): Jahat rooms show their mode.
+    const modeBadge = r.game === 'ludo' && r.ludoMode === 'jahat' ? ' · Jahat 😈' : '';
+    // Opsi B: rooms have names (Red/Blue/Green/Yellow Room) — show the
+    // name first, the code is the join key.
+    const nameLabel = r.name ? `<span class="code">${r.name}</span> · ` : '';
+    // 2026-11-09 (Sensei, staging bug): the room list never showed WHO
+    // is in a room — only the headcount. The server already sends the
+    // nicknames (rooms.list), so render them on a second muted line,
+    // same as the Ngintip list; an empty room shows no name line.
+    // filter(Boolean): a playing Ludo room with fillBots=false carries
+    // inactive placeholders with nickname '' — they must not leave
+    // stray commas on the name line.
+    const names = (r.players || []).filter(Boolean).map((n) => escapeHtml(n)).join(', ');
+    const seats = r.seats || r.maxPlayers;
+    div.innerHTML = `<span class="room-item-main"><span class="room-item-line">${nameLabel}${label} · ${r.players.length}/${seats}${statusLabel}${botBadge}${modeBadge}</span>${roomOccupancyDots(r.players.length, seats)}${names ? `<br><span class="muted">${names}</span>` : ''}</span>`;
     const b = document.createElement('button');
-    b.className = 'btn secondary small'; b.textContent = 'Gabung';
-    b.onclick = () => { if (ensureHello()) send('join_room', { code: r.code }); };
+    // Exit + surrender (2026-11-11, Sensei): a room with my bot-held
+    // seat offers "Masuk Lagi" instead of "Gabung" — the game is
+    // already playing, so a normal join is impossible.
+    if (r.rejoinable) {
+      b.className = 'btn primary small'; b.textContent = 'Masuk Lagi';
+      b.onclick = () => { if (ensureHello()) send('rejoin_game', { code: r.code }); };
+    } else if (r.status === 'playing') {
+      b.className = 'btn ghost small'; b.textContent = 'Bermain…'; b.disabled = true;
+    } else {
+      b.className = 'btn secondary small'; b.textContent = 'Gabung';
+      b.onclick = () => { if (ensureHello()) send('join_room', { code: r.code }); };
+    }
     div.appendChild(b);
     box.appendChild(div);
   }
 }
 
-// ---------- lobby ----------
+// ---------- Ngintip (2026-11-06, Sensei) ----------
+// Watching a running game lives on its own menu: a list of the rooms
+// that are playing right now. Login wajib (Opsi A): watching needs
+// an account too. The cap (10) is never shown — a full room only
+// reports FULL.
+function openNgintip() {
+  if (!S.fbUser) { showLoginGate(); return; }
+  if (!ensureHello()) return;
+  showScreen('screen-ngintip');
+  refreshWatchList();
+}
+function refreshWatchList() {
+  if (!ensureHelloQuiet()) return;
+  send('watch_list');
+}
+function renderWatchList(rooms) {
+  const box = $('watch-list');
+  box.innerHTML = '';
+  if (!rooms.length) {
+    box.innerHTML = '<p class="muted">Belum ada game yang sedang berlangsung. Coba lagi nanti ya!</p>';
+    return;
+  }
+  for (const r of rooms) {
+    const div = document.createElement('div');
+    div.className = 'room-item';
+    const label = GAME_LABEL[r.game] || r.game;
+    // 2026-11-09 (staging bug fix, same class as the room list):
+    // filter(Boolean) so an inactive placeholder's empty nickname
+    // never leaves a stray comma on the name line.
+    const names = (r.players || []).filter(Boolean).map((n) => escapeHtml(n)).join(', ');
+    // Ludo Jahat (Sensei 2026-11-09, Part 4): Ngintip shows the mode.
+    const modeBadge = r.game === 'ludo' && r.ludoMode === 'jahat' ? ' · Jahat 😈' : '';
+    div.innerHTML = `<span><span class="code">${escapeHtml(r.name || r.code)}</span> · ${label}${modeBadge}<br><span class="muted">${names}</span></span>`;
+    const b = document.createElement('button');
+    if (r.spectatorFull) {
+      b.className = 'btn ghost small'; b.textContent = 'FULL'; b.disabled = true;
+    } else {
+      b.className = 'btn secondary small'; b.textContent = 'Tonton';
+      b.onclick = () => { S.ngintip = true; send('spectate', { code: r.code }); };
+    }
+    div.appendChild(b);
+    box.appendChild(div);
+  }
+}
+
+// ---------- Turnamen (Sensei 2026-11-21) ----------
+// A tournament room has a title, a locked game/mode, and a referee
+// who watches (never plays) and can pause (max 5 min, auto-resume)
+// and kick players. The referee's uid is never sent to clients —
+// only presence — so re-entry as referee is gated server-side by
+// refereeId; this device only REMEMBERS which rooms I refereed, to
+// show the Wasit button (a wrong tap gets a clear server error).
+const TOURNAMENT_REF_KEY = 'cua-referee-rooms';
+function refereeRoomCodes() {
+  try { const v = JSON.parse(localStorage.getItem(TOURNAMENT_REF_KEY) || '[]'); return Array.isArray(v) ? v : []; }
+  catch { return []; }
+}
+function rememberRefereeRoom(code) {
+  const codes = refereeRoomCodes().filter((c) => c !== code);
+  codes.unshift(code);
+  try { localStorage.setItem(TOURNAMENT_REF_KEY, JSON.stringify(codes.slice(0, 20))); }
+  catch { /* storage full/blocked — the Wasit button just won't remember */ }
+}
+function forgetRefereeRoom(code) {
+  try { localStorage.setItem(TOURNAMENT_REF_KEY, JSON.stringify(refereeRoomCodes().filter((c) => c !== code))); }
+  catch { /* ignore */ }
+}
+function openTournamentList() {
+  if (!S.fbUser) { showLoginGate(); return; }
+  if (!ensureHello()) return;
+  showScreen('screen-tournament-list');
+  refreshTournamentList();
+}
+function refreshTournamentList() {
+  if (!ensureHelloQuiet()) return;
+  send('list_tournament_rooms');
+}
+function tournamentModeLabel(r) {
+  if (r.game === 'uno') return (r.unoMode && r.unoMode !== 'normal' ? ' · ' + r.unoMode : '') + (r.unoUnlimited ? ' · ∞' : '');
+  if (r.game === 'ludo') return r.ludoMode === 'jahat' ? ' · Jahat 😈' : '';
+  return '';
+}
+function renderTournamentList(rooms) {
+  const box = $('tournament-list');
+  box.innerHTML = '';
+  if (!rooms.length) {
+    box.innerHTML = '<p class="muted">Belum ada turnamen. Buat sendiri dan jadi wasitnya!</p>';
+    return;
+  }
+  const myRefCodes = refereeRoomCodes();
+  for (const r of rooms) {
+    const div = document.createElement('div');
+    div.className = 'room-item';
+    const label = GAME_LABEL[r.game] || r.game;
+    const names = (r.players || []).filter(Boolean).map((n) => escapeHtml(n)).join(', ');
+    const status = r.status === 'playing' ? 'Sedang main' : 'Lobby';
+    const refMark = r.refereePresent ? ' · Wasit ada' : ' · Wasit belum masuk';
+    div.innerHTML = `<span><span class="tournament-title">${escapeHtml(r.title || r.code)}</span><br><span class="tournament-meta">${label}${tournamentModeLabel(r)} · ${status} · ${r.playerCount}/${r.seats} pemain${refMark}</span><br><span class="muted">${names}</span></span>`;
+    const btns = document.createElement('div');
+    btns.className = 'tournament-row-btns';
+    // Ikut (join as a player): lobby only, seats left.
+    if (r.status === 'lobby' && r.playerCount < r.seats) {
+      const join = document.createElement('button');
+      join.className = 'btn secondary small'; join.textContent = 'Ikut';
+      join.onclick = () => { if (ensureHello()) send('join_room', { code: r.code }); };
+      btns.appendChild(join);
+    }
+    // Wasit (re-enter as referee): when no referee is present, or
+    // when this device remembers me as this room's referee.
+    if (!r.refereePresent || myRefCodes.includes(r.code)) {
+      const ref = document.createElement('button');
+      ref.className = 'btn ghost small'; ref.textContent = 'Wasit';
+      ref.onclick = () => { if (ensureHello()) send('ref_join', { code: r.code }); };
+      btns.appendChild(ref);
+    }
+    div.appendChild(btns);
+    box.appendChild(div);
+  }
+}
+let tournamentGame = 'uno'; // selected game on the create screen
+function openTournamentCreate() {
+  if (!S.fbUser) { showLoginGate(); return; }
+  if (!ensureHello()) return;
+  showScreen('screen-tournament-create');
+  $('tournament-title-error').textContent = '';
+}
+function selectTournamentGame(game) {
+  tournamentGame = game;
+  $('tournament-game').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.game === game));
+  $('tournament-mode-uno').classList.toggle('hidden', game !== 'uno');
+  $('tournament-mode-ludo').classList.toggle('hidden', game !== 'ludo');
+  $('tournament-mode-truth').classList.toggle('hidden', game !== 'truth');
+  $('tournament-mode-chess').classList.toggle('hidden', game !== 'chess');
+}
+function submitTournamentCreate() {
+  const title = $('tournament-title').value.trim();
+  const err = $('tournament-title-error');
+  if (!title) { err.textContent = 'Judul turnamen wajib diisi.'; return; }
+  if (title.length > 40) { err.textContent = 'Judul maksimal 40 karakter.'; return; }
+  err.textContent = '';
+  const data = { title, game: tournamentGame };
+  // Field names MUST match game/validate.js create_tournament_room:
+  // the mode rides `mode` (validMode/validLudoMode read it — `unoMode`
+  // / `ludoMode` would be silently dropped and the tournament would
+  // always be Normal), Truth explicit rides `explicitMode`.
+  if (tournamentGame === 'uno') {
+    data.mode = $('tournament-uno-mode').value;
+    data.unlimited = $('tournament-uno-unlimited').checked;
+  } else if (tournamentGame === 'ludo') {
+    data.mode = $('tournament-ludo-mode').value;
+  } else if (tournamentGame === 'truth') {
+    const total = $('tournament-truth-total').value;
+    if (total) data.totalQuestions = Number(total);
+    data.explicitMode = $('tournament-truth-explicit').checked;
+  }
+  if (!ensureHello()) return;
+  send('create_tournament_room', data);
+}
+
+// ---------- Turnamen v2 — pendaftaran + arsip (Fase 1, 2026-11-25) ----------
+// Unlike v1 (a room you join and play at once), a v2 tournament opens
+// with REGISTRATION: players sign up into capped slots (a full list
+// spills into a FIFO waitlist), the host closes registration and starts
+// the tournament, the server records every game result, and the
+// finished tournament lands in the archive + each player's history.
+// The server never sends account identifiers to clients — the host is
+// recognised by nickname only (S.nickname === hostNickname), and that
+// only hides/shows buttons; the server authorizes every host action.
+
+// Max-slot choices per game (contract): chess 2, ludo 2/4, uno 2/4/8,
+// truth 2/4/8. Default = the largest option for the chosen game.
+const T2_SLOT_OPTIONS = { chess: [2], ludo: [2, 4], uno: [2, 4, 8], truth: [2, 4, 8] };
+function t2SlotOptions(game) {
+  return T2_SLOT_OPTIONS[game] || [2];
+}
+function t2StatusLabel(status) {
+  return { pendaftaran: 'Pendaftaran dibuka', berjalan: 'Sedang berjalan',
+    selesai: 'Selesai', dibatalkan: 'Dibatalkan' }[status] || status || '';
+}
+// Single source of truth for "registration closed while the
+// tournament is still open" (2026-11-25): the detail subtitle and
+// the info chip both derive from this — they can never disagree
+// (before: the subtitle read status only, the chip read
+// registrationClosed, so they showed opposite states).
+function t2IsRegistrationClosed(meta) {
+  return !!meta && meta.status === 'pendaftaran' && !!meta.registrationClosed;
+}
+function t2MetaStatusLabel(meta) {
+  if (t2IsRegistrationClosed(meta)) return 'Pendaftaran ditutup';
+  return t2StatusLabel(meta && meta.status);
+}
+// Mode suffix for a v2 meta/list entry (game + mode + unlimited +
+// truth options). Dynamic parts are escaped — the result is safe to
+// drop into innerHTML at every call site.
+function t2ModeLabel(meta) {
+  if (!meta) return '';
+  if (meta.game === 'uno') {
+    return (meta.mode && meta.mode !== 'normal' ? ' · ' + escapeHtml(meta.mode) : '')
+      + (meta.unlimited ? ' · ∞' : '');
+  }
+  if (meta.game === 'ludo') return meta.mode === 'jahat' ? ' · Jahat 😈' : '';
+  if (meta.game === 'truth') {
+    return (meta.totalQuestions ? ` · ${Number(meta.totalQuestions) || ''} soal` : '')
+      + (meta.explicitMode ? ' · Eksplisit' : '');
+  }
+  return '';
+}
+// Short local date ("25 Nov 2026") for archive + history rows.
+function t2FormatDate(ms) {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta' });
+}
+// Host check — nickname only (see the block header). Display gating
+// only; the server re-checks the host on every host message.
+function t2IsHost(meta) {
+  return !!meta && S.nickname === meta.hostNickname;
+}
+// My registration status in this tournament ('terdaftar' | 'waitlist'
+// | 'batal' | null when not registered).
+function t2MyRegistration(t) {
+  const regs = (t && Array.isArray(t.registrants)) ? t.registrants : [];
+  const me = regs.find((r) => r.nickname === S.nickname);
+  return me ? me.status : null;
+}
+// First room code across all rounds (Fase 1: a single game, one room).
+function t2DetailRoomCode(t) {
+  const rounds = (t && t.rounds) || {};
+  for (const rn of Object.keys(rounds).sort((a, b) => Number(a) - Number(b))) {
+    const matches = (rounds[rn] && rounds[rn].matches) || {};
+    for (const mid of Object.keys(matches)) {
+      if (matches[mid] && matches[mid].roomCode) return matches[mid].roomCode;
+    }
+  }
+  return null;
+}
+
+// ----- v2 list -----
+function openTournamentV2List() {
+  if (!S.fbUser) { showLoginGate(); return; }
+  if (!ensureHello()) return;
+  showScreen('screen-tournament-v2-list');
+  refreshTournamentV2List();
+}
+function refreshTournamentV2List() {
+  if (!ensureHelloQuiet()) return;
+  send('list_tournaments_v2');
+}
+function renderTournamentV2List(tournaments) {
+  const box = $('t2-list');
+  box.innerHTML = '';
+  const list = Array.isArray(tournaments) ? tournaments : [];
+  if (!list.length) {
+    box.innerHTML = '<p class="muted">Belum ada turnamen v2. Buat sendiri dan buka pendaftaran!</p>';
+    return;
+  }
+  for (const t of list) {
+    const div = document.createElement('div');
+    div.className = 'room-item tournament-v2-row';
+    const label = GAME_LABEL[t.game] || t.game;
+    const closes = t.registrationClosesAt
+      ? ` · Tutup ${formatMaintTime(t.registrationClosesAt)}` : '';
+    div.innerHTML = `<span><span class="tournament-title">${escapeHtml(t.title || t.id)}</span><br>` +
+      `<span class="tournament-meta">${escapeHtml(label)}${t2ModeLabel(t)} · Wasit ${escapeHtml(t.hostNickname || '?')} · ${Number(t.registeredCount) || 0}/${Number(t.maxSlots) || '?'} slot${closes}</span><br>` +
+      `<span class="tournament-v2-status">${escapeHtml(t2StatusLabel(t.status))}</span></span>`;
+    div.onclick = () => openTournamentV2Detail(t.id, 'list');
+    box.appendChild(div);
+  }
+}
+
+// ----- v2 create -----
+let t2Game = 'uno'; // selected game on the v2 create screen
+let t2Slots = 8; // selected max slots (default = largest for the game)
+function openTournamentV2Create() {
+  if (!S.fbUser) { showLoginGate(); return; }
+  if (!ensureHello()) return;
+  showScreen('screen-tournament-v2-create');
+  $('t2-title-error').textContent = '';
+  selectTournamentV2Game(t2Game);
+}
+function selectTournamentV2Game(game) {
+  t2Game = game;
+  $('t2-game').querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.game === game));
+  $('t2-mode-uno').classList.toggle('hidden', game !== 'uno');
+  $('t2-mode-ludo').classList.toggle('hidden', game !== 'ludo');
+  $('t2-mode-truth').classList.toggle('hidden', game !== 'truth');
+  $('t2-mode-chess').classList.toggle('hidden', game !== 'chess');
+  renderT2SlotOptions();
+}
+function renderT2SlotOptions() {
+  const opts = t2SlotOptions(t2Game);
+  if (!opts.includes(t2Slots)) t2Slots = opts[opts.length - 1]; // default = largest
+  const box = $('t2-slots');
+  box.innerHTML = '';
+  for (const n of opts) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'seg-btn' + (n === t2Slots ? ' active' : '');
+    b.textContent = String(n);
+    b.onclick = () => { t2Slots = n; renderT2SlotOptions(); };
+    box.appendChild(b);
+  }
+}
+function submitTournamentV2Create() {
+  const title = $('t2-title').value.trim();
+  const err = $('t2-title-error');
+  if (!title) { err.textContent = 'Judul turnamen wajib diisi.'; return; }
+  if (title.length > 40) { err.textContent = 'Judul maksimal 40 karakter.'; return; }
+  err.textContent = '';
+  const reg = $('t2-registration').value;
+  const data = { title, game: t2Game, maxSlots: t2Slots,
+    registrationMinutes: reg ? Number(reg) : null };
+  // Field names MUST match the v2 contract (game/validate.js
+  // create_tournament_v2): the mode rides `mode`, Truth explicit
+  // rides `explicitMode`, chess/truth send mode 'normal'.
+  if (t2Game === 'uno') {
+    data.mode = $('t2-uno-mode').value;
+    data.unlimited = $('t2-uno-unlimited').checked;
+  } else if (t2Game === 'ludo') {
+    data.mode = $('t2-ludo-mode').value;
+  } else if (t2Game === 'truth') {
+    data.mode = 'normal';
+    const total = $('t2-truth-total').value;
+    data.totalQuestions = total ? Number(total) : null;
+    data.explicitMode = $('t2-truth-explicit').checked;
+  } else {
+    data.mode = 'normal';
+  }
+  if (!ensureHello()) return;
+  send('create_tournament_v2', data);
+}
+function onTournamentV2Created(m) {
+  const id = m.tournamentId || (m.tournament && m.tournament.id);
+  toast('Turnamen dibuat!');
+  if (id) openTournamentV2Detail(id, 'list');
+  else openTournamentV2List();
+}
+
+// ----- v2 detail / registration -----
+function openTournamentV2Detail(id, from) {
+  if (!S.fbUser) { showLoginGate(); return; }
+  if (!ensureHello()) return;
+  S.t2DetailFrom = from || 'list';
+  S.t2DetailId = id;
+  S.t2Detail = null;
+  showScreen('screen-tournament-v2-detail');
+  $('t2-detail-title').textContent = 'Detail Turnamen';
+  $('t2-detail-subtitle').textContent = 'Memuat…';
+  $('t2-detail-info').innerHTML = '';
+  $('t2-detail-registrants').innerHTML = '<p class="muted">Memuat…</p>';
+  $('t2-detail-matches').innerHTML = '';
+  $('t2-detail-standings').innerHTML = '';
+  $('t2-detail-actions').innerHTML = '';
+  send('get_tournament_v2', { tournamentId: id });
+}
+function refreshTournamentV2Detail() {
+  if (!S.t2DetailId || !ensureHelloQuiet()) return;
+  send('get_tournament_v2', { tournamentId: S.t2DetailId });
+}
+// Pending host-action confirmation (2026-11-25): closing
+// registration / cancelling has no dedicated reply type — the pushed
+// tournament_v2_detail IS the success signal, so the router toasts +
+// reloads when it arrives for the pending tournament. The fallback
+// timer covers a lost push: it re-requests the detail instead of
+// leaving the host staring at a stale screen with no confirmation.
+function armT2PendingConfirm(action, id) {
+  S.t2PendingConfirm = { action, id };
+  clearTimeout(S._t2ConfirmTimer);
+  S._t2ConfirmTimer = setTimeout(() => {
+    if (!S.t2PendingConfirm || S.t2PendingConfirm.id !== id) return;
+    refreshTournamentV2Detail();
+  }, 2500);
+}
+function clearT2PendingConfirm() {
+  S.t2PendingConfirm = null;
+  clearTimeout(S._t2ConfirmTimer);
+}
+function onTournamentV2Registered(m) {
+  toast(m.status === 'waitlist' ? 'Slot penuh — kamu masuk waitlist' : 'Pendaftaran berhasil!');
+  refreshTournamentV2Detail();
+}
+function renderTournamentV2Detail(t) {
+  if (!t || !t.meta) return;
+  const meta = t.meta;
+  $('t2-detail-title').textContent = meta.title || 'Turnamen';
+  $('t2-detail-subtitle').textContent =
+    `${GAME_LABEL[meta.game] || meta.game}${t2ModeLabel(meta)} · Wasit ${meta.hostNickname || '?'} · ${t2MetaStatusLabel(meta)}`;
+  const regs = Array.isArray(t.registrants) ? t.registrants : [];
+  const joined = regs.filter((r) => r.status === 'terdaftar').length;
+  const wait = regs.filter((r) => r.status === 'waitlist').length;
+  const closes = meta.registrationClosesAt
+    ? `Pendaftaran tutup ${formatMaintTime(meta.registrationClosesAt)}`
+    : 'Pendaftaran ditutup manual oleh host';
+  $('t2-detail-info').innerHTML =
+    `<span class="tournament-v2-info-item">${joined}/${Number(meta.maxSlots) || '?'} terdaftar</span>` +
+    (wait ? `<span class="tournament-v2-info-item">${wait} waitlist</span>` : '') +
+    `<span class="tournament-v2-info-item">${closes}</span>` +
+    (t2IsRegistrationClosed(meta)
+      ? '<span class="tournament-v2-info-item">Pendaftaran ditutup</span>' : '');
+  renderT2Registrants(t);
+  renderT2Matches(t);
+  renderT2Standings(t);
+  renderT2Actions(t);
+}
+function renderT2Registrants(t) {
+  const box = $('t2-detail-registrants');
+  box.innerHTML = '';
+  const regs = Array.isArray(t.registrants) ? t.registrants : [];
+  const active = regs.filter((r) => r.status !== 'batal');
+  if (!active.length) {
+    box.innerHTML = '<p class="muted">Belum ada peserta.</p>';
+    return;
+  }
+  let waitNo = 0;
+  for (const r of active) {
+    const row = document.createElement('div');
+    row.className = 'tournament-v2-registrant';
+    const tag = r.status === 'waitlist'
+      ? `<span class="tournament-v2-waitlist-tag">Waitlist #${++waitNo}</span>`
+      : '<span class="tournament-v2-joined-tag">Terdaftar</span>';
+    row.innerHTML = `<span class="tournament-v2-registrant-name">${escapeHtml(r.nickname)}</span>${tag}`;
+    box.appendChild(row);
+  }
+}
+function renderT2Matches(t) {
+  const box = $('t2-detail-matches');
+  box.innerHTML = '';
+  const rounds = (t && t.rounds) || {};
+  const roundNos = Object.keys(rounds).sort((a, b) => Number(a) - Number(b));
+  let any = false;
+  for (const rn of roundNos) {
+    const matches = (rounds[rn] && rounds[rn].matches) || {};
+    for (const mid of Object.keys(matches)) {
+      const m = matches[mid];
+      if (!m) continue;
+      any = true;
+      const row = document.createElement('div');
+      row.className = 'tournament-v2-match';
+      const players = Array.isArray(m.players)
+        ? m.players.map((n) => escapeHtml(n)).join(' vs ') : '';
+      const winner = m.result && m.result.winnerNickname
+        ? ` · Juara: ${escapeHtml(m.result.winnerNickname)}` : '';
+      const dur = m.result && typeof m.result.durationMs === 'number'
+        ? ` · ${Math.max(1, Math.round(m.result.durationMs / 60000))} mnt` : '';
+      row.innerHTML = `<span class="tournament-v2-match-round">Ronde ${escapeHtml(String(rn))}</span>` +
+        `<span class="tournament-v2-match-players">${players}</span>` +
+        `<span class="tournament-meta">${escapeHtml(m.status || '')}${winner}${dur}</span>`;
+      box.appendChild(row);
+    }
+  }
+  if (any) {
+    const h = document.createElement('h4');
+    h.className = 'picker-label';
+    h.textContent = 'Pertandingan';
+    box.prepend(h);
+  }
+}
+function renderT2Standings(t) {
+  const box = $('t2-detail-standings');
+  box.innerHTML = '';
+  const st = Array.isArray(t.standings) ? t.standings : [];
+  if (!st.length) return;
+  const h = document.createElement('h4');
+  h.className = 'picker-label';
+  h.textContent = 'Klasemen Akhir';
+  box.appendChild(h);
+  const sorted = st.slice().sort((a, b) => (Number(a.place) || 99) - (Number(b.place) || 99));
+  for (const s of sorted) {
+    const row = document.createElement('div');
+    row.className = 'tournament-v2-standing';
+    const place = Number(s.place) || 0;
+    const medal = place === 1 ? '🥇' : place === 2 ? '🥈' : place === 3 ? '🥉'
+      : (place ? `#${place}` : '');
+    row.innerHTML = `<span class="tournament-v2-standing-place">${medal}</span><span>${escapeHtml(s.nickname)}</span>`;
+    box.appendChild(row);
+  }
+}
+function addT2Action(box, label, cls, onClick) {
+  const b = document.createElement('button');
+  b.className = 'btn ' + cls;
+  b.textContent = label;
+  b.onclick = onClick;
+  box.appendChild(b);
+}
+function renderT2Actions(t) {
+  const box = $('t2-detail-actions');
+  box.innerHTML = '';
+  const meta = t.meta;
+  const tid = t.id;
+  const status = meta.status;
+  const host = t2IsHost(meta);
+  const myStatus = t2MyRegistration(t);
+  const open = status === 'pendaftaran' && !meta.registrationClosed;
+  // Player actions (registration open only). The host/referee never
+  // sees the register button on their own tournament (2026-11-25).
+  if (open && !myStatus && !host) {
+    addT2Action(box, 'Daftar Turnamen', 'primary', () => {
+      if (ensureHello()) send('register_tournament', { tournamentId: tid });
+    });
+  } else if (open && (myStatus === 'terdaftar' || myStatus === 'waitlist')) {
+    addT2Action(box, 'Batal Daftar', 'ghost', () => {
+      if (ensureHello()) send('cancel_registration', { tournamentId: tid });
+    });
+  }
+  // Running: join the match room (same join flow as the v1 list).
+  if (status === 'berjalan') {
+    const code = t2DetailRoomCode(t);
+    if (code) {
+      addT2Action(box, `Masuk Room (${code})`, 'secondary', () => {
+        if (ensureHello()) send('join_room', { code });
+      });
+    }
+  }
+  // Host actions — display gating only; the server authorizes.
+  if (host && status === 'pendaftaran' && !meta.registrationClosed) {
+    addT2Action(box, 'Tutup Pendaftaran', 'secondary', () => {
+      if (ensureHello()) { armT2PendingConfirm('close', tid); send('close_tournament_registration', { tournamentId: tid }); }
+    });
+  }
+  if (host && status === 'pendaftaran' && meta.registrationClosed) {
+    addT2Action(box, 'Mulai Turnamen', 'primary', () => {
+      if (ensureHello()) send('start_tournament_v2', { tournamentId: tid });
+    });
+  }
+  if (host && (status === 'pendaftaran' || status === 'berjalan')) {
+    addT2Action(box, 'Batalkan Turnamen', 'danger', () => confirmCancelTournamentV2(tid));
+  }
+  // Finished / cancelled: read-only note (archive entries land here).
+  if (status === 'selesai') {
+    const p = document.createElement('p');
+    p.className = 'muted';
+    p.textContent = 'Turnamen selesai — hasil tersimpan di arsip.';
+    box.appendChild(p);
+  } else if (status === 'dibatalkan') {
+    const p = document.createElement('p');
+    p.className = 'muted';
+    p.textContent = 'Turnamen ini dibatalkan.';
+    box.appendChild(p);
+  }
+}
+function confirmCancelTournamentV2(id) {
+  showModal('Batalkan turnamen?',
+    '<p class="muted">Turnamen dibatalkan dan dicatat di arsip tanpa juara. Tindakan ini tidak bisa dibatalkan.</p>',
+    [
+      { label: 'Ya, batalkan', cls: 'danger', onClick: () => { if (ensureHello()) { armT2PendingConfirm('cancel', id); send('cancel_tournament_v2', { tournamentId: id }); } } },
+      { label: 'Tidak', cls: 'ghost', onClick: null },
+    ], 'confirm');
+}
+
+// ----- v2 archive -----
+function openTournamentArchive() {
+  if (!S.fbUser) { showLoginGate(); return; }
+  if (!ensureHello()) return;
+  showScreen('screen-tournament-archive');
+  refreshTournamentArchive();
+}
+function refreshTournamentArchive() {
+  if (!ensureHelloQuiet()) return;
+  send('list_tournament_archive');
+}
+function renderTournamentArchive(tournaments) {
+  const box = $('t2-archive-list');
+  box.innerHTML = '';
+  const list = Array.isArray(tournaments) ? tournaments : [];
+  if (!list.length) {
+    box.innerHTML = '<p class="muted">Belum ada turnamen yang selesai.</p>';
+    return;
+  }
+  for (const t of list) {
+    const div = document.createElement('div');
+    div.className = 'room-item tournament-v2-row';
+    const label = GAME_LABEL[t.game] || t.game;
+    const winner = t.winnerNickname ? ` · 🏆 ${escapeHtml(t.winnerNickname)}` : '';
+    const when = t.finishedAt ? ` · ${escapeHtml(t2FormatDate(t.finishedAt))}` : '';
+    div.innerHTML = `<span><span class="tournament-title">${escapeHtml(t.title || t.id)}</span><br>` +
+      `<span class="tournament-meta">${escapeHtml(label)}${winner}${when}</span><br>` +
+      `<span class="tournament-v2-status">${escapeHtml(t2StatusLabel(t.status))}</span></span>`;
+    div.onclick = () => openTournamentV2Detail(t.id, 'archive');
+    box.appendChild(div);
+  }
+}
+
+// ----- my tournament history (Me screen) -----
+// Mirrors requestLeaderboard: one request per minute unless forced.
+function requestTournamentHistory(force) {
+  if (!S.loggedIn) return;
+  const nowMs = Date.now();
+  if (!force && S._t2HistAt && nowMs - S._t2HistAt < 60000) return;
+  S._t2HistAt = nowMs;
+  send('my_tournament_history');
+}
+function renderTournamentHistory() {
+  const list = $('t2-history-list');
+  if (!list) return;
+  if (!S.loggedIn) {
+    list.innerHTML = '<p class="muted">Masuk dengan Google untuk melihat riwayat turnamenmu.</p>';
+    return;
+  }
+  const hist = S.t2History;
+  if (!hist) {
+    list.innerHTML = '<p class="muted">Memuat riwayat…</p>';
+    return;
+  }
+  list.innerHTML = '';
+  if (!hist.length) {
+    list.innerHTML = '<p class="muted">Belum pernah ikut turnamen.</p>';
+    return;
+  }
+  for (const h of hist) {
+    const row = document.createElement('div');
+    row.className = 'tournament-history-row';
+    const label = GAME_LABEL[h.game] || h.game;
+    const place = Number(h.place) || '?';
+    const field = Number(h.fieldSize) || '?';
+    row.innerHTML = `<span><span class="tournament-title">${escapeHtml(h.title || '')}</span><br>` +
+      `<span class="tournament-meta">${escapeHtml(label)} · Juara ${place} dari ${field} · ${escapeHtml(t2FormatDate(h.finishedAt))}</span></span>`;
+    list.appendChild(row);
+  }
+}
+// Sync referee/pause state from any lobby/game snapshot (called
+// from onLobby + onGameState). The server is the source of truth:
+// isReferee is a top-level self-flag on both snapshots (Fase 3).
+function updateTournamentState(m) {
+  S.isTournament = !!m.isTournament;
+  S.tournamentTitle = m.tournamentTitle || null;
+  S.referee = !!m.isReferee;
+  if (S.referee && m.code) rememberRefereeRoom(m.code);
+  if (m.paused != null) { S.paused = !!m.paused; S.pauseEndsAt = m.pauseEndsAt || null; }
+}
+const TOURNAMENT_GAME_SCREENS = ['screen-chess', 'screen-uno', 'screen-ludo', 'screen-truth'];
+// Show/hide the fixed referee + pause UI. Called from showScreen,
+// onLobby and onGameState — the pause banner shows on game screens
+// only (a stale paused flag must never leak onto the lobby), the
+// referee bar only for the referee on game screens.
+function syncTournamentUI() {
+  const onGame = TOURNAMENT_GAME_SCREENS.includes(S.screen);
+  const banner = $('pause-banner');
+  const showBanner = onGame && S.paused;
+  banner.classList.toggle('hidden', !showBanner);
+  $('btn-pause-resume').classList.toggle('hidden', !S.referee);
+  const bar = $('ref-action-bar');
+  const showBar = onGame && S.referee;
+  bar.classList.toggle('hidden', !showBar);
+  $('btn-ref-pause').textContent = S.paused ? '▶ Lanjutkan' : '⏸ Jeda Game';
+  document.body.classList.toggle('ref-bar-on', showBar);
+  if (!onGame) closeRefSheet();
+  const cur = $(S.screen);
+  if (cur) cur.classList.toggle('is-paused', onGame && S.paused);
+  if (showBanner) updatePauseCountdown();
+}
+function updatePauseCountdown() {
+  const el = $('pause-countdown');
+  if (!el || !S.pauseEndsAt) return;
+  const left = Math.max(0, Math.ceil((S.pauseEndsAt - Date.now()) / 1000));
+  const mm = Math.floor(left / 60);
+  const ss = String(left % 60).padStart(2, '0');
+  el.textContent = `${mm}:${ss}`;
+}
+// Referee player sheet: the kick list during a game (mirrors the
+// voice sheet shell). Only live players can be kicked — bots and
+// already-kicked seats are shown but not kickable.
+function openRefSheet() {
+  renderRefPlayerList();
+  $('ref-sheet-backdrop').classList.remove('hidden');
+}
+function closeRefSheet() {
+  $('ref-sheet-backdrop').classList.add('hidden');
+}
+function renderRefPlayerList() {
+  const box = $('ref-player-list');
+  box.innerHTML = '';
+  const players = S.players.filter((p) => !p.spectating);
+  if (!players.length) {
+    box.innerHTML = '<p class="muted">Belum ada pemain.</p>';
+    return;
+  }
+  for (const p of players) {
+    const row = document.createElement('div');
+    row.className = 'ref-player-row' + (p.kicked ? ' is-kicked' : '');
+    const seat = p.seat != null && p.seat >= 0 ? ` · Kursi ${p.seat + 1}` : '';
+    const tag = p.kicked ? '<span class="kicked-tag">di-kick</span>' : '';
+    row.innerHTML = `<span class="ref-player-name">${escapeHtml(p.nickname)}${tag}</span><span class="ref-player-seat">${p.isBot ? 'Bot' : 'Pemain'}${seat}</span>`;
+    const kick = document.createElement('button');
+    kick.className = 'btn danger small';
+    kick.textContent = 'Kick';
+    kick.disabled = !!p.isBot || !!p.kicked;
+    kick.onclick = () => confirmRefKick(p);
+    row.appendChild(kick);
+    box.appendChild(row);
+  }
+}
+function confirmRefKick(p) {
+  showModal('Kick pemain?',
+    `<p class="muted">Kick <strong>${escapeHtml(p.nickname)}</strong> dari turnamen? Kartu/pionnya dikembalikan, dan dia tidak dapat Coin/XP.</p>`,
+    [
+      { label: 'Ya, kick', cls: 'danger', onClick: () => { send('ref_kick', { playerId: p.id }); closeRefSheet(); } },
+      { label: 'Batal', cls: 'ghost', onClick: null },
+    ], 'confirm');
+}
+
+// Bug #3 (Sensei 2026-11-11): Ludo MP needs at least 2 humans to
+// start (server allHumansReady) — a lone player readies forever with
+// no countdown and no explanation. Pure: humans = non-bot,
+// non-inactive lobby members (Arona AI counts, like the server).
+function ludoHumanCount(players) {
+  return (players || []).filter((p) => !p.isBot && !p.inactive).length;
+}
+function ludoNeedsMorePlayers(m) {
+  return !!m && m.game === 'ludo' && ludoHumanCount(m.players) < 2;
+}
+function renderLudoMinPlayersHint(m) {
+  const el = $('lobby-min-players-hint');
+  if (!el) return;
+  el.classList.toggle('hidden', !ludoNeedsMorePlayers(m));
+}
+
+// Bug #8 hardening (Sensei 2026-11-11): the Ready button sent
+// `!S.myReady` on every tap, and S.myReady only updates on the next
+// lobby snapshot — a double-tap before the snapshot arrived sent
+// ready:true then ready:false, silently un-readying the player. One
+// tap at a time: further taps wait for the snapshot (or a 3s
+// fallback, so a lost snapshot never wedges the button).
+let ludoReadyPending = false;
+
+// ---------- lobby (Opsi B) ----------
 function onLobby(m) {
-  S.roomCode = m.code; S.players = m.players; S.hostId = m.hostId; S.game = m.game;
-  S.spectating = false;
+  // BUG #1 (2026-11-07): a stale broadcast from a room the player
+  // already left must never drag them back — the server sends a room's
+  // snapshots only to its members/spectators, and a player holds one
+  // roomCode at a time, so an update for another room is stale by
+  // definition. Ignore it instead of overwriting S.roomCode (which
+  // also re-saved the stale room into the session).
+  if (S.roomCode && m.code !== S.roomCode) return;
+  // 2026-11-06 (Sensei): the room returns to its lobby right after game
+  // over, but the player reads the results first — hold the lobby until
+  // they confirm (see confirmResults).
+  if (S.resultsOpen) { S.pendingLobby = m; return; }
+  S.roomCode = m.code; S.players = m.players; S.leaderId = m.leaderId; S.game = m.game;
+  S.spectating = false; S.spectators = []; renderSpectatorList();
+  S.myReady = !!m.ready && m.ready.includes(m.you);
+  // Turnamen: sync referee state — must run before the player loop
+  // (the referee kick × depends on S.referee). The lobby is never
+  // paused: a stale pause flag from a finished game dies here.
+  updateTournamentState(m);
+  S.paused = false; S.pauseEndsAt = null;
+  // Bug #8: a lobby snapshot answers the pending Ready tap.
+  ludoReadyPending = false;
+  // 2026-11-06 (Sensei): my lobby zone color (Ludo).
+  S.zoneColor = (m.players.find((p) => p.id === m.you) || {}).zoneColor || null;
+  S.countdownEndsAt = m.countdownEndsAt || null;
+  S.countdownSecs = m.countdownSecs || 5;
   $('spectate-badge').classList.add('hidden');
-  hideDecisionPanel();
   saveSession();
   showScreen('screen-lobby');
+  $('screen-lobby').dataset.game = m.game;
+  // Turnamen: the title is the lobby name (a tournament room has no
+  // 'Red Room' name — m.name is null for ad-hoc rooms).
+  $('lobby-name').textContent = (m.isTournament && m.tournamentTitle) ? m.tournamentTitle : (m.name || 'Room');
   $('lobby-code').textContent = m.code;
   $('lobby-count').textContent = m.players.length;
+  const isLeader = m.you === m.leaderId;
   const ul = $('lobby-players');
   ul.innerHTML = '';
+  // 2026-11-08 (Sensei): Ludo lobby is a 2x2 grid with big avatars
+  // (max 4 players) — other games keep the 4-column lobby grid.
+  ul.classList.toggle('lobby-grid-2x2', m.game === 'ludo');
+  // 2026-11-08 (Sensei): Chess lobby is a 1-row x 2-column "versus"
+  // grid with big avatars (max 2 players) — Ludo keeps 2x2, UNO and
+  // Truth keep the 4-column lobby grid.
+  ul.classList.toggle('lobby-grid-1x2', m.game === 'chess');
+  // 2026-11-08 (Sensei): UNO lobby is a 3x3 grid with big avatars
+  // (max 8 players) — Ludo keeps 2x2, Chess keeps 1x2, Truth keeps
+  // the 4-column lobby grid.
+  ul.classList.toggle('lobby-grid-3x3', m.game === 'uno');
   for (const p of m.players) {
     const li = document.createElement('li');
-    li.innerHTML = `<span>${p.nickname}</span>` +
-      (p.id === m.hostId ? '<span class="host-badge">👑 Host</span>' : '') +
-      (p.id === m.you ? '<span class="muted"> (kamu)</span>' : '');
+    // 2026-11-08 (Sensei): transparent slots — avatar + frame and
+    // name only, no card. Leader = a star, ready = green ring +
+    // check dot, self = "(kamu)" after the name. The star/dot/kick
+    // anchor to the avatar circle (.avatar-wrap, position:
+    // relative) so they sit on its corners whatever the cell size
+    // is; on the bare cell they would float at the corners of an
+    // invisible square, far from the avatar.
+    li.className = 'lobby-player-card'
+      + (p.ready ? ' is-ready' : '')
+      + (p.id === m.you ? ' is-me' : '')
+      // Turnamen: the referee's seat gets a purple ring (no text
+      // badge — lobby slots are avatar + name only, Sensei's rule).
+      + (p.isReferee ? ' is-referee' : '');
+    if (p.isReferee) li.title = 'Wasit turnamen';
+    // 2026-11-06 (Sensei): the player's claimed zone color, if any.
+    const dot = p.zoneColor
+      ? `<span class="zone-dot zone-${p.zoneColor}" title="Zona ${ZONE_NAMES[p.zoneColor]}"></span>` : '';
+    // 2026-11-08 (Sensei): Chess lobby shows each player's color —
+    // seat 0 = White, seat 1 = Black (server chessColor) — so the
+    // first-move color is obvious before the game starts.
+    const chessColorSub = m.game === 'chess' && typeof p.seat === 'number'
+      ? (p.seat === 0
+        ? '<span class="chess-dot w"></span> Putih'
+        : '<span class="chess-dot b"></span> Hitam')
+      : '';
+    // 2026-11-07 (Sensei): player slot — avatar + frame, name below.
+    // Arona's identity rides the slot (her photo + light-blue "[ ai ]").
+    // noTitle: the lobby slot is avatar + name only — the title badge
+    // would add a third row and clip the name on phones (v44).
+    li.innerHTML = playerSlotHTML(p, {
+      size: 'lg',
+      noTitle: true,
+      namePrefix: dot,
+      nameSuffix: p.id === m.you ? ' <span class="lobby-me">(kamu)</span>' : '',
+      sub: chessColorSub,
+    });
+    const badgeAnchor = li.querySelector('.avatar-wrap') || li;
+    if (p.id === m.leaderId) {
+      const star = document.createElement('span');
+      star.className = 'lobby-star';
+      star.innerHTML = LOBBY_CROWN_SVG;
+      star.title = 'Leader';
+      badgeAnchor.appendChild(star);
+    }
+    if (p.ready) {
+      const check = document.createElement('span');
+      check.className = 'lobby-ready-dot';
+      check.textContent = '✓';
+      check.title = 'Siap';
+      badgeAnchor.appendChild(check);
+    }
+    // Opsi B: the leader kicks members by hand (no automatic kick).
+    // Themed confirm (like the exit dialog) — native confirm() is
+    // auto-dismissed by automated browsers, so kick could never be
+    // tested end-to-end (Sensei, 2026-11-05).
+    // Turnamen: leader_kick is disabled server-side in a tournament —
+    // only the referee kicks, and only PLAYERS (not spectators, not
+    // bots). The referee's kick is ref_kick (cards/pawns returned).
+    const canKick = !p.isBot && p.id !== m.you
+      && ((isLeader && !m.isTournament) || (S.referee && !p.spectating));
+    if (canKick) {
+      const kick = document.createElement('button');
+      kick.className = 'lobby-kick'; kick.textContent = '×';
+      kick.title = 'Kick';
+      kick.onclick = () => {
+        if (S.referee) { confirmRefKick(p); return; }
+        showModal('Kick member?',
+          `<p class="muted">Kick <strong>${escapeHtml(p.nickname)}</strong> dari room?</p>`,
+          [
+            { label: 'Ya, kick', cls: 'danger', onClick: () => send('leader_kick', { playerId: p.id }) },
+            { label: 'Batal', cls: 'ghost', onClick: null },
+          ], 'confirm');
+      };
+      badgeAnchor.appendChild(kick);
+    }
+    // Voice chat: tapping another human player's seat opens the mute
+    // sheet (own seat -> toast, bots/AI/spectators -> nothing; see
+    // voiceSeatTap). The kick button keeps its own handler — a kick
+    // tap must not open the sheet.
+    if (S.voiceEnabled && !p.isBot && !p.isAI && !p.spectating) {
+      li.classList.add('voice-tappable');
+      li.onclick = (ev) => {
+        if (ev.target.closest('.lobby-kick')) return;
+        voiceSeatTap(li);
+      };
+    }
     ul.appendChild(li);
   }
-  const isHost = m.you === m.hostId;
-  $('btn-start').disabled = !isHost;
-  $('btn-start').textContent = isHost ? '▶️ Mulai Main' : '⏳ Menunggu host…';
-  // UNO only: host's mode picker for the upcoming game (Misi 5)
+  // 2026-11-08 (Sensei): Ludo lobby pads with empty seats up to
+  // the per-game play seats (m.seats = 4), so the 2x2 grid is always
+  // full and free seats are visible — cells never shift when players
+  // join or leave. m.maxPlayers is the ROOM capacity (8 for every
+  // game) and must not size the grid.
+  if (m.game === 'ludo') {
+    const seats = m.seats || 4;
+    for (let i = m.players.length; i < seats; i++) {
+      const li = document.createElement('li');
+      li.className = 'lobby-player-card lobby-empty';
+      li.innerHTML = '<span class="player-slot slot-lg"><span class="avatar-wrap lobby-empty-circle"><span class="lobby-empty-plus">+</span></span><span class="player-name lobby-empty-name">Menunggu pemain…</span></span>';
+      ul.appendChild(li);
+    }
+  }
+  // 2026-11-08 (Sensei): Chess lobby pads with the empty seat up to
+  // the per-game play seats (m.seats = 2), so the 1-row grid is always
+  // 2 cells and the free seat is visible — cells never shift when the
+  // second player joins. m.maxPlayers is the ROOM capacity (8 for
+  // every game) and must not size the grid.
+  if (m.game === 'chess') {
+    const seats = m.seats || 2;
+    for (let i = m.players.length; i < seats; i++) {
+      const li = document.createElement('li');
+      li.className = 'lobby-player-card lobby-empty';
+      li.innerHTML = '<span class="player-slot slot-lg"><span class="avatar-wrap lobby-empty-circle"><span class="lobby-empty-plus">+</span></span><span class="player-name lobby-empty-name">Menunggu pemain…</span></span>';
+      ul.appendChild(li);
+    }
+  }
+  // 2026-11-08 (Sensei): UNO lobby pads with empty seats up to the
+  // per-game play seats (m.seats = 8), so free seats are visible and
+  // cells never shift when players join or leave. The grid is 3x3
+  // (9 positions) but the play seats are 8 — a full room shows 8
+  // filled cells, never a misleading "empty seat" that cannot be
+  // taken.
+  if (m.game === 'uno') {
+    const seats = m.seats || 8;
+    for (let i = m.players.length; i < seats; i++) {
+      const li = document.createElement('li');
+      li.className = 'lobby-player-card lobby-empty';
+      li.innerHTML = '<span class="player-slot slot-lg"><span class="avatar-wrap lobby-empty-circle"><span class="lobby-empty-plus">+</span></span><span class="player-name lobby-empty-name">Menunggu pemain…</span></span>';
+      ul.appendChild(li);
+    }
+  }
+  // Ready button: the dealer starts the game once everyone is Ready.
+  const btnReady = $('btn-ready');
+  btnReady.textContent = S.myReady ? 'Batal Siap' : 'Siap Main ✓';
+  btnReady.classList.toggle('primary', !S.myReady);
+  btnReady.classList.toggle('ghost', S.myReady);
+  // 2026-11-06 (Sensei): Ludo — color first, then Ready. The button
+  // stays disabled until you pick a zone color (the server enforces
+  // the same rule, so a forged message cannot skip it).
+  btnReady.disabled = m.game === 'ludo' && !S.zoneColor;
+  // Turnamen: the referee never plays — no Ready button. The referee
+  // panel (title + destroy) shows instead of the leader note.
+  btnReady.classList.toggle('hidden', S.referee);
+  const refPanel = $('tournament-ref-panel');
+  refPanel.classList.toggle('hidden', !S.referee);
+  if (S.referee) $('tournament-ref-title').textContent = m.tournamentTitle || 'Turnamen';
+  renderLudoColorRow(m);
+  renderLudoBotRow(m);
+  renderLudoModeRow(m);
+  renderLudoMinPlayersHint(m);
+  // Leader panel: mode + rules are leader-only; changing a setting
+  // resets everyone's Ready (server-side), so the picker reflects the
+  // room's current values. The note only mentions a mode for games
+  // that have one (UNO mode, Truth rules).
+  const leaderNote = $('lobby-leader-note');
+  leaderNote.textContent = m.game === 'uno'
+    ? 'Kamu leader room ini — atur mode UNO di bawah, dan kick member bila perlu.'
+    : m.game === 'truth'
+      ? 'Kamu leader room ini — atur aturan Truth di bawah, dan kick member bila perlu.'
+      : 'Kamu leader room ini — kick member bila perlu.';
+  leaderNote.classList.toggle('hidden', !isLeader);
+  const btnTakeover = $('btn-takeover');
+  btnTakeover.classList.toggle('hidden', isLeader);
+  // 2026-11-06 (Sensei, P2): Invite Arona AI — leader-only, only when
+  // she is online and not already in the room (and the room has space).
+  const btnInvite = $('btn-invite-arona');
+  const aronaIn = m.players.some((p) => p.isAI);
+  btnInvite.classList.toggle('hidden',
+    !(isLeader && m.aiOnline && !aronaIn && m.game !== 'truth'
+      && m.players.length < m.maxPlayers));
+  // 2026-11-06 (Sensei): daily invite limit — at 0 the button says so
+  // but stays clickable, so the server's message still shows on tap.
+  btnInvite.textContent = m.aiInvitesLeft === 0
+    ? '✨ Undang Arona AI · habis hari ini' : '✨ Undang Arona AI';
   $('lobby-extreme-row').classList.toggle('hidden', m.game !== 'uno');
   if (m.game === 'uno') {
-    $('lobby-mode').disabled = !isHost;
-    $('lobby-unlimited').disabled = !isHost;
-    $('lobby-extreme-note').classList.toggle('hidden', isHost);
+    $('lobby-mode').value = m.unoMode || 'normal';
+    $('lobby-unlimited').checked = !!m.unoUnlimited;
+    // Turnamen: the mode is locked at creation — the leader's controls
+    // are disabled too (the server rejects changes as well).
+    $('lobby-mode').disabled = !isLeader || !!m.isTournament;
+    $('lobby-unlimited').disabled = !isLeader || !!m.isTournament;
+    const exNote = $('lobby-extreme-note');
+    exNote.textContent = m.isTournament
+      ? 'Mode turnamen terkunci sejak room dibuat.'
+      : 'Hanya leader yang bisa mengubah ini';
+    exNote.classList.toggle('hidden', isLeader && !m.isTournament);
   }
-  // Truth only: the host's Set Aturan panel (Sensei's spec, 2026-10-22)
+  // Truth only: the leader's Set Aturan panel (Sensei's spec, 2026-10-22)
   $('truth-rules-row').classList.toggle('hidden', m.game !== 'truth');
   if (m.game === 'truth' && m.truthSettings) {
     $('truth-total').value = m.truthSettings.totalQuestions == null
       ? '' : String(m.truthSettings.totalQuestions);
     $('truth-explicit').checked = !!m.truthSettings.explicitMode;
-    $('truth-total').disabled = !isHost;
-    $('truth-explicit').disabled = !isHost;
-    $('truth-rules-note').classList.toggle('hidden', isHost);
+    // Turnamen: rules locked at creation (same as the UNO mode above).
+    $('truth-total').disabled = !isLeader || !!m.isTournament;
+    $('truth-explicit').disabled = !isLeader || !!m.isTournament;
+    const trNote = $('truth-rules-note');
+    trNote.textContent = m.isTournament
+      ? 'Aturan turnamen terkunci sejak room dibuat.'
+      : 'Hanya leader yang bisa mengubah aturan';
+    trNote.classList.toggle('hidden', isLeader && !m.isTournament);
   }
+  updateLobbyCountdown();
+  // Voice chat: the seats were just re-rendered — repaint mic badges
+  // + speaking rings from the voice store.
+  refreshVoiceSeats();
+  // Turnamen: a lobby never shows the pause banner or referee bar
+  // (syncTournamentUI hides them off game screens).
+  syncTournamentUI();
+}
+
+// 2026-11-06 (Sensei): Ludo lobby zone colors — engine order
+// red/green/yellow/blue, Indonesian names for the swatches.
+const ZONE_COLORS = ['red', 'green', 'yellow', 'blue'];
+const ZONE_NAMES = { red: 'Merah', green: 'Hijau', yellow: 'Kuning', blue: 'Biru' };
+
+// 2026-11-06 (Sensei): lobby zone color picker (Ludo only). Four
+// swatches in engine order; a taken color shows its owner's name and
+// is disabled; your claimed color shows ✓ — tap it again to cancel
+// and free it for someone else.
+function renderLudoColorRow(m) {
+  const row = $('ludo-color-row');
+  if (m.game !== 'ludo') { row.classList.add('hidden'); return; }
+  row.classList.remove('hidden');
+  const box = $('ludo-color-swatches');
+  box.innerHTML = '';
+  for (const color of ZONE_COLORS) {
+    const holder = m.players.find((p) => p.zoneColor === color);
+    const mine = holder && holder.id === m.you;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'zone-swatch zone-' + color + (mine ? ' mine' : '') + (holder && !mine ? ' taken' : '');
+    b.disabled = !!(holder && !mine);
+    b.textContent = (mine ? '✓ ' : '') + ZONE_NAMES[color]
+      + (holder && !mine ? ` — ${holder.nickname}` : '') + (mine ? ' ✕' : '');
+    b.title = mine ? 'Tap untuk batalkan warna' : (holder ? `Diambil ${holder.nickname}` : 'Tap untuk pilih warna ini');
+    b.onclick = () => send('set_ludo_color', { color: mine ? null : color });
+    box.appendChild(b);
+  }
+  $('ludo-color-hint').textContent = S.zoneColor
+    ? `Warnamu: ${ZONE_NAMES[S.zoneColor]} — tap warnamu lagi untuk batal.`
+    : 'Pilih warna dulu ya — tombol Siap Main aktif setelah kamu pilih warna.';
+}
+
+// 2026-11-06 (Sensei, P3): Ludo bot fill toggle — leader-only; the
+// checkbox reflects the room's current value (a setting change resets
+// everyone's Ready server-side, same as the UNO mode picker).
+function renderLudoBotRow(m) {
+  const row = $('ludo-bot-row');
+  if (m.game !== 'ludo') { row.classList.add('hidden'); return; }
+  row.classList.remove('hidden');
+  const box = $('lobby-bot-fill');
+  box.checked = m.fillBots !== false;
+  // Turnamen: bot fill is forced off server-side — the toggle is
+  // locked for everyone (the hint below already explains it).
+  box.disabled = m.you !== m.leaderId || !!m.isTournament;
+  $('ludo-bot-hint').classList.toggle('hidden', m.fillBots !== false);
+}
+
+// Ludo Jahat (Sensei 2026-11-09, Part 4): lobby mode picker — mirrors
+// the UNO mode select (leader-only, lobby-only; a change resets Ready
+// server-side). Normal = classic Ludo, Jahat = 4 attack blocks.
+// 2026-11-11 (Sensei): tabs, not a dropdown — Normal/Jahat must be
+// visible at a glance.
+function renderLudoModeRow(m) {
+  const row = $('lobby-ludo-mode-row');
+  if (m.game !== 'ludo') { row.classList.add('hidden'); return; }
+  row.classList.remove('hidden');
+  const isLeader = m.you === m.leaderId;
+  const cur = m.ludoMode || 'normal';
+  // Turnamen: the mode is locked at creation — disabled for the
+  // leader too (the server rejects changes as well).
+  row.querySelectorAll('#lobby-ludo-mode .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === cur);
+    b.disabled = !isLeader || !!m.isTournament;
+  });
+  const note = $('lobby-ludo-mode-note');
+  note.textContent = m.isTournament
+    ? 'Mode turnamen terkunci sejak room dibuat.'
+    : 'Hanya leader yang bisa mengubah ini';
+  note.classList.toggle('hidden', isLeader && !m.isTournament);
+}
+
+// Dealer countdown line (Opsi B): "Game mulai dalam 5…" — refreshed by
+// the 1s timer below from S.countdownEndsAt.
+function updateLobbyCountdown() {
+  const el = $('lobby-countdown');
+  if (!el) return;
+  if (!S.countdownEndsAt) { el.classList.add('hidden'); return; }
+  const left = Math.max(0, Math.min(S.countdownSecs || 5, Math.ceil((S.countdownEndsAt - Date.now()) / 1000)));
+  if (left <= 0) {
+    el.classList.add('hidden');
+    // 2026-11-08 (Sensei, bug countdown-stuck): the countdown ran out
+    // but no game_state arrived — the client is stuck in the lobby
+    // (its game_state was lost). Re-sync once, after a short grace,
+    // so the server re-sends the current room state (game_state if
+    // the game started). The grace lets a slow game_state land first;
+    // the flag keeps this to one re-sync per countdown.
+    if (!S._countdownSyncAt) S._countdownSyncAt = Date.now();
+    if (Date.now() - S._countdownSyncAt > 3000 && !S._countdownSynced) {
+      S._countdownSynced = true;
+      sendHello();
+    }
+    return;
+  }
+  S._countdownSyncAt = null;
+  S._countdownSynced = false;
+  el.classList.remove('hidden');
+  $('lobby-countdown-n').textContent = String(left);
 }
 
 // ---------- chess ----------
+// 2026-11-11 (Sensei, "tiba-tiba jadi penonton" bug): a stale/duplicate
+// spectator entry for a real player must never flip them to spectating.
+// The players list wins over the spectators list and over m.spectating
+// (the server can send both snapshots for one id; the player one is
+// the truth). Pure function — no app globals, only m + isNgintip.
+function resolveSpectating(m, isNgintip) {
+  const you = m ? m.you : undefined;
+  const players = m && Array.isArray(m.players) ? m.players : [];
+  const spectators = m && Array.isArray(m.spectators) ? m.spectators : [];
+  if (you !== undefined && players.some((p) => p && p.id === you)) return false;
+  if (isNgintip || (you !== undefined && spectators.some((p) => p && p.id === you))) return true;
+  return !!(m && m.spectating);
+}
 function onGameState(m) {
+  // BUG #1 (2026-11-07): ignore a stale game state for another room
+  // (see onLobby). A spectate stream is exempt — it is the stream the
+  // user asked for, and it legitimately re-points S.roomCode at the
+  // room being watched.
+  if (S.roomCode && m.code !== S.roomCode && !m.spectating) return;
   // Bug 1 hardening (Sensei, 2026-10-23): a fresh game state always
   // retires any stale modal (e.g. the game-over dialog of the previous
   // round) — the new round must never render hidden behind it.
-  hideModal();
-  S.roomCode = m.code; S.players = m.players; S.hostId = m.hostId;
+  // EXCEPT confirm dialogs (Sensei 2026-11-05): exit confirmation must
+  // survive other players' actions.
+  hideModalUnlessConfirm();
+  S.roomCode = m.code; S.players = m.players; S.leaderId = m.leaderId;
   S.deadline = m.deadline; saveSession();
-  // Misi 9: spectate mode + decision panel lifecycle
-  S.spectating = !!m.spectating;
+  // 2026-11-06 (Fase 4): keep the chat spectator list live.
+  S.spectators = m.spectators || [];
+  renderSpectatorList();
+  // Misi 9: spectate mode lifecycle — resolved, not raw: a duplicate
+  // spectator entry must never flip a real player (see resolveSpectating).
+  S.spectating = resolveSpectating(m, S.ngintip);
   $('spectate-badge').classList.toggle('hidden', !(S.spectating && m.status === 'playing'));
-  if (m.status === 'playing') hideDecisionPanel();
-  const canLeaveGame = !S.spectating && !m.players.some((p) => p.isBot);
-  for (const id of ['btn-leavegame-chess', 'btn-leavegame-uno', 'btn-leavegame-truth']) {
+  // Turnamen: sync referee/pause state before rendering (renderUno
+  // shows all hands for the referee; syncTournamentUI at the end
+  // shows the referee bar + pause banner).
+  updateTournamentState(m);
+  // 2026-11-06: a fresh game state retires any open results (e.g. the
+  // player never confirmed and the others started without them).
+  // 2026-11-08 (Sensei, bug countdown-stuck): a fresh game state also
+  // retires the lobby countdown (and resets the self-heal below) — the
+  // game started, so the lobby countdown must never linger.
+  if (m.status === 'playing') { S.resultsOpen = false; S.pendingLobby = null; S.countdownEndsAt = null; S._countdownSyncAt = null; S._countdownSynced = false; }
+  // Exit + surrender (2026-11-11, Sensei): the old "leave to spectate"
+  // rule hid these buttons whenever a bot sat at the table — the new
+  // semantics is a bot takeover (valid vs bots, solo included; the
+  // server ends a solo game), so only spectators hide them.
+  const canLeaveGame = !S.spectating;
+  for (const id of ['btn-leavegame-chess', 'btn-leavegame-uno', 'btn-leavegame-truth', 'btn-leavegame-ludo', 'btn-surrender-uno', 'btn-surrender-truth', 'btn-surrender-ludo']) {
     const b = $(id); if (b) b.classList.toggle('hidden', !canLeaveGame);
   }
   const resignBtn = $('btn-resign');
   if (resignBtn) resignBtn.classList.toggle('hidden', S.spectating);
   if (m.game === 'chess') {
+    const prevBoard = S.chess && S.chess.board;
     S.chess = m.state; S.game = 'chess';
     showScreen('screen-chess');
-    renderChess(m);
+    renderChess(m, prevBoard);
   } else if (m.game === 'truth') {
     S.truth = m.state; S.game = 'truth';
     showScreen('screen-truth');
     renderTruth(m);
   } else if (m.game === 'ludo') {
-    S.ludo = m.state; S.game = 'ludo';
+    S.ludo = m.state; S.ludoMeta = m; S.game = 'ludo';
     showScreen('screen-ludo');
     renderLudo(m);
   } else {
@@ -448,6 +2801,11 @@ function onGameState(m) {
     showScreen('screen-uno');
     renderUno(m);
   }
+  // Voice chat: the seats were just re-rendered — repaint mic badges
+  // + speaking rings from the voice store.
+  refreshVoiceSeats();
+  // Turnamen: show the referee bar / pause banner for this state.
+  syncTournamentUI();
 }
 
 function myColor(m) {
@@ -455,20 +2813,153 @@ function myColor(m) {
   return me && me.seat === 1 ? 'b' : 'w';
 }
 
-function renderChess(m) {
+// ---------- chess: animasi bidak + log langkah (Sensei, 2026-11-04) ----------
+const CHESS_PIECE_ID = { p: 'Pion', n: 'Kuda', b: 'Gajah', r: 'Benteng', q: 'Menteri', k: 'Raja' };
+function chessSqName(idx) { return 'abcdefgh'[idx % 8] + (Math.floor(idx / 8) + 1); }
+
+// Bandingkan papan lama vs baru -> [{from, to, piece, captured, promo}]
+function diffChessBoards(prev, next) {
+  const moves = [];
+  if (!prev || !next) return moves;
+  const gone = [];
+  for (let i = 0; i < 64; i++) if (prev[i] && prev[i] !== next[i]) gone.push(i);
+  const used = new Set();
+  const takeGone = (pred) => {
+    const g = gone.find((x) => !used.has(x) && pred(x));
+    if (g !== undefined) used.add(g);
+    return g;
+  };
+  for (let i = 0; i < 64; i++) {
+    if (!next[i] || prev[i] === next[i]) continue;
+    const p = next[i];
+    let from = takeGone((g) => prev[g] === p);
+    let promo = null;
+    if (from === undefined && 'qrbn'.includes(p[1])) {
+      from = takeGone((g) => prev[g] === p[0] + 'p');
+      if (from !== undefined) promo = p[1];
+    }
+    if (from === undefined) continue;
+    let captured = prev[i] && prev[i][0] !== p[0] ? prev[i] : null;
+    if (!captured && p[1] === 'p' && (i % 8) !== (from % 8)) {
+      // en passant: pion yang dimakan ada di file tujuan, rank asal
+      const ep = (i % 8) + Math.floor(from / 8) * 8;
+      if (prev[ep] && prev[ep][0] !== p[0] && prev[ep][1] === 'p' && !next[ep]) captured = prev[ep];
+    }
+    moves.push({ from, to: i, piece: p, captured, promo });
+  }
+  return moves;
+}
+
+// Bidak "terbang" pelan dari petak asal ke tujuan, ala animasi Ludo.
+function animateChessMoves(moves) {
+  const board = $('board');
+  if (!board || !moves.length) return;
+  const br = board.getBoundingClientRect();
+  moves.forEach((mv, k) => {
+    const fromEl = board.querySelector(`[data-sq="${chessSqName(mv.from)}"]`);
+    const toEl = board.querySelector(`[data-sq="${chessSqName(mv.to)}"]`);
+    if (!fromEl || !toEl) return;
+    const fr = fromEl.getBoundingClientRect(), tr = toEl.getBoundingClientRect();
+    const ghost = document.createElement('div');
+    ghost.className = 'chess-ghost';
+    ghost.style.width = fr.width + 'px';
+    ghost.style.height = fr.height + 'px';
+    ghost.style.left = (fr.left - br.left) + 'px';
+    ghost.style.top = (fr.top - br.top) + 'px';
+    const span = document.createElement('span');
+    span.className = mv.piece[0] === 'w' ? 'piece-w' : 'piece-b';
+    span.textContent = PIECES[mv.piece];
+    ghost.appendChild(span);
+    board.appendChild(ghost);
+    const destSpan = toEl.querySelector('span');
+    if (destSpan) destSpan.style.visibility = 'hidden';
+    const dx = tr.left - fr.left, dy = tr.top - fr.top;
+    setTimeout(() => { ghost.style.transform = `translate(${dx}px, ${dy}px)`; }, 40 + k * 90);
+    setTimeout(() => { ghost.remove(); if (destSpan) destSpan.style.visibility = ''; }, 660 + k * 90);
+  });
+}
+
+function logChessMoves(moves, st) {
+  const box = $('chess-log');
+  if (!box || !moves.length) return;
+  const rows = [];
+  const isCastle = (mv) => mv.piece[1] === 'k' && Math.abs(mv.from - mv.to) === 2;
+  const castle = moves.find(isCastle);
+  const skip = new Set();
+  if (castle) {
+    const colorName = castle.piece[0] === 'w' ? 'Putih' : 'Hitam';
+    const num = castle.piece[0] === 'w' ? `${st.fullmove}.` : `${st.fullmove}…`;
+    const short = (castle.to % 8) > (castle.from % 8);
+    rows.push(`${num} ${colorName}: Rokade ${short ? 'pendek' : 'panjang'}`);
+    moves.forEach((m2, j) => {
+      if (m2 !== castle && m2.piece[1] === 'r' && m2.piece[0] === castle.piece[0]) skip.add(j);
+    });
+  }
+  moves.forEach((mv, j) => {
+    if (skip.has(j) || isCastle(mv)) return;
+    const colorName = mv.piece[0] === 'w' ? 'Putih' : 'Hitam';
+    const num = mv.piece[0] === 'w' ? `${st.fullmove}.` : `${st.fullmove}…`;
+    let t = `${num} ${colorName}: ${CHESS_PIECE_ID[mv.piece[1]]} ${chessSqName(mv.from)} → ${chessSqName(mv.to)}`;
+    if (mv.captured) t += ` — makan ${CHESS_PIECE_ID[mv.captured[1]]}`;
+    if (mv.promo) t += ` — promosi jadi ${CHESS_PIECE_ID[mv.promo]}`;
+    rows.push(t);
+  });
+  if (st.inCheck && !st.over && rows.length) rows[rows.length - 1] += ' — Skak!';
+  if (st.over) {
+    const r = st.over;
+    const winner = r.result === '1-0' ? 'Putih' : (r.result === '0-1' ? 'Hitam' : null);
+    let end;
+    if (r.reason === 'checkmate') end = `${winner} menang — Skakmat!`;
+    else if (r.reason === 'stalemate') end = 'Seri — Stalemate.';
+    else if (r.reason === 'resign') end = `${winner} menang — lawan menyerah.`;
+    else if (r.reason === 'kicked') end = `${winner} menang — lawan di-kick wasit.`;
+    else end = `Seri — ${r.reason}.`;
+    rows.push(end);
+  }
+  rows.forEach((t) => {
+    const div = document.createElement('div');
+    div.className = 'log-row' + (/menang|Seri/.test(t) ? ' log-end' : '');
+    div.textContent = t;
+    box.appendChild(div);
+  });
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderChess(m, prevBoard) {
   const st = m.state;
+  // Skakmat interstitial: reset bar saat game baru dimulai.
+  if (!st.over) {
+    const mbar = $('chess-matebar');
+    if (mbar) mbar.classList.add('hidden');
+    S.pendingMateModal = null;
+  }
   const color = myColor(m);
-  const isMyTurn = st.turn === color && !st.over;
+  // 2026-11-06 (verifikasi Ngintip): a spectator has no seat, so they are
+  // never "Giliranmu!" — show whose turn it actually is instead.
+  const isMyTurn = !S.spectating && st.turn === color && !st.over;
+  const me = m.players.find((p) => p.id === m.you);
   const opp = m.players.find((p) => p.id !== m.you);
-  $('chess-opponent').textContent = '♟️ vs ' + (opp ? opp.nickname : '?');
+  // 2026-11-08 (Sensei): header 3 kolom — saya di kiri, "vs" + giliran +
+  // timer di tengah, lawan di kanan. Penonton: kiri = Putih (seat 0),
+  // kanan = Hitam (seat 1). Teks giliran di bawah tidak berubah.
+  const left = S.spectating
+    ? (m.players.find((p) => p.seat === 0) || m.players[0])
+    : me;
+  const right = S.spectating
+    ? (m.players.find((p) => p.seat === 1) || m.players[1])
+    : opp;
+  $('chess-me').innerHTML = left ? playerSlotHTML(left, { size: 'sm' }) : '';
+  $('chess-opponent').innerHTML = right ? playerSlotHTML(right, { size: 'sm' }) : '?';
   const badge = $('chess-turn');
   if (st.over) { badge.textContent = 'Selesai'; badge.className = 'turn-badge'; }
+  else if (S.spectating) { badge.textContent = st.turn === 'w' ? 'Giliran Putih' : 'Giliran Hitam'; badge.className = 'turn-badge'; }
   else if (isMyTurn) { badge.textContent = 'Giliranmu!'; badge.className = 'turn-badge mine'; }
   else if (opp && (opp.isBot || opp.takenOver)) { badge.textContent = opp.nickname + ' is thinking'; badge.className = 'turn-badge thinking'; }
   else { badge.textContent = 'Giliran lawan'; badge.className = 'turn-badge'; }
 
   $('chess-status').textContent = st.inCheck && !st.over
-    ? (isMyTurn ? 'Rajamu sedang diskak!' : 'Raja lawan diskak!') : '';
+    ? (S.spectating ? `Raja ${st.turn === 'w' ? 'Putih' : 'Hitam'} sedang diskak!`
+      : (isMyTurn ? 'Rajamu sedang diskak!' : 'Raja lawan diskak!')) : '';
 
   const board = $('board');
   board.innerHTML = '';
@@ -497,6 +2988,15 @@ function renderChess(m) {
       if (legalTo.has(name)) sq.classList.add(piece ? 'capture' : 'legal');
       sq.onclick = () => onChessClick(name, piece, color, isMyTurn);
     }
+  }
+  // Animasi + log langkah dari selisih papan (Sensei, 2026-11-04).
+  const moves = diffChessBoards(prevBoard, st.board);
+  if (prevBoard && moves.length > 4) {
+    const lb = $('chess-log'); // game baru / state asing: reset log, tanpa animasi
+    if (lb) lb.innerHTML = '';
+  } else if (moves.length) {
+    animateChessMoves(moves);
+    logChessMoves(moves, st);
   }
 }
 
@@ -537,7 +3037,7 @@ function onChessLegal(m) {
 }
 
 // ---------- uno ----------
-const UNO_COLORS = { red: 'Merah 🔴', yellow: 'Kuning 🟡', green: 'Hijau 🟢', blue: 'Biru 🔵', purple: 'Ungu 🟣' };
+const UNO_COLORS = { red: 'Merah', yellow: 'Kuning', green: 'Hijau', blue: 'Biru', purple: 'Ungu' };
 // Legal wild colors for the current UNO mode (2026-10-30, Sensei:
 // normal/hard drop purple; chaos/hell keep all 5).
 function unoModeColors() {
@@ -579,11 +3079,9 @@ function cardHTML(c) {
   return pips(label) + `<span class="glyph">${label}</span>`;
 }
 
-// ---------- uno playing time + turn marker (2026-10-27, Sensei) ----------
+// ---------- uno turn marker (2026-10-27, Sensei) ----------
 // Playing time is server-owned (playStartedAt / playDurationMs in the
-// game_state); the client only formats it and ticks it locally between
-// snapshots. Turn shown during play = the turn in progress
-// (turnCount + 1); at game over it is the finished total (turnCount).
+// game_state); the client only formats it (results panel + Ludo info).
 function fmtPlayTime(ms) {
   if (ms == null || ms < 0) ms = 0;
   const s = Math.floor(ms / 1000);
@@ -592,23 +3090,71 @@ function fmtPlayTime(ms) {
   const ss = String(s % 60).padStart(2, '0');
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
+// 2026-11-07 (Sensei): the playing duration is NO LONGER shown in the
+// header — it ticked every second and, in the proportional Nunito font,
+// made the header pill change width every second (and "Turn 9 → Turn
+// 10" / "1:01:13" grew it further). The header shows only the turn
+// number now, in a fixed-width pill (see #uno-play-meta). The duration
+// is still shown frozen in the results panel (fmtPlayTime there).
+// Turn shown during play = the turn in progress (turnCount + 1); at
+// game over it is the finished total (turnCount).
 function updateUnoPlayMeta() {
   const el = $('uno-play-meta');
   if (!el || !S.uno) return;
   const st = S.uno;
-  const meta = S.unoMeta || {};
-  let ms = meta.playDurationMs;
-  if (ms == null && meta.playStartedAt) ms = Date.now() - meta.playStartedAt;
-  if (ms == null) ms = 0;
   const turn = st.over ? (st.turnCount || 0) : (st.turnNumber || ((st.turnCount || 0) + 1));
-  el.textContent = `🕐 ${fmtPlayTime(ms)} · 🔄 Turn ${turn}`;
+  el.textContent = `Turn ${turn}`;
+}
+
+// Turnamen (Sensei 2026-11-21, keputusan no. 3): the referee's UNO
+// view — all players' hands face-up, grouped per player. Cards are
+// NOT clickable (the referee never plays); a kicked seat shows its
+// emptied hand. Hands are indexed by seat (p.seat), not roster order.
+function renderRefereeUnoHands(m, handEl) {
+  const st = m.state;
+  const wrap = document.createElement('div');
+  wrap.className = 'ref-hands';
+  const title = document.createElement('p');
+  title.className = 'muted';
+  title.textContent = 'Kartu semua pemain (wasit):';
+  wrap.appendChild(title);
+  for (const p of m.players) {
+    const group = document.createElement('div');
+    group.className = 'ref-hand-group';
+    const cards = st.hands[p.seat] || [];
+    const kicked = p.kicked ? ' <span class="kicked-tag">di-kick</span>' : '';
+    const name = document.createElement('div');
+    name.className = 'ref-hand-name';
+    name.innerHTML = `${escapeHtml(p.nickname)} <span class="slot-count">(${cards.length} kartu)</span>${kicked}`;
+    group.appendChild(name);
+    const row = document.createElement('div');
+    row.className = 'ref-hand-cards';
+    for (const c of cards) {
+      const el = document.createElement('div');
+      el.className = 'uno-card ' + cardClass(c);
+      el.innerHTML = cardHTML(c);
+      row.appendChild(el);
+    }
+    if (!cards.length) {
+      const none = document.createElement('span');
+      none.className = 'muted';
+      none.textContent = p.kicked ? 'Kartu dikembalikan ke deck.' : 'Tidak ada kartu.';
+      row.appendChild(none);
+    }
+    group.appendChild(row);
+    wrap.appendChild(group);
+  }
+  handEl.appendChild(wrap);
 }
 
 function renderUno(m) {
   const st = m.state;
   updateUnoPlayMeta();
   const me = m.players.find((p) => p.id === m.you);
-  const spectating = !!m.spectating;
+  // Resolved in onGameState before this runs (renderUno is only called
+  // from there) — never read raw m.spectating here, or a duplicate
+  // spectator snapshot would hide the player's own hand.
+  const spectating = S.spectating;
   const mySeat = me ? me.seat : -1;
   const isMyTurn = !spectating && st.turn === mySeat && !st.over;
 
@@ -622,8 +3168,8 @@ function renderUno(m) {
   if (spectating && !st.over) status = `👀 Menonton — giliran ${turnPlayer ? turnPlayer.nickname : ''}`;
   else if (st.over) status = 'Ronde selesai!';
   else if (st.giftPhase) status = st.giftPhase.amPending
-    ? '🎁 Pilih 1 kartu untuk diberikan ke korban! (maks 10 detik)'
-    : '🎁 Menunggu hadiah Negate…';
+    ? 'Pilih 1 kartu untuk diberikan ke korban! (maks 10 detik)'
+    : 'Menunggu hadiah Negate…';
   else if (st.negateWindow) status = (st.canNegate && st.canReset)
     ? '≠⏻ Kamu pegang Negate & Reset! Pakai atau lewati (5 detik)'
     : st.canReset
@@ -652,8 +3198,8 @@ function renderUno(m) {
   dirEl.title = st.dir === -1 ? 'Arah: berlawanan jarum jam' : 'Arah: searah jarum jam';
   const modeBadge = $('uno-mode-badge');
   const badgeParts = [];
-  if (st.mode === 'hell') badgeParts.push('🔥 HELL');
-  else if (st.mode === 'chaos') badgeParts.push('🌀 CHAOS');
+  if (st.mode === 'hell') badgeParts.push('HELL');
+  else if (st.mode === 'chaos') badgeParts.push('CHAOS');
   else if (st.mode === 'hard') badgeParts.push('HARD');
   if (st.unlimited) badgeParts.push('∞ UNLIMITED');
   modeBadge.classList.toggle('hidden', badgeParts.length === 0);
@@ -663,9 +3209,16 @@ function renderUno(m) {
   const hand = $('uno-hand');
   hand.innerHTML = '';
   const myHand = spectating ? [] : (st.hands[mySeat] || []);
-  $('hand-count').textContent = myHand.length;
-  if (spectating) {
-    hand.innerHTML = '<p class="muted">👀 Kamu menonton game ini — kartu pemain hanya terlihat sebagai angka di ring.</p>';
+  // Turnamen: the referee's hand area shows ALL hands — the title
+  // and count follow (total cards, not "Kartumu").
+  $('hand-title-text').textContent = S.referee ? 'Kartu pemain' : 'Kartumu';
+  $('hand-count').textContent = S.referee
+    ? m.players.reduce((n, p) => n + (st.hands[p.seat] || []).length, 0)
+    : myHand.length;
+  if (S.referee) {
+    renderRefereeUnoHands(m, hand);
+  } else if (spectating) {
+    hand.innerHTML = '<p class="muted">Kamu menonton game ini — kartu pemain hanya terlihat sebagai angka di ring.</p>';
   }
   myHand.forEach((c, i) => {
     const el = document.createElement('div');
@@ -810,20 +3363,33 @@ function renderUnoRing(m, mySeat) {
     chip.className = 'seat-chip'
       + (seat === mySeat ? ' me' : '')
       + (st.turn === seat && !st.over ? ' turn' : '')
-      + (p.connected === false ? ' offline' : '');
+      + (p.connected === false ? ' offline' : '')
+      // Turnamen: a kicked seat is dimmed + tagged (the kick itself
+      // is also announced in chat by the server).
+      + (p.kicked ? ' is-kicked' : '');
     chip.dataset.seat = seat;
     chip.style.left = (50 + 40 * Math.cos(ang)).toFixed(1) + '%';
-    chip.style.top = (50 + 42 * Math.sin(ang)).toFixed(1) + '%';
+    // 2026-11-07 (Sensei): UNO seats are box-free with a bigger avatar
+    // (41px), so the chips are taller — pull the ring in (38% -> 36%)
+    // so the top and bottom chips (plus UNO!/FINIS badges) stay inside
+    // the arena.
+    chip.style.top = (50 + 36 * Math.sin(ang)).toFixed(1) + '%';
     const raw = st.hands[seat];
     const count = typeof raw === 'number' ? raw : (Array.isArray(raw) ? raw.length : '?');
-    const nick = document.createElement('span');
-    nick.className = 'nick';
-    nick.textContent = (p.connected === false ? '💤 ' : '') + p.nickname + (p.isBot ? ' 🤖' : '');
-    const cnt = document.createElement('span');
-    cnt.className = 'cnt';
-    cnt.textContent = `🃏 ${count}`;
-    chip.appendChild(nick);
-    chip.appendChild(cnt);
+    // 2026-11-08 (Sensei): UNO seat — no title badge; name + card count
+    // on ONE line ("Neko (6)") to save space. The count rides in
+    // nameSuffix as its own span so its color stays the theme text
+    // color, never the (possibly colored) name.
+    chip.innerHTML = playerSlotHTML(p, {
+      size: 'sm', botTag: true, offlineMark: true, noTitle: true,
+      nameSuffix: ' <span class="slot-count">(' + count + ')</span>'
+        + (p.kicked ? ' <span class="kicked-tag">di-kick</span>' : ''),
+    });
+    // Voice chat: tapping another player's seat opens the mute sheet.
+    if (S.voiceEnabled && !p.isBot && !p.isAI) {
+      chip.classList.add('voice-tappable');
+      chip.onclick = () => voiceSeatTap(chip);
+    }
     if (count === 1 && !st.over) {
       const b = document.createElement('span');
       b.className = 'uno-badge';
@@ -837,6 +3403,19 @@ function renderUnoRing(m, mySeat) {
       b.textContent = `FINIS #${fin.rank}`;
       chip.appendChild(b);
       chip.classList.add('finished');
+    }
+    // Emote yang masih dalam masa tampil ditempel ulang (Sensei, 2026-11-04).
+    const em = S.emoteShown && S.emoteShown[seat];
+    if (em && em.expiresAt > Date.now()) {
+      const pop = document.createElement('div');
+      // Re-attached after a re-render (player action): no entrance
+      // animation, or the sticker visibly "pops" again on every action
+      // and looks like its timer just reset (bug 6 Nov, room RN42F2).
+      pop.className = 'emote-pop reattached';
+      const img = document.createElement('img');
+      img.src = em.src; img.alt = em.label;
+      pop.appendChild(img);
+      chip.appendChild(pop);
     }
     ring.appendChild(chip);
   }
@@ -1010,97 +3589,68 @@ function handleUnoEvents(events) {
 // ---------- game over ----------
 const REASONS_ID = {
   checkmate: 'Skakmat!', stalemate: 'Remis — stalemate', fifty: 'Remis — aturan 50 langkah',
-  repetition: 'Remis — repetisi 3x', timeout: 'Waktu habis ⏱️', resign: 'Menyerah 🏳️',
-  forfeit: 'Lawan keluar dari permainan', habis: 'Kartu habis! 🎉', semua_keluar: 'Semua lawan keluar',
-  unlimited: 'Unlimited selesai! Satu pemain tersisa 🏁',
+  repetition: 'Remis — repetisi 3x', timeout: 'Waktu habis', resign: 'Menyerah',
+  kicked: 'Lawan di-kick wasit',
+  forfeit: 'Lawan keluar dari permainan', habis: 'Kartu habis!', semua_keluar: 'Semua lawan keluar',
+  deck_habis: 'Seri — deck habis! Skor dari kartu tersedikit.',
+  unlimited: 'Unlimited selesai! Satu pemain tersisa',
 };
 
-// ---------- Misi 9: decision panel ----------
-function hideDecisionPanel() {
-  S.decision = null;
-  const p = $('decision-panel');
-  if (p) p.classList.add('hidden');
+// Fase 6 (2026-11-07): victory confetti — client-only decoration.
+// Fired only when THIS player takes rank 1 / wins (winnerNickname
+// or the rank-1 ranking row matches my nickname); draws, losses and
+// spectating never show it. Skipped on low-gfx (animations off).
+function didIWin(m) {
+  if (S.ngintip) return false;
+  if (m.winnerNickname) return m.winnerNickname === S.nickname;
+  const top = (m.ranking || []).find((r) => r.rank === 1);
+  return !!top && top.nickname === S.nickname;
+}
+function showConfettiIfWon(m) {
+  if (!didIWin(m)) return;
+  if (gfxMode() === 'low') return;
+  if (document.querySelector('.confetti-layer')) return;
+  const layer = document.createElement('div');
+  layer.className = 'confetti-layer';
+  const colors = ['#c43c2a', '#4177b5', '#9cbf46', '#f3d149', '#9b59b6', '#ff5da2'];
+  for (let i = 0; i < 48; i++) {
+    const p = document.createElement('i');
+    p.className = 'confetti-piece';
+    p.style.left = (Math.random() * 100) + '%';
+    p.style.background = colors[i % colors.length];
+    p.style.animationDelay = (Math.random() * 0.6) + 's';
+    p.style.animationDuration = (2.2 + Math.random() * 1.2) + 's';
+    layer.appendChild(p);
+  }
+  document.body.appendChild(layer);
+  setTimeout(() => layer.remove(), 4200);
 }
 
-function onDecision(m) {
-  S.decision = m;
-  hideModal();
-  $('decision-result').innerHTML = S.lastResult || '';
-  $('decision-panel').classList.remove('hidden');
-  renderDecision();
+// Exit + surrender (2026-11-11, Sensei): a surrendered seat scores 0
+// and is tagged "menyerah" in the results — the server sends
+// surrendered per player and already zeroes the points; the client
+// only renders it (defensive zero here in case a payload still
+// carries the pre-surrender score).
+function surrenderTag(p) {
+  // Turnamen: a kicked player is also marked surrendered server-side
+  // (0 points) — the kick tag wins, checked first.
+  if (p && p.kicked) return '<span class="kicked-tag">di-kick wasit</span>';
+  return p && p.surrendered ? '<span class="surrender-tag">menyerah</span>' : '';
 }
-
-function renderDecision() {
-  const m = S.decision;
-  if (!m) return;
-  const rosterBox = $('decision-roster');
-  rosterBox.innerHTML = '';
-  if (m.roster.length) {
-    const head = document.createElement('p');
-    head.className = 'muted'; head.style.margin = '4px 0';
-    head.innerHTML = '<strong>Pemain sesi ini:</strong>';
-    rosterBox.appendChild(head);
-    for (const r of m.roster) {
-      const row = document.createElement('div');
-      row.className = 'decision-row';
-      const chip = r.state === 'in' ? '<span class="decision-chip in">✅ Lanjut</span>'
-        : r.state === 'out' ? '<span class="decision-chip out">❌ Tidak lanjut</span>'
-        : '<span class="decision-chip">⏳ Menunggu…</span>';
-      row.innerHTML = `<span>${r.nickname}${r.id === S.playerId ? ' (kamu)' : ''}</span>${chip}`;
-      rosterBox.appendChild(row);
-    }
-  }
-  const specBox = $('decision-spectators');
-  specBox.innerHTML = '';
-  if (m.spectators.length) {
-    const head = document.createElement('p');
-    head.className = 'muted'; head.style.margin = '4px 0';
-    head.innerHTML = '<strong>Menonton di room ini:</strong>';
-    specBox.appendChild(head);
-    for (const s of m.spectators) {
-      const row = document.createElement('div');
-      row.className = 'decision-row';
-      const chip = s.optedIn ? '<span class="decision-chip in">🎮 Ikut main</span>'
-        : '<span class="decision-chip">👀 Menonton</span>';
-      row.innerHTML = `<span>${s.nickname}${s.id === S.playerId ? ' (kamu)' : ''}</span>${chip}`;
-      specBox.appendChild(row);
-    }
-  }
-  const act = $('decision-actions');
-  act.innerHTML = '';
-  const addBtn = (label, cls, fn) => {
-    const b = document.createElement('button');
-    b.className = 'btn ' + cls; b.textContent = label; b.onclick = fn;
-    act.appendChild(b);
-  };
-  const addNote = (text) => {
-    const p = document.createElement('p');
-    p.className = 'muted'; p.textContent = text;
-    act.appendChild(p);
-  };
-  const me = m.roster.find((r) => r.id === S.playerId);
-  const mySpec = m.spectators.find((s) => s.id === S.playerId);
-  if (me && me.state === 'pending') {
-    addBtn('✅ Main Lagi', 'primary', () => send('decide', { play: true }));
-    addBtn('Keluar ke Lobby Room', 'ghost', () => send('leave_game'));
-  } else if (me && me.state === 'in') {
-    addNote('Kamu memilih LANJUT — menunggu pemain lain…');
-    addBtn('Ubah: Tidak Lanjut', 'ghost', () => send('decide', { play: false }));
-  } else if (mySpec && mySpec.optedIn) {
-    addNote('Kamu ikut game berikutnya 🎮');
-    addBtn('Batal Ikut', 'ghost', () => send('decide', { play: false }));
-  } else if (mySpec) {
-    addBtn('🎮 Ikut Game Berikutnya', 'primary', () => send('decide', { play: true }));
-  }
-  addBtn('🚪 Keluar Room', 'danger', () => { hideDecisionPanel(); send('leave_room'); });
-}
+function resultPoints(p) { return p && (p.surrendered || p.kicked) ? 0 : p.points; }
 
 function onGameOver(m) {
   if (m.game === 'truth') { onTruthGameOver(m); return; }
   S.deadline = null;
   recordStats(m);
   if (m.game === 'uno') { handleUnoEvents(m.events); sfx('win'); }
-  const reason = REASONS_ID[m.result.reason] || m.reasonText || m.result.reason;
+  let reason = REASONS_ID[m.result.reason] || m.reasonText || m.result.reason;
+  // 2026-11-06: the forfeit line is written from the winner's point of
+  // view — the player who left reads "Kamu keluar...", everyone else
+  // (winner, spectators) keeps "Lawan keluar...".
+  if (m.result.reason === 'forfeit' && m.leaverId && S.playerId === m.leaverId) {
+    reason = 'Kamu keluar dari permainan';
+  }
   let body = `<p style="font-size:18px">${reason}</p>`;
   if (m.game === 'uno' && m.ranking && m.ranking.length) {
     // Compact results (2026-11-01, Sensei): static time line on top,
@@ -1119,9 +3669,32 @@ function onGameOver(m) {
           ? `<span class="rank-badge r${r.rank}">${r.rank}</span>`
           : `<span class="rank-num">${r.rank}.</span>`;
         return `<div class="rank-row${r.rank === 1 ? ' first' : ''}">` + badge
-          + `<span class="rank-name">${escapeHtml(r.nickname)}</span>`
-          + `<span class="rank-pts">${r.points}</span></div>`;
+          + playerSlotHTML(r, { size: 'sm' })
+          + surrenderTag(r)
+          + `<span class="rank-pts">${resultPoints(r)}</span></div>`;
       }).join('') + '</div>';
+  } else if (m.game === 'ludo' && m.ranking && m.ranking.length) {
+    // P5 (2026-11-06, Sensei): the game stops at the first winner.
+    // 2026-11-07 (Sensei, Bug #13): the home counter ("X/4") is deleted
+    // everywhere — the main view shows the winner only. Duration,
+    // captures and progress live in each row's clickable detail.
+    if (m.winnerNickname) body += `<p>🏆 Pemenang: <strong>${escapeHtml(m.winnerNickname)}</strong></p>`;
+    const dur = m.playDurationMs != null ? fmtPlayTime(m.playDurationMs) : '—';
+    body += '<div class="results-list">'
+      + m.ranking.map((r) => {
+        const badge = r.rank <= 3
+          ? `<span class="rank-badge r${r.rank}">${r.rank}</span>`
+          : `<span class="rank-num">${r.rank}.</span>`;
+        const row = `<div class="rank-row ludo-rank-row${r.rank === 1 ? ' first' : ''}">` + badge
+          + playerSlotHTML(r, { size: 'sm' }) + surrenderTag(r) + `</div>`;
+        const detail = `<div class="ludo-rank-detail hidden">`
+          + `<div>🕐 Durasi game: <strong>${dur}</strong></div>`
+          + `<div>🍽️ Memakan bidak musuh: <strong>${r.captures}×</strong></div>`
+          + `<div>👣 Progres total: <strong>${r.progress}</strong></div>`
+          + `</div>`;
+        return row + detail;
+      }).join('') + '</div>'
+      + '<p class="muted">Ketuk peringkat untuk melihat detail.</p>';
   } else {
     if (m.winnerNickname) body += `<p>🏆 Pemenang: <strong>${escapeHtml(m.winnerNickname)}</strong></p>`;
     // UNO playing time + turn total (2026-10-27): server-frozen values
@@ -1134,37 +3707,368 @@ function onGameOver(m) {
       if (durMs != null) body += `<p>🕐 Waktu bermain: <strong>${fmtPlayTime(durMs)}</strong></p>`;
       if (totalTurns != null) body += `<p>🔄 Total turn: <strong>${totalTurns}</strong></p>`;
     }
-    else if (m.game !== 'ludo') body += '<p>🤝 Seri!</p>';
+    // "Seri!" only when nobody won (stalemate / fifty-move / repetition):
+    // a timeout or resign names a winner, so showing both lines together
+    // is a contradiction (Sensei, 2026-11-05).
+    else if (m.game !== 'ludo' && !m.winnerNickname) body += '<p>Seri!</p>';
     if (m.finished && m.finished.length) {
-      body += '<p><strong>🏁 Peringkat finis:</strong></p><table class="score-table">'
-        + m.finished.map((f) => `<tr><td>#${f.rank} ${escapeHtml(f.nickname)}</td><td><strong>${f.points}</strong></td></tr>`).join('')
+      body += '<p><strong>Peringkat finis:</strong></p><table class="score-table">'
+        + m.finished.map((f) => `<tr><td>${playerSlotHTML(f, { size: 'xs', namePrefix: `#${f.rank} ` })}${surrenderTag(f)}</td><td><strong>${resultPoints(f)}</strong></td></tr>`).join('')
         + '</table>';
     }
     if (m.loserNickname) body += `<p>😢 Terakhir: <strong>${escapeHtml(m.loserNickname)}</strong></p>`;
     if (m.scores && m.scores.length) {
       body += '<table class="score-table">' + m.scores
-        .map((s) => `<tr><td>${escapeHtml(s.nickname)}</td><td><strong>${s.points}</strong></td></tr>`).join('') + '</table>';
+        .map((s) => `<tr><td>${playerSlotHTML(s, { size: 'xs' })}${surrenderTag(s)}</td><td><strong>${resultPoints(s)}</strong></td></tr>`).join('') + '</table>';
     }
     if (m.points) body += `<p>+${m.points} poin!</p>`;
   }
   if (m.note) body += `<p class="muted">${m.note}</p>`;
-  // Misi 9: multiplayer rooms continue into the decision phase — the
-  // decision_update that follows opens the panel with this summary.
-  if (m.decision) {
-    S.lastResult = body;
-    hideModal();
-    toast('Game selesai! Semua pemain memutuskan dulu ya…');
+  // 2026-11-06 (Sensei): no decision phase — results, confirm, back to
+  // the room lobby. Rematch ("Main Lagi") survives only in solo bot
+  // rooms (the server sends allowRematch).
+  const actions = [];
+  if (S.ngintip) {
+    // 2026-11-06 (Sensei): a Ngintip watcher is not a room member — the
+    // results panel only offers the way back to the watch list.
+    actions.push({ label: 'Cari tontonan lain', cls: 'primary', onClick: () => send('unspectate') });
+  } else if (m.allowRematch) {
+    if (m.game === 'uno') {
+      actions.push({ label: 'Main Lagi', cls: 'primary', onClick: () => send('uno_new_round') });
+    }
+    if (m.game === 'chess') {
+      actions.push({ label: 'Main Lagi', cls: 'primary', onClick: () => send('chess_new_round') });
+    }
+  } else {
+    actions.push({ label: 'Konfirmasi', cls: 'primary', onClick: () => confirmResults() });
+  }
+  if (!S.ngintip) actions.push({ label: 'Keluar Room', cls: 'ghost', onClick: () => send('leave_room') });
+  // The results are open from here on (the lobby snapshot that follows
+  // is held back until confirm) — this also covers the checkmate bar,
+  // which shows the modal only after the player looks at the board.
+  S.resultsOpen = true;
+  // Chess checkmate (Sensei, 2026-11-04): jangan langsung tampilkan modal —
+  // biarkan pemain melihat posisi papan terakhir dulu, baru konfirmasi
+  // lewat bar untuk membuka kotak hasil.
+  if (m.game === 'chess' && m.result && m.result.reason === 'checkmate') {
+    S.pendingMateModal = { body, actions };
+    const bar = $('chess-matebar');
+    if (bar) bar.classList.remove('hidden');
+    showConfettiIfWon(m);
     return;
   }
-  const actions = [];
-  if (m.game === 'uno') {
-    actions.push({ label: '🔄 Main Lagi', cls: 'primary', onClick: () => send('uno_new_round') });
-  }
-  if (m.game === 'chess' && S.players.some((p) => p.isBot)) {
-    actions.push({ label: '🔄 Main Lagi', cls: 'primary', onClick: () => send('chess_new_round') });
-  }
-  actions.push({ label: '🚪 Keluar Room', cls: 'ghost', onClick: () => send('leave_room') });
+  showConfettiIfWon(m);
   showModal('Permainan Selesai', body, actions, m.game === 'uno' ? 'results' : null);
+  // P5 (2026-11-06, Sensei): tapping a Ludo rank row toggles its detail
+  // (duration, captures, pawns, progress).
+  if (m.game === 'ludo' && m.ranking && m.ranking.length) {
+    document.querySelectorAll('.ludo-rank-row').forEach((row) => {
+      row.onclick = () => {
+        const d = row.nextElementSibling;
+        if (d && d.classList.contains('ludo-rank-detail')) d.classList.toggle('hidden');
+      };
+    });
+  }
+}
+
+// 2026-11-06 (Sensei): after confirming the results, return to the room
+// lobby. The lobby snapshot usually already arrived (the server sends it
+// right after game_over) and was held back while the results were open.
+function confirmResults() {
+  S.resultsOpen = false;
+  const pending = S.pendingLobby;
+  S.pendingLobby = null;
+  if (pending) onLobby(pending);
+}
+
+// ---------- uno emotes (Sensei, 2026-11-04) ----------
+// Manifest aset: placeholder SVG di public/assets/emotes/. Kalau Sensei
+// mengirim video, ekstrak jadi GIF/WebP lalu ganti `src` di sini saja.
+const UNO_EMOTES = [
+  { id: 'cry', src: 'assets/emotes/cry.webp', label: 'Nangis' },
+  { id: 'like', src: 'assets/emotes/like.webp', label: 'Suka' },
+  { id: 'dizzy', src: 'assets/emotes/dizzy.webp', label: 'Pusing' },
+  { id: 'makan', src: 'assets/emotes/makan.webp', label: 'Makan' },
+  { id: 'balik', src: 'assets/emotes/balik.webp', label: 'Balik Badan' },
+  { id: 'ketawa', src: 'assets/emotes/ketawa.webp', label: 'Ketawa' },
+  { id: 'gembira', src: 'assets/emotes/gembira.webp', label: 'Gembira' },
+  { id: 'ngantuk', src: 'assets/emotes/ngantuk.webp', label: 'Ngantuk' },
+  { id: 'sedih', src: 'assets/emotes/sedih.webp', label: 'Sedih' },
+  { id: 'semangat', src: 'assets/emotes/semangat.webp', label: 'Semangat' },
+  { id: 'nyemil', src: 'assets/emotes/nyemil.webp', label: 'Nyemil' },
+  { id: 'kaget', src: 'assets/emotes/kaget.webp', label: 'Kaget' },
+  { id: 'berbinar', src: 'assets/emotes/berbinar.webp', label: 'Berbinar' },
+  { id: 'kedip', src: 'assets/emotes/kedip.webp', label: 'Kedip' },
+  { id: 'malu', src: 'assets/emotes/malu.webp', label: 'Malu' },
+  { id: 'peach', src: 'assets/emotes/peach.webp', label: 'Peach' },
+  { id: 'genit', src: 'assets/emotes/genit.webp', label: 'Genit' },
+  { id: 'keren', src: 'assets/emotes/keren.webp', label: 'Keren' },
+  { id: 'senang', src: 'assets/emotes/senang.webp', label: 'Senang' },
+  { id: 'tidur', src: 'assets/emotes/tidur.webp', label: 'Tidur' },
+  { id: 'ngakak', src: 'assets/emotes/ngakak.webp', label: 'Ngakak' },
+  { id: 'tunjuk', src: 'assets/emotes/tunjuk.webp', label: 'Tunjuk' },
+  { id: 'pening', src: 'assets/emotes/pening.webp', label: 'Pening' },
+  { id: 'merajuk', src: 'assets/emotes/merajuk.webp', label: 'Merajuk' },
+];
+// Arona-exclusive stickers (Sensei, 2026-11-06): Sigstick pack
+// "Blue Archive - Arona" (15 stickers, assets/stickers/arona/).
+// NOT in the picker — the strip/popup render UNO_EMOTES only, so no
+// human ever sees them there. They only RENDER when Arona sends one
+// (findEmote below). Server list in game/validate.js
+// (ARONA_STICKER_IDS) mirrors the ids; the server rejects them
+// from anyone but the AI.
+const ARONA_STICKERS = [
+  { id: 'arona-1', src: 'assets/stickers/arona/arona-01.webp', label: 'Arona 1' },
+  { id: 'arona-2', src: 'assets/stickers/arona/arona-02.webp', label: 'Arona 2' },
+  { id: 'arona-3', src: 'assets/stickers/arona/arona-03.webp', label: 'Arona 3' },
+  { id: 'arona-4', src: 'assets/stickers/arona/arona-04.webp', label: 'Arona 4' },
+  { id: 'arona-5', src: 'assets/stickers/arona/arona-05.webp', label: 'Arona 5' },
+  { id: 'arona-6', src: 'assets/stickers/arona/arona-06.webp', label: 'Arona 6' },
+  { id: 'arona-7', src: 'assets/stickers/arona/arona-07.webp', label: 'Arona 7' },
+  { id: 'arona-8', src: 'assets/stickers/arona/arona-08.webp', label: 'Arona 8' },
+  { id: 'arona-9', src: 'assets/stickers/arona/arona-09.webp', label: 'Arona 9' },
+  { id: 'arona-10', src: 'assets/stickers/arona/arona-10.webp', label: 'Arona 10' },
+  { id: 'arona-11', src: 'assets/stickers/arona/arona-11.webp', label: 'Arona 11' },
+  { id: 'arona-12', src: 'assets/stickers/arona/arona-12.webp', label: 'Arona 12' },
+  { id: 'arona-13', src: 'assets/stickers/arona/arona-13.webp', label: 'Arona 13' },
+  { id: 'arona-14', src: 'assets/stickers/arona/arona-14.webp', label: 'Arona 14' },
+  { id: 'arona-15', src: 'assets/stickers/arona/arona-15.webp', label: 'Arona 15' },
+];
+const EMOTE_COOLDOWN_MS = 8000; // sesuai perintah Sensei
+const EMOTE_SHOW_MS = 5000; // emote tampil di chip pemain 5 detik
+const EMOTE_BTN = 46, EMOTE_GAP = 8; // px — sinkron dengan CSS .emote-btn
+
+function emoteBtnEl(e) {
+  const b = document.createElement('button');
+  b.className = 'emote-btn';
+  b.dataset.emote = e.id;
+  b.title = e.label;
+  b.setAttribute('aria-label', 'Kirim emote ' + e.label);
+  const img = document.createElement('img');
+  // BUG #7 (2026-11-07): lazy delayed the fetch until intersection —
+  // the strip is built on demand, so the first paint was empty. Eager
+  // starts the fetch at once (the stickers are also preloaded).
+  img.src = e.src; img.alt = e.label; img.draggable = false; img.loading = 'eager';
+  const dim = document.createElement('span');
+  dim.className = 'cd-dim';
+  const bar = document.createElement('span');
+  bar.className = 'cd-bar';
+  b.appendChild(img); b.appendChild(dim); b.appendChild(bar);
+  b.onclick = () => sendEmote(e.id);
+  return b;
+}
+
+function emoteMoreBtnEl(label, mini) {
+  const b = document.createElement('button');
+  b.className = 'emote-more' + (mini ? ' mini' : '');
+  b.textContent = label;
+  b.setAttribute('aria-label', 'Lihat semua stiker');
+  b.onclick = (ev) => { ev.stopPropagation(); toggleEmotePopup(); };
+  return b;
+}
+
+// Desktop (>=1024px): isi strip sampai mentok deck + tombol (more sticker).
+// Mobile: 3 emote + kotak see more.
+function layoutEmoteStrip() {
+  const strip = $('emote-strip');
+  if (!strip) return;
+  strip.innerHTML = '';
+  const desktop = window.innerWidth >= 1024;
+  let n;
+  if (desktop) {
+    const avail = strip.clientWidth || 640;
+    const moreW = 128;
+    n = Math.max(1, Math.floor((avail - moreW - EMOTE_GAP) / (EMOTE_BTN + EMOTE_GAP)));
+    n = Math.min(n, UNO_EMOTES.length);
+  } else {
+    n = Math.min(3, UNO_EMOTES.length);
+  }
+  for (let i = 0; i < n; i++) strip.appendChild(emoteBtnEl(UNO_EMOTES[i]));
+  strip.appendChild(emoteMoreBtnEl(desktop ? '(more sticker)' : 'see more', !desktop));
+  refreshEmoteCooling();
+}
+
+// Popup semua stiker — diposisikan agar tidak menutupi meja UNO.
+function buildEmotePopup() {
+  let pop = $('emote-popup');
+  if (!pop) {
+    pop = document.createElement('div');
+    pop.id = 'emote-popup';
+    pop.className = 'emote-popup hidden';
+    pop.innerHTML = '<div class="emote-popup-head"><span>Stiker</span>' +
+      '<button class="emote-popup-x" aria-label="Tutup">✕</button></div>' +
+      '<div class="emote-grid"></div>';
+    $('screen-uno').appendChild(pop);
+    pop.querySelector('.emote-popup-x').onclick = closeEmotePopup;
+    pop.addEventListener('click', (ev) => ev.stopPropagation());
+  }
+  const grid = pop.querySelector('.emote-grid');
+  grid.innerHTML = '';
+  for (const e of UNO_EMOTES) grid.appendChild(emoteBtnEl(e));
+  refreshEmoteCooling();
+}
+function toggleEmotePopup() {
+  const pop = $('emote-popup');
+  if (!pop || pop.classList.contains('hidden')) { buildEmotePopup(); $('emote-popup').classList.remove('hidden'); }
+  else closeEmotePopup();
+}
+function closeEmotePopup() {
+  const pop = $('emote-popup');
+  if (pop) pop.classList.add('hidden');
+}
+
+// ===== LUDO STICKERS (Sensei 2026-11-04) =====
+// Same 24 dragon stickers, 5s display, 8s global cooldown as UNO.
+// Stickers appear stacked on the sender's yard name.
+// UI: button below the board (like UNO's emote strip).
+let ludoEmoteCdUntil = 0;
+function ludoEmoteBtnEl(meta) {
+  const b = document.createElement('button');
+  b.className = 'emote-btn';
+  b.dataset.emote = meta.id;
+  b.title = meta.label;
+  const img = document.createElement('img');
+  img.src = meta.src; img.alt = meta.label; img.loading = 'eager'; // BUG #7 (2026-11-07): sama seperti emote UNO — lazy membuat first paint kosong
+  b.appendChild(img);
+  b.onclick = () => sendLudoEmote(meta.id);
+  return b;
+}
+// Quick sticker strip (Sensei 2026-11-05): 3 stickers + 'more' box,
+// same 3 as UNO mobile. Desktop & mobile: same layout.
+function buildLudoQuickEmotes() {
+  const wrap = $('ludo-quick-emotes');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  for (let i = 0; i < Math.min(3, UNO_EMOTES.length); i++) {
+    wrap.appendChild(ludoEmoteBtnEl(UNO_EMOTES[i]));
+  }
+  const more = document.createElement('button');
+  more.className = 'emote-btn emote-more';
+  more.textContent = 'more';
+  more.title = 'Stiker lainnya';
+  more.onclick = (ev) => { ev.stopPropagation(); toggleLudoEmotePopup(); };
+  wrap.appendChild(more);
+  refreshLudoEmoteCooling();
+}
+function buildLudoEmotePopup() {
+  let pop = $('ludo-emote-popup');
+  if (!pop) {
+    pop = document.createElement('div');
+    pop.id = 'ludo-emote-popup';
+    pop.className = 'hidden';
+    pop.innerHTML = '<div class="emote-popup-head"><span>Stiker</span>' +
+      '<button class="emote-popup-x" aria-label="Tutup">\u2715</button></div>' +
+      '<div class="emote-grid"></div>';
+    $('screen-ludo').appendChild(pop);
+    pop.querySelector('.emote-popup-x').onclick = closeLudoEmotePopup;
+    pop.addEventListener('click', (ev) => ev.stopPropagation());
+  }
+  const grid = pop.querySelector('.emote-grid');
+  grid.innerHTML = '';
+  for (const e of UNO_EMOTES) grid.appendChild(ludoEmoteBtnEl(e));
+  refreshLudoEmoteCooling();
+}
+function toggleLudoEmotePopup() {
+  const pop = $('ludo-emote-popup');
+  if (!pop || pop.classList.contains('hidden')) { buildLudoEmotePopup(); $('ludo-emote-popup').classList.remove('hidden'); }
+  else closeLudoEmotePopup();
+}
+function closeLudoEmotePopup() {
+  const pop = $('ludo-emote-popup');
+  if (pop) pop.classList.add('hidden');
+}
+function sendLudoEmote(id) {
+  const now = Date.now();
+  if (now < ludoEmoteCdUntil) { toast('Tunggu cooldown dulu ya~'); return; }
+  send('ludo_emote', { emote: id });
+  ludoEmoteCdUntil = now + EMOTE_COOLDOWN_MS;
+  refreshLudoEmoteCooling();
+  closeLudoEmotePopup();
+  setTimeout(refreshLudoEmoteCooling, EMOTE_COOLDOWN_MS + 60);
+}
+function refreshLudoEmoteCooling() {
+  const active = Date.now() < ludoEmoteCdUntil;
+  document.querySelectorAll('#ludo-emote-popup .emote-btn[data-emote]').forEach((b) => {
+    b.classList.toggle('cooling', active);
+  });
+}
+// Display the sticker at the CENTER of the sender's yard (Sensei 2026-11-04).
+// Previously on the yard name — got cut off at the yard edge.
+function showLudoEmote(seat, emoteId) {
+  const meta = findEmote(emoteId);
+  if (!meta || seat === undefined || seat === null) return;
+  const color = LUDO_COLORS[seat];
+  if (!color) return;
+  const board = $('ludo-board');
+  if (!board) return;
+  board.querySelectorAll(`.ludo-emote-pop[data-seat="${seat}"]`).forEach((el) => el.remove());
+  const pos = LUDO_YARD_DICE_POS[seat]; // yard center
+  const pop = document.createElement('div');
+  pop.className = 'ludo-emote-pop';
+  pop.dataset.seat = seat;
+  pop.style.left = `${pos.left}%`;
+  pop.style.top = `${pos.top}%`;
+  const img = document.createElement('img');
+  img.src = meta.src; img.alt = meta.label;
+  pop.appendChild(img);
+  board.appendChild(pop);
+  setTimeout(() => {
+    const live = board.querySelector(`.ludo-emote-pop[data-seat="${seat}"]`);
+    if (live) live.remove();
+  }, EMOTE_SHOW_MS);
+}
+
+// Cooldown GLOBAL 8 dtk untuk SEMUA stiker (Sensei, 2026-11-04):
+// satu timestamp + id pemicu (animasi hanya di stiker yang dipakai).
+let emoteCdUntil = 0;
+let emoteCdId = null;
+function sendEmote(id) {
+  const now = Date.now();
+  if (now < emoteCdUntil) { toast('Tunggu cooldown dulu ya~'); return; }
+  send('uno_emote', { emote: id });
+  emoteCdUntil = now + EMOTE_COOLDOWN_MS;
+  emoteCdId = id;
+  refreshEmoteCooling();
+  closeEmotePopup();
+  setTimeout(refreshEmoteCooling, EMOTE_COOLDOWN_MS + 60);
+}
+function refreshEmoteCooling() {
+  const now = Date.now();
+  const active = now < emoteCdUntil;
+  document.querySelectorAll('#screen-uno .emote-btn[data-emote]').forEach((b) => {
+    b.classList.toggle('cooling', active && b.dataset.emote === emoteCdId);
+  });
+}
+
+// Emote tampil di chip nama pemain pengirim (bukan tengah meja).
+// 2026-11-06 (Sensei): emote lookup covers the dragon stickers AND
+// Arona's exclusive stickers (render-only — the picker never lists
+// Arona's, see UNO_EMOTES above).
+function findEmote(id) {
+  return UNO_EMOTES.find((e) => e.id === id) || ARONA_STICKERS.find((e) => e.id === id);
+}
+function showEmote(seat, emoteId) {
+  const meta = findEmote(emoteId);
+  if (!meta || seat === undefined || seat === null) return;
+  S.emoteShown = S.emoteShown || {};
+  S.emoteShown[seat] = { src: meta.src, label: meta.label, expiresAt: Date.now() + EMOTE_SHOW_MS };
+  const chip = document.querySelector(`#uno-ring .seat-chip[data-seat="${seat}"]`);
+  if (!chip) return;
+  chip.querySelectorAll('.emote-pop').forEach((el) => el.remove());
+  const pop = document.createElement('div');
+  pop.className = 'emote-pop';
+  const img = document.createElement('img');
+  img.src = meta.src; img.alt = meta.label;
+  pop.appendChild(img);
+  chip.appendChild(pop);
+  // FIX (Sensei, 2026-11-04): hapus pop yang SEDANG tampil saat ini (query
+  // ulang dari DOM), bukan elemen lama yang tertangkap closure — elemen itu
+  // sudah dibuang tiap renderUnoRing di-render ulang saat ada action pemain.
+  setTimeout(() => {
+    if (S.emoteShown) delete S.emoteShown[seat];
+    const liveChip = document.querySelector(`#uno-ring .seat-chip[data-seat="${seat}"]`);
+    if (liveChip) liveChip.querySelectorAll('.emote-pop').forEach((el) => el.remove());
+  }, EMOTE_SHOW_MS);
 }
 
 // ---------- chat ----------
@@ -1178,48 +4082,113 @@ function wireChat(inputId, btnId, boxId) {
   $(btnId).onclick = sendChat;
   $(inputId).onkeydown = (e) => { if (e.key === 'Enter') sendChat(); };
 }
-function addChat(from, text) {
-  for (const id of ['chat-box', 'chat-box-chess', 'chat-box-uno', 'chat-box-truth']) {
+function addChat(from, text, fromSpectator, fromIsAI) {
+  for (const id of ['chat-box', 'chat-box-chess', 'chat-box-uno', 'chat-box-truth', 'chat-box-ludo']) {
     const box = $(id);
     if (!box) continue;
     const div = document.createElement('div');
+    // 2026-11-06 (Sensei): mark own + system lines so the unread
+    // badge / preview bubble (ui-shell.js) skips them.
+    if (from === 'Sistem') div.dataset.sys = '1';
+    else if (from === S.nickname) div.dataset.own = '1';
     if (from === 'Sistem') { div.className = 'sys'; div.textContent = text; }
-    else { div.innerHTML = `<strong>${from}:</strong> `; div.appendChild(document.createTextNode(text)); }
+    else if (fromSpectator) {
+      // 2026-11-06 (Fase 4): a spectator's chat wears an eye badge and a
+      // tinted bubble, so players can tell watchers apart at a glance.
+      div.className = 'chat-spectator';
+      div.innerHTML = `<strong>👁 ${escapeHtml(from)}:</strong> `;
+      div.appendChild(document.createTextNode(text));
+    }
+    else { div.innerHTML = `<strong>${escapeHtml(from)}${fromIsAI ? ' <span class="ai-badge">[ ai ]</span>' : ''}:</strong> `; div.appendChild(document.createTextNode(text)); }
     box.appendChild(div);
     box.scrollTop = box.scrollHeight;
   }
 }
 
+// ---------- spectator list in the chat panel (2026-11-06, Fase 4) ----------
+// Sensei: the list lives in the chat area only (eye icon in the FAB
+// menu), because chat is the only place players and spectators meet.
+// The leader kicks a spectator by tapping their name — themed confirm,
+// same pattern as the lobby kick.
+function renderSpectatorList() {
+  const isLeader = S.playerId && S.playerId === S.leaderId;
+  for (const list of document.querySelectorAll('.spectator-list')) {
+    list.innerHTML = '';
+    if (!S.spectators.length) {
+      list.innerHTML = '<p class="muted">Belum ada yang menonton.</p>';
+      continue;
+    }
+    const head = document.createElement('p');
+    head.className = 'muted'; head.style.margin = '4px 0';
+    head.innerHTML = '<strong>Menonton:</strong>';
+    list.appendChild(head);
+    for (const spec of S.spectators) {
+      const row = document.createElement('div');
+      row.className = 'spectator-row';
+      // 2026-11-07 (Sensei): spectator slot — avatar + frame, name below.
+      row.innerHTML = playerSlotHTML(spec, { size: 'xs', namePrefix: '👁 ', nameSuffix: spec.id === S.playerId ? ' (kamu)' : '' });
+      if (isLeader && spec.id !== S.playerId) {
+        const kick = document.createElement('button');
+        kick.className = 'btn-kick'; kick.textContent = 'Kick';
+        kick.onclick = () => {
+          showModal('Kick penonton?',
+            `<p class="muted">Kick <strong>${escapeHtml(spec.nickname)}</strong> dari tontonan?</p>`,
+            [
+              { label: 'Ya, kick', cls: 'danger', onClick: () => send('leader_kick', { playerId: spec.id }) },
+              { label: 'Batal', cls: 'ghost' },
+            ]);
+        };
+        row.appendChild(kick);
+      }
+      list.appendChild(row);
+    }
+  }
+}
+function toggleSpectatorList(panel) {
+  if (!panel) return;
+  const showing = panel.classList.toggle('showing-spectators');
+  if (showing) renderSpectatorList();
+}
+
 // ---------- timer ----------
 setInterval(() => {
-  // Misi 9: decision-phase countdown
-  const dc = $('decision-countdown');
-  if (dc && S.decision && S.decision.endsAt) {
-    dc.textContent = Math.max(0, Math.ceil((S.decision.endsAt - Date.now()) / 1000));
-  }
+  // Turnamen: the pause banner counts down to the auto-resume moment.
+  if (S.paused) updatePauseCountdown();
+  // Opsi B: dealer countdown in the lobby
+  if (S.countdownEndsAt) updateLobbyCountdown();
   for (const id of ['chess-timer', 'uno-timer', 'truth-timer', 'ludo-timer']) {
     const el = $(id);
     if (!el) continue;
-    if (!S.deadline) { el.textContent = '⏱️ --'; el.classList.remove('low'); continue; }
+    if (!S.deadline) { el.textContent = '--'; el.classList.remove('low'); continue; }
     const left = Math.max(0, Math.ceil((S.deadline - Date.now()) / 1000));
-    el.textContent = '⏱️ ' + left;
+    el.textContent = '' + left;
     el.classList.toggle('low', left <= 15 && left > 0);
   }
-  // UNO playing time ticks locally between server snapshots; once the
-  // game is over the server-frozen duration is shown instead.
+  // UNO turn marker ticks locally between server snapshots; once the
+  // game is over the server-frozen duration is shown in the results
+  // panel instead. 2026-11-07: the ticker calls updateUnoPlayMeta()
+  // (single format — it used to write its own "mm:ss · Turn N" string,
+  // different from updateUnoPlayMeta's "🕐 mm:ss · 🔄 Turn N", so the
+  // pill jumped between two widths on every snapshot).
   if (S.game === 'uno' && S.uno && !(S.unoMeta && S.unoMeta.playDurationMs != null && S.uno.over)) {
-    if (S.unoMeta && S.unoMeta.playStartedAt && !S.uno.over) {
-      const el = $('uno-play-meta');
-      if (el) el.textContent = `🕐 ${fmtPlayTime(Date.now() - S.unoMeta.playStartedAt)} · 🔄 Turn ${(S.uno.turnNumber || ((S.uno.turnCount || 0) + 1))}`;
+    updateUnoPlayMeta();
+  }
+  // Ludo playing time (2026-11-06, Sensei P5): same pattern — the Info
+  // box row ticks locally; the results panel uses the frozen duration.
+  if (S.game === 'ludo' && S.ludo && !S.ludo.over) {
+    if (S.ludoMeta && S.ludoMeta.playStartedAt) {
+      const el = $('ludo-playtime');
+      if (el) el.textContent = fmtPlayTime(Date.now() - S.ludoMeta.playStartedAt);
     }
   }
 }, 500);
 
-// ---------- local progress (login parked, Sensei 2026-10-21) ----------
-// No accounts: the nickname is collected once by the gate modal (or via
+// ---------- local progress (guests) + server account (logged in) ----------
+// Guests: the nickname is collected once by the gate modal (or via
 // Settings) and the player's
 // progress (games played / won / points) lives in this device's
-// localStorage only. The Firebase login code was removed on Sensei's
+// localStorage only. Logged-in players (Fase 1): the server account
+// (S.account, from the welcome) is the source of truth instead.
 // order; the server-side verifier stays parked behind REQUIRE_AUTH.
 const STATS_KEY = 'cua-stats';
 const NICK_KEY = 'cua-nick';
@@ -1232,23 +4201,15 @@ function loadLocalStats() {
   return { played: 0, won: 0, points: 0 };
 }
 
-function renderLocalStats() {
-  const el = $('local-stats');
-  if (!el) return;
-  const s = loadLocalStats();
-  el.textContent = s.played
-    ? `🏆 Progres lokal: ${s.played} main · ${s.won} menang · ${s.points} poin`
-    : '🏆 Progresmu tersimpan lokal di perangkat ini';
-}
-
 // Record one finished game into the local stats (best-effort only).
+// The local stats feed the Me profile (guest: pf-stat-played/won) —
+// the home pill that used to display them was removed 2026-11-08.
 function recordStats(m) {
   const s = loadLocalStats();
   const won = !!m.winnerNickname && m.winnerNickname === S.nickname;
   s.played += 1;
   if (won) { s.won += 1; s.points += m.points || 0; }
   try { localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch { /* private mode */ }
-  renderLocalStats();
 }
 
 function saveLocalNick() {
@@ -1291,8 +4252,8 @@ async function runPing() {
     await new Promise((r) => setTimeout(r, 250));
   }
   const avg = Math.round(samples.reduce((a, b) => a + b, 0) / samples.length);
-  const quality = avg < 80 ? 'Sangat lancar 🚀' : avg < 150 ? 'Lancar ✅'
-    : avg < 300 ? 'Cukup 👍' : 'Berat 🐌 — cek koneksimu';
+  const quality = avg < 80 ? 'Sangat lancar' : avg < 150 ? 'Lancar'
+    : avg < 300 ? 'Cukup' : 'Berat — cek koneksimu';
   out.textContent = `🏓 ${avg} ms (sampel: ${samples.join(' · ')} ms) — ${quality}`;
 }
 
@@ -1315,32 +4276,1227 @@ function setGfx(mode) {
 function syncSettings() {
   const t = $('set-sound'); if (t) t.checked = soundOn;
   applyGfx();
+  applyDarkMode();
+  applyUnoBack();
+  applyLudoAccent();
+  renderProfileSyncStatus();
+  // Release announce: show the loaded version next to "Yang Baru"
+  // (filled by loadAnnounce when it lands; empty until then).
+  const av = $('announce-version');
+  if (av && ANNOUNCE.data) av.textContent = 'v' + ANNOUNCE.data.version;
   try {
     $('server-info').textContent = 'Server: ' + new URL(serverEndpoint('wss')).host;
   } catch { /* endpoint label is decorative */ }
 }
 
-// ---------- profile tab ----------
-// Preset avatars (Sensei's call, 2026-10-22): built-in picks keep the
-// profile light — no uploads, nothing extra stored on any server.
-const AVATARS = [
-  ['🦊', 'linear-gradient(135deg,#ffd29d,#ff8f6b)'],
-  ['🐱', 'linear-gradient(135deg,#fbc2eb,#a6c1ee)'],
-  ['🐼', 'linear-gradient(135deg,#e0eafc,#cfdef3)'],
-  ['🦁', 'linear-gradient(135deg,#f6d365,#fda085)'],
-  ['🐸', 'linear-gradient(135deg,#c1dfc4,#9fd3a8)'],
-  ['🐯', 'linear-gradient(135deg,#fddb92,#f6a35c)'],
-  ['🐰', 'linear-gradient(135deg,#fbc2eb,#fdcbf1)'],
-  ['🦉', 'linear-gradient(135deg,#a18cd1,#fbc2eb)'],
+// ---------- Fase 6 (2026-11-07): dark mode + local-only skins ----------
+// Dark mode is a DEVICE preference (localStorage, like GFX): it works
+// for guests too, and it is never sent to the server — the server
+// never needs to know how a device renders. Default is dark
+// (Sensei 2026-11-08); an explicit '0' still means light.
+const DARK_KEY = 'cua-dark-mode';
+function darkModeOn() {
+  try { return localStorage.getItem(DARK_KEY) !== '0'; } catch { return true; }
+}
+function applyDarkMode() {
+  document.body.classList.toggle('dark', darkModeOn());
+  const t = $('set-dark'); if (t) t.checked = darkModeOn();
+}
+// 2026-11-19 (dark-mode self-toggle investigation): setDarkMode is
+// the ONLY writer of DARK_KEY in the whole app — the Settings switch
+// (#set-dark onchange) is its only caller besides the boot default
+// below. Every change is logged to the client ring buffer
+// (/debug/logs) so a future "it flipped by itself" leaves evidence.
+function setDarkMode(on) {
+  try { localStorage.setItem(DARK_KEY, on ? '1' : '0'); } catch { /* private mode */ }
+  clientLog('theme', 'dark mode ' + (on ? 'on' : 'off'));
+  applyDarkMode();
+}
+// Boot only: a missing key means dark (Sensei 2026-11-08) — persist
+// that default explicitly instead of re-deriving it on every read,
+// so "no preference stored" can never again look like a silent flip.
+// A fresh device still opens dark; nothing observable changes.
+function ensureDarkPreference() {
+  try {
+    if (localStorage.getItem(DARK_KEY) === null) {
+      clientLog('theme', 'no stored preference — persisting default dark');
+      setDarkMode(true);
+    }
+  } catch { /* private mode: darkModeOn() already defaults to dark */ }
+}
+
+// Local skins (Fase 6): the UNO deck back and the Ludo board
+// accent are visible to the player alone (the deck/board are shared,
+// so a per-player theme would fight over one surface). Stored in
+// localStorage, applied as a class on the game screen. Logged-in
+// players also sync the choice to the server (set_profile); guests
+// stay local-only. The id lists mirror
+// game/skins.js (UNO_BACKS / LUDO_ACCENTS); an unknown stored id
+// falls back to 'klasik'.
+const UNO_BACK_KEY = 'cua-uno-back';
+const LUDO_ACCENT_KEY = 'cua-ludo-accent';
+const UNO_BACKS = [
+  { id: 'klasik', label: 'Klasik' },
+  { id: 'bintang', label: 'Bintang' },
+  { id: 'pelangi', label: 'Pelangi' },
 ];
+const LUDO_ACCENTS = [
+  { id: 'klasik', label: 'Klasik' },
+  { id: 'pink', label: 'Pink' },
+  { id: 'laut', label: 'Laut' },
+];
+function storedSkin(key, list) {
+  try {
+    const v = localStorage.getItem(key);
+    if (list.some((x) => x.id === v)) return v;
+  } catch { /* private mode */ }
+  return 'klasik';
+}
+function applyUnoBack() {
+  const el = $('screen-uno'); if (!el) return;
+  el.classList.remove(...UNO_BACKS.map((x) => 'uno-back-' + x.id));
+  el.classList.add('uno-back-' + storedSkin(UNO_BACK_KEY, UNO_BACKS));
+  document.querySelectorAll('#set-uno-back .seg-btn').forEach((b) =>
+    b.classList.toggle('active', b.dataset.unoBack === storedSkin(UNO_BACK_KEY, UNO_BACKS)));
+}
+function setUnoBack(id) {
+  if (!UNO_BACKS.some((x) => x.id === id)) return;
+  const apply = () => {
+    try { localStorage.setItem(UNO_BACK_KEY, id); } catch { /* private mode */ }
+    applyUnoBack();
+  };
+  if (!sendProfileUpdate({ unoBack: id }, { confirm: true, onConfirmed: apply })) apply();
+}
+function applyLudoAccent() {
+  const el = $('screen-ludo'); if (!el) return;
+  el.classList.remove(...LUDO_ACCENTS.map((x) => 'ludo-accent-' + x.id));
+  el.classList.add('ludo-accent-' + storedSkin(LUDO_ACCENT_KEY, LUDO_ACCENTS));
+  document.querySelectorAll('#set-ludo-accent .seg-btn').forEach((b) =>
+    b.classList.toggle('active', b.dataset.ludoAccent === storedSkin(LUDO_ACCENT_KEY, LUDO_ACCENTS)));
+}
+function setLudoAccent(id) {
+  if (!LUDO_ACCENTS.some((x) => x.id === id)) return;
+  const apply = () => {
+    try { localStorage.setItem(LUDO_ACCENT_KEY, id); } catch { /* private mode */ }
+    applyLudoAccent();
+  };
+  if (!sendProfileUpdate({ ludoAccent: id }, { confirm: true, onConfirmed: apply })) apply();
+}
+
+// ---------- avatar + frame cosmetics (Sensei, 2026-11-07) ----------
+// The catalogs live in the asset manifests (fetched once, cached).
+// Ownership is local (login parked): owned ids in localStorage; the
+// picker ONLY shows owned items. A new player owns starter avatar m1
+// (Kaito) and no frame. Paid items appear in the picker only after
+// they are bought (the shop comes in a later phase).
+const OWNED_AVATARS_KEY = 'cua-owned-avatars';
+const OWNED_FRAMES_KEY = 'cua-owned-frames';
+const FRAME_KEY = 'cua-frame';
+const COSMETICS = { avatars: null, frames: null, loading: null, done: false };
+// Premium aura glow color, per avatar id (Sensei's approved palette).
+const AURA_COLORS = { m5: '#4cc9f0', m6: '#ff5a5a', f5: '#ff5da2', f6: '#ffd700', m7: '#6366f1', m8: '#ff8c00', m9: '#a78bfa', m10: '#00d084', m11: '#e040fb', m12: '#facc15', f7: '#8b5cf6', f8: '#ff2d55', f9: '#2dd4bf', f10: '#ff9a76', f11: '#f0abfc', f12: '#ffb703', f13: '#c4b5fd', m18: '#2f9bff' };
+
+function loadCosmetics() {
+  if (COSMETICS.done) return Promise.resolve(COSMETICS);
+  if (COSMETICS.loading) return COSMETICS.loading;
+  // v40 (2026-11-07): fetch with cache:'no-store'. firebase.json
+  // sets no-cache only for html/js/css — the JSON manifests get
+  // Firebase's default max-age=3600, so a browser that loaded v38
+  // kept serving the pre-v39 manifests for an hour: the shop showed
+  // the frames WITHOUT their scale (rings floating inside the face)
+  // and the picker never saw the animal avatars. A stale manifest
+  // must never silently ship again; the files are a few KB, so a
+  // fresh fetch on every load is cheap.
+  COSMETICS.loading = Promise.all([
+    fetch('assets/avatars/avatars.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => null),
+    fetch('assets/frames/frames.json', { cache: 'no-store' }).then((r) => r.json()).catch(() => null),
+  ]).then(([a, f]) => {
+    COSMETICS.avatars = (a && a.avatars) || [];
+    COSMETICS.frames = (f && f.frames) || [];
+    COSMETICS.done = true;
+    preloadCosmeticImages();
+    return COSMETICS;
+  });
+  return COSMETICS.loading;
+}
+// BUG #7 (2026-11-07): the shop/picker built its <img> tags only when
+// opened, so the first paint was empty while every image fetched.
+// Warm the browser cache as soon as the catalogs land (Me opens first,
+// so the shop images are usually cached by the time the user taps Shop).
+// Only items the shop actually shows (available !== false) — the
+// unreleased premium/Vivian files are the biggest and stay on demand.
+function preloadCosmeticImages() {
+  const warm = (src) => { const im = new Image(); im.decoding = 'async'; im.src = src; };
+  for (const a of COSMETICS.avatars || []) {
+    if (a.available === false || !a.file) continue;
+    warm(`assets/avatars/${a.file}`);
+  }
+  for (const f of COSMETICS.frames || []) {
+    if (f.available === false || !f.file) continue;
+    warm(`assets/frames/${f.file}`);
+  }
+  // The emote strip is built on demand too — the stickers are tiny, so
+  // warm them as well (Arona's own stickers stay on demand: they only
+  // render when she sends one).
+  for (const e of UNO_EMOTES) warm(e.src);
+}
+function avatarMeta(id) {
+  return (COSMETICS.avatars || []).find((a) => a.id === id) || null;
+}
+function frameMeta(id) {
+  return (COSMETICS.frames || []).find((f) => f.id === id) || null;
+}
+function readIdList(key, fallback) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key));
+    if (Array.isArray(v)) return v.filter((x) => typeof x === 'string');
+  } catch { /* corrupted storage -> fallback */ }
+  return fallback.slice();
+}
+function writeIdList(key, list) {
+  try { localStorage.setItem(key, JSON.stringify(list)); } catch { /* private mode */ }
+}
+// Free animal avatars (v39, Sensei 7 Nov 14:17): emoji entries in the
+// manifest — owned by everyone, guests included, never bought.
+function animalAvatarIds() {
+  return (COSMETICS.avatars || []).filter((a) => a && a.emoji).map((a) => a.id);
+}
+// Free guest-default avatars (Sensei, 2026-11-08): Mira (g1) + Raka
+// (g2) — always owned, like the free animals. Never Kaito (m1).
+const GUEST_AVATAR_IDS = ['g1', 'g2'];
+function ownedAvatarIds() {
+  // Fase 4: saat login, akun SERVER adalah sumber kebenaran — entri
+  // localStorage palsu tidak bisa menampilkan item premium yang belum
+  // dibeli di picker. Tamu tetap pakai daftar lokal, seperti dulu.
+  // 2026-11-08 (Sensei): Kaito (m1, 1999 Coin) DIHAPUS dari tamu —
+  // tamu hanya memiliki hewan gratis + Mira/Raka. Akun login TIDAK
+  // diubah: server masih menganggap m1 starter gratis.
+  let ids;
+  if (S.loggedIn && S.account && Array.isArray(S.account.ownedAvatars)) {
+    ids = S.account.ownedAvatars.filter((x) => typeof x === 'string');
+    if (!ids.includes('m1')) ids.unshift('m1'); // starter avatar is always owned (login)
+  } else {
+    // Tamu: daftar lokal tanpa Kaito — buang 'm1' yang mungkin masih
+    // tersimpan di cua-owned-avatars dari saat Kaito masih starter.
+    ids = readIdList(OWNED_AVATARS_KEY, []).filter((x) => x !== 'm1');
+  }
+  for (const a of animalAvatarIds()) if (!ids.includes(a)) ids.push(a);
+  for (const a of GUEST_AVATAR_IDS) if (!ids.includes(a)) ids.push(a);
+  return ids;
+}
+function ownedFrameIds() {
+  if (S.loggedIn && S.account && Array.isArray(S.account.ownedFrames)) {
+    return S.account.ownedFrames.filter((x) => typeof x === 'string');
+  }
+  return readIdList(OWNED_FRAMES_KEY, []);
+}
+// Active avatar id. The old emoji-picker stored a number here — a
+// numeric or unknown value falls back to a free guest-default avatar
+// (Sensei, 2026-11-08): Mira (g1) or Raka (g2), picked at random once
+// and stored, so a guest keeps the same default instead of Kaito
+// (m1 — a paid item). Never changes an avatar already set. The
+// in-memory pick keeps private-mode sessions stable when localStorage
+// cannot be written.
+let guestDefaultPick = null;
+function getAvatarId() {
+  let id = null;
+  try { id = localStorage.getItem(AVATAR_KEY); } catch { /* default */ }
+  if (typeof id === 'string' && ownedAvatarIds().includes(id)) return id;
+  if (!guestDefaultPick) {
+    guestDefaultPick = GUEST_AVATAR_IDS[Math.floor(Math.random() * GUEST_AVATAR_IDS.length)];
+  }
+  setAvatarId(guestDefaultPick);
+  return guestDefaultPick;
+}
+function getFrameId() {
+  let id = null;
+  try { id = localStorage.getItem(FRAME_KEY); } catch { /* default */ }
+  if (typeof id === 'string' && id && ownedFrameIds().includes(id)) return id;
+  return '';
+}
+function setAvatarId(id) {
+  try { localStorage.setItem(AVATAR_KEY, id); } catch { /* private mode */ }
+}
+function setFrameId(id) {
+  try { localStorage.setItem(FRAME_KEY, id); } catch { /* private mode */ }
+}
+
+// ---------- profile sync (2026-11-07, Sensei) ----------
+// One account, one profile, one session: the RTDB account is the
+// single source of truth and localStorage is only its cache.
+// Guests stay local-only (no account, no sync, no cooldown).
+const SESSION_KEY = 'cua-session';
+const PENDING_PROFILE_KEY = 'cua-pending-profile';
+const PROFILE_FIELDS = ['nickname', 'avatar', 'frame', 'bio', 'unoBack', 'ludoAccent'];
+
+// One random UUID per device, created once and reused forever.
+// localStorage is shared by tabs, so two tabs on the same device
+// are one device and never kick each other.
+function getSessionId() {
+  try {
+    let id = localStorage.getItem(SESSION_KEY);
+    if (!id) {
+      id = (typeof crypto !== 'undefined' && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem(SESSION_KEY, id);
+    }
+    return id;
+  } catch { return null; }
+}
+function readStored(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function writeStored(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* private mode */ }
+}
+// Normalize a server profile value for comparison with the local
+// cache (server null == local '' for frame/bio).
+function profileNorm(field, value) {
+  if (value == null) return (field === 'frame' || field === 'bio') ? '' : null;
+  return String(value);
+}
+function localProfileValue(field) {
+  if (field === 'nickname') return S.nickname || readStored(NICK_KEY) || '';
+  if (field === 'avatar') return readStored(AVATAR_KEY) || '';
+  if (field === 'frame') return readStored(FRAME_KEY) || '';
+  if (field === 'bio') return readStored(BIO_KEY) || '';
+  if (field === 'unoBack') return storedSkin(UNO_BACK_KEY, UNO_BACKS);
+  if (field === 'ludoAccent') return storedSkin(LUDO_ACCENT_KEY, LUDO_ACCENTS);
+  return '';
+}
+function writeLocalProfile(field, value) {
+  const v = profileNorm(field, value);
+  if (field === 'nickname') { if (v) { S.nickname = v; saveLocalNick(); } return; }
+  if (field === 'avatar') { if (v) setAvatarId(v); return; }
+  if (field === 'frame') { setFrameId(v || ''); return; }
+  if (field === 'bio') { writeStored(BIO_KEY, v || ''); return; }
+  if (field === 'unoBack' && UNO_BACKS.some((x) => x.id === v)) { writeStored(UNO_BACK_KEY, v); return; }
+  if (field === 'ludoAccent' && LUDO_ACCENTS.some((x) => x.id === v)) writeStored(LUDO_ACCENT_KEY, v);
+}
+// Write every profile field the account carries into the local
+// cache. Fields the account does not carry (old server) leave the
+// local value alone. Returns true when anything moved.
+function applyAccountToLocal(account) {
+  if (!account || typeof account !== 'object') return false;
+  let changed = false;
+  for (const f of PROFILE_FIELDS) {
+    if (account[f] === undefined) continue;
+    if (profileNorm(f, account[f]) !== localProfileValue(f)) {
+      writeLocalProfile(f, account[f]);
+      changed = true;
+    }
+  }
+  if (changed) { applyUnoBack(); applyLudoAccent(); }
+  return changed;
+}
+// Human label per profile field, for the "Yakin?" confirm + the
+// per-field cooldown message.
+const PROFILE_FIELD_LABELS = {
+  nickname: 'Nama', avatar: 'Avatar', frame: 'Bingkai',
+  bio: 'Bio', unoBack: 'Skin UNO', ludoAccent: 'Aksen Ludo',
+};
+// One-line summary of a pending change, for the confirm dialog.
+function profileChangeSummary(changed) {
+  return Object.keys(changed).map((f) => {
+    if (f === 'nickname') return `Ubah nickname menjadi "${escapeHtml(changed[f])}"?`;
+    return `Ubah ${PROFILE_FIELD_LABELS[f] || f}?`;
+  }).join('<br>');
+}
+// The actual send, split out so the confirm dialog can gate it:
+// queue the offline outbox, mark the save awaiting, send it.
+function doSendProfileUpdate(changed) {
+  queuePendingProfile(changed);
+  S.profileAwaiting = true;
+  send('set_profile', changed);
+  return true;
+}
+// Revert ONLY the given fields to the server truth — used when the
+// user cancels a confirmed change, so the UI never shows a value
+// the server refused. Other pending fields are untouched.
+function revertProfileFields(changed) {
+  if (!S.account) return;
+  for (const f of Object.keys(changed)) {
+    if (S.account[f] === undefined) continue;
+    writeLocalProfile(f, S.account[f]);
+  }
+  stagedAvatarId = null;
+  stagedFrameId = null;
+  applyUnoBack(); applyLudoAccent();
+  renderProfile(); renderAvatarPicker(); renderFramePicker();
+}
+// Send only the fields that actually changed vs the server truth.
+// The local write already happened at the call site (the UI stays
+// responsive); this only syncs it. Guests never send anything.
+// With opts.confirm (Sensei, 2026-11-08) the change first asks
+// "Yakin?" — a save burns that field's cooldown (nickname 1 hour,
+// the rest 5 minutes — Sensei 2026-11-10), so a
+// misclick must never send it. The offline outbox replay calls
+// this WITHOUT confirm: the user already confirmed when they made
+// the change. Returns true when a send (or a pending confirm)
+// happened, false when there was nothing to send.
+function sendProfileUpdate(fields, opts) {
+  if (!S.loggedIn || !S.account) return false;
+  const changed = {};
+  for (const f of PROFILE_FIELDS) {
+    if (fields[f] === undefined) continue;
+    const acc = S.account[f];
+    if (acc === undefined || profileNorm(f, fields[f]) !== profileNorm(f, acc)) changed[f] = fields[f];
+  }
+  if (!Object.keys(changed).length) return false;
+  if (opts && opts.confirm) {
+    const hasNick = changed.nickname !== undefined;
+    const hasOther = Object.keys(changed).some((f) => f !== 'nickname');
+    const coolNote = hasNick && hasOther
+      ? 'Nickname baru bisa diganti lagi 1 jam kemudian, yang lain 5 menit kemudian.'
+      : hasNick
+        ? 'Perubahan ini baru bisa diganti lagi 1 jam kemudian.'
+        : 'Perubahan ini baru bisa diganti lagi 5 menit kemudian.';
+    showModal('Yakin?',
+      `<p class="muted">${profileChangeSummary(changed)}</p><p class="muted">${coolNote}</p>`,
+      [
+        { label: 'Ya', cls: 'primary', onClick: () => { doSendProfileUpdate(changed); if (opts.onConfirmed) opts.onConfirmed(); } },
+        { label: 'Batal', cls: 'secondary', onClick: () => revertProfileFields(changed) },
+      ], 'confirm');
+    return true;
+  }
+  return doSendProfileUpdate(changed);
+}
+// Offline outbox: changes saved while the socket was down (or
+// before a reload) wait here until the server confirms them.
+function readPendingProfile() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PENDING_PROFILE_KEY));
+    if (p && typeof p === 'object') return p;
+  } catch { /* corrupted storage -> drop */ }
+  return null;
+}
+function writePendingProfile(p) {
+  try {
+    const hasField = p && PROFILE_FIELDS.some((f) => p[f] !== undefined);
+    if (!hasField) localStorage.removeItem(PENDING_PROFILE_KEY);
+    else localStorage.setItem(PENDING_PROFILE_KEY, JSON.stringify(p));
+  } catch { /* private mode */ }
+}
+function queuePendingProfile(fields) {
+  const p = readPendingProfile() || {};
+  for (const f of PROFILE_FIELDS) if (fields[f] !== undefined) p[f] = fields[f];
+  p.at = Date.now();
+  writePendingProfile(p);
+}
+// Drop pending fields the server has confirmed (the account now
+// carries the exact value we sent). Anything still pending stays.
+function confirmPendingProfile(account) {
+  const p = readPendingProfile();
+  if (!p || !account) return;
+  for (const f of PROFILE_FIELDS) {
+    if (p[f] !== undefined && account[f] !== undefined
+      && profileNorm(f, p[f]) === profileNorm(f, account[f])) delete p[f];
+  }
+  const left = PROFILE_FIELDS.filter((f) => p[f] !== undefined);
+  if (!left.length) { writePendingProfile(null); S.profileAwaiting = false; }
+  else writePendingProfile(p);
+}
+// Re-send the outbox after the next welcome — AFTER the server
+// adoption, and only for fields that still differ from the adopted
+// account, so an already-applied change is never re-sent (a
+// re-send would only burn the 1-hour cooldown).
+function replayPendingProfile() {
+  if (!S.loggedIn || !S.account) return;
+  const p = readPendingProfile();
+  if (!p) return;
+  const resend = {};
+  for (const f of PROFILE_FIELDS) {
+    if (p[f] === undefined) continue;
+    if (S.account[f] === undefined) { resend[f] = p[f]; continue; }
+    if (profileNorm(f, p[f]) !== profileNorm(f, S.account[f])) resend[f] = p[f];
+  }
+  if (!Object.keys(resend).length) { writePendingProfile(null); S.profileAwaiting = false; return; }
+  for (const f of Object.keys(resend)) writeLocalProfile(f, resend[f]);
+  applyUnoBack(); applyLudoAccent();
+  renderProfile();
+  sendProfileUpdate(resend);
+}
+// A rejected set_profile: the local cache goes back to the last
+// server truth (S.account), so the UI never shows a value the
+// server refused. Returns true when anything actually moved.
+function revertProfileToAccount() {
+  if (!S.account) return false;
+  const moved = applyAccountToLocal(S.account);
+  writePendingProfile(null);
+  S.profileAwaiting = false;
+  // The shop "Pakai" applies optimistically (like the picker save),
+  // so a rejected save must re-render the shop too — otherwise it
+  // keeps showing the refused item as "Dipakai ✓" until the next
+  // manual render.
+  if (moved) { renderProfile(); renderShop(); }
+  return moved;
+}
+function formatCooldownMs(ms) {
+  const mins = Math.max(1, Math.ceil(ms / 60000));
+  if (mins < 60) return `${mins} menit`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? `${h} jam ${m} menit` : `${h} jam`;
+}
+// Which on-screen message element shows a field's cooldown. The
+// nickname keeps its own line; bio and the skin toggles got theirs;
+// avatar/frame show it inside the picker modal (the toast covers
+// the rest). The toast always shows it too.
+const PROFILE_COOLDOWN_MSG_EL = {
+  nickname: 'profile-nick-msg',
+  bio: 'profile-bio-msg',
+  avatar: 'picker-msg',
+  frame: 'picker-msg',
+  unoBack: 'profile-skin-msg',
+  ludoAccent: 'profile-skin-msg',
+};
+// Cooldown text comes from the SERVER's message (Sensei's wording:
+// "Anda hanya bisa merubah tiap 1 jam / 5 menit sekali", per field) — never the device
+// clock (the user can wind their own clock forward). Shown at the
+// field it belongs to, plus the toast. The Save buttons stay
+// visible; they just report the wait when hit.
+function showProfileCooldown(field, retryAfterMs, message) {
+  const wait = typeof retryAfterMs === 'number' && retryAfterMs > 0
+    ? ` — bisa diubah lagi dalam ${formatCooldownMs(retryAfterMs)}` : '';
+  const text = (typeof message === 'string' && message)
+    ? message : `Anda hanya bisa merubah tiap ${field === 'nickname' ? '1 jam' : '5 menit'} sekali${wait}`;
+  const elId = PROFILE_COOLDOWN_MSG_EL[field] || 'profile-nick-msg';
+  const msg = $(elId);
+  if (msg) { msg.className = 'field-error'; msg.textContent = text; }
+  toast(text);
+}
+// Clear a stale profile-cooldown message (Cacat 2 Fix 1, 2026-11-07,
+// Sensei): the persistent red text under the field + the toast.
+// Only clears when the message shown IS a cooldown message —
+// a validation error or a "Tersimpan ✓" must never be wiped. The
+// toast is transient (auto-hides in 2600ms), so the persistent text
+// is the one that usually goes stale.
+function clearCooldownMessage() {
+  const isCooldownText = (t) => /hanya bisa merubah tiap (1 jam|5 menit) sekali|Bisa diubah lagi|Profil belum bisa diubah/i.test(t || '');
+  const clearEl = (msg) => {
+    if (msg && isCooldownText(msg.textContent)) { msg.textContent = ''; msg.className = ''; }
+  };
+  clearEl($('profile-nick-msg'));
+  clearEl($('profile-bio-msg'));
+  clearEl($('picker-msg'));
+  clearEl($('profile-skin-msg'));
+  const t = $('toast');
+  if (t && isCooldownText(t.textContent)) {
+    clearTimeout(t._t);
+    t.classList.add('hidden');
+  }
+}
+// A set_profile rejection arrives as a plain 'error' message.
+// Only consume it when a profile save is actually awaiting an
+// answer — every other error keeps its existing route (room codes,
+// full rooms, dead sessions). Unknown-command errors (an old
+// server that never learned set_profile) are ignored here: the
+// outbox keeps the change for the next welcome.
+function handleProfileError(m) {
+  if (!S.profileAwaiting) return false;
+  const msg = typeof m.message === 'string' ? m.message : '';
+  const isCooldown = m.error === 'cooldown' || m.code === 'cooldown' || /cooldown/i.test(msg);
+  // Server validation strings for set_profile (accounts.js):
+  // 'Nickname …', 'Avatar …', 'Bingkai …', 'Bio …', 'Skin UNO …',
+  // 'Aksen Ludo …', 'Akun …', '… profil …'.
+  const isProfile = isCooldown || /profil|nickname|avatar|bingkai|bio|skin|aksen|akun/i.test(msg);
+  if (!isProfile) return false;
+  // The value may already be on the server (the account push was
+  // lost when the socket died): then there is nothing to revert
+  // and no need to alarm the user.
+  const p = readPendingProfile();
+  if (p && S.account) {
+    const already = PROFILE_FIELDS.every((f) => p[f] === undefined
+      || (S.account[f] !== undefined && profileNorm(f, p[f]) === profileNorm(f, S.account[f])));
+    if (already) { writePendingProfile(null); S.profileAwaiting = false; return true; }
+  }
+  revertProfileToAccount();
+  if (isCooldown) showProfileCooldown(m.field, m.retryAfterMs, m.message);
+  else toast(msg || 'Gagal menyimpan profil — coba lagi ya');
+  return true;
+}
+// Profile-sync status line (Sensei, 2026-11-07): one small row
+// inside Settings — no toast, no popup, no badge anywhere else.
+// Guests see that their profile lives on this device only.
+function renderProfileSyncStatus() {
+  let el = $('profile-sync-status');
+  if (!el) {
+    const card = document.querySelector('#screen-settings .card');
+    if (!card) return;
+    el = document.createElement('p');
+    el.id = 'profile-sync-status';
+    el.className = 'muted';
+    card.appendChild(el);
+  }
+  if (S.loggedIn && S.account) {
+    let text = 'Sinkronisasi profil · Aktif ✓';
+    const at = S.account.updatedAt;
+    if (typeof at === 'number' && at > 0) {
+      const d = new Date(at);
+      text += ` · terakhir ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    }
+    el.textContent = text;
+  } else {
+    el.textContent = 'Sinkronisasi profil · Tamu — profil hanya di perangkat ini';
+  }
+}
+// Single session: this account just logged in on another device.
+// Drop the local login at once — otherwise the auto-reconnect
+// would re-hello with the same Firebase token and kick the OTHER
+// device back. The profile cache stays untouched; only the room
+// session is cleared, so a later re-login adopts the server
+// profile like any fresh login.
+function handleSessionReplaced() {
+  S.loggedIn = false;
+  S.account = null;
+  S.accountUpdatedAt = null;
+  S.profileAwaiting = false;
+  S.fbUser = null;
+  try {
+    if (typeof firebase !== 'undefined' && firebase.auth) firebase.auth().signOut().catch(() => {});
+  } catch { /* auth unavailable: guest-only already */ }
+  clearSession();
+  showModal('Akunmu login di perangkat lain',
+    '<p class="muted">Akun ini baru saja masuk di perangkat lain, jadi sesi di perangkat ini sudah berakhir. Kamu bisa masuk lagi kapan saja.</p>',
+    [{ label: 'OK', cls: 'primary', onClick: () => { showLoginGate(); renderAuthUI(); } }],
+    'confirm');
+}
+// ---------- Google login (Fase 1, 2026-11-07; login WAJIB Opsi A, Sensei 2026-11-19) ----------
+// Firebase Auth SDK (compat, pinned) + window.CUA_FIREBASE_CONFIG.
+// The Google display name / email / photo are shown ONLY to their
+// owner, in this device's own UI — they are NEVER sent over WS to
+// other players (in-game identity stays the self-made nickname).
+// There is no guest path anymore: the login gate is the only way
+// in, and a sign-out returns to it.
+// Ready when the Auth SDK is loaded AND an app exists (auto-init
+// from Firebase Hosting's /__/firebase/init.js) or the config
+// carries a real apiKey. The repo placeholder (apiKey ": ") is
+// never ready — that was the v38 login bug: the button called
+// signInWithPopup on a garbage app and failed silently.
+function firebaseReady() {
+  if (typeof firebase === 'undefined' || !firebase.apps) return false;
+  if (firebase.apps.length > 0) return true;
+  const cfg = window.CUA_FIREBASE_CONFIG;
+  return !!(cfg && typeof cfg.apiKey === 'string' && cfg.apiKey.length > 10);
+}
+function initFirebaseAuth() {
+  if (!firebaseReady()) return; // SDK offline / blocked: stay guest-only
+  try {
+    if (!firebase.apps.length) firebase.initializeApp(window.CUA_FIREBASE_CONFIG);
+    // A redirect sign-in (mobile popup fallback) completes here.
+    firebase.auth().getRedirectResult().then((res) => {
+      // A redirect login just completed — lock the screen until the
+      // account is loaded (same as the popup flow). showLoginLoading
+      // is a no-op if the account is already adopted.
+      if (res && res.user) showLoginLoading();
+    }).catch((err) => {
+      hideLoginLoading();
+      if (err && err.code && err.code !== 'auth/popup-closed-by-user') toast('Login gagal — coba lagi ya');
+    });
+    firebase.auth().onAuthStateChanged((user) => {
+      // 2026-11-10 (Sensei): first auth resolution — a cold refresh can
+      // open the socket BEFORE this fires; the rejoin waits for it
+      // (see waitForAuth) so it never goes out without its idToken.
+      if (!S._authResolved) {
+        S._authResolved = true;
+        (S._authWaiters || []).splice(0).forEach((fn) => fn());
+        S._authWaiters = null;
+        if (S._gateLoadingTimer) { clearTimeout(S._gateLoadingTimer); S._gateLoadingTimer = null; }
+      }
+      const wasLoggedIn = !!S.fbUser;
+      S.fbUser = user || null;
+      renderAuthUI();
+      // Login wajib (Opsi A): the first auth resolution decides the
+      // gate — a restored session moves to "connecting" (waiting
+      // for the welcome), no session shows the login state.
+      if (gateVisible()) setGateState(user ? 'connecting' : 'login');
+      // Sign-out cleanup (Sensei 2026-11-08): shared with doSignOut's
+      // promise path — see handleSignedOut below.
+      if (!user && wasLoggedIn) {
+        handleSignedOut();
+      }
+      // A fresh sign-in re-hellos so the server can attach the account.
+      // At boot with a restored session (no hello yet in this tab)
+      // the local cache is left alone — the welcome re-adopts it;
+      // a re-login (a hello went out before) wipes it first, so no
+      // stale profile survives into the new account. No hello yet
+      // and no open socket -> connect() opens one and its onopen
+      // path sends the hello with a fresh token.
+      if (!!user !== wasLoggedIn) {
+        if (user && S.helloSent) clearGuestProfileCache();
+        S.helloSent = false;
+        // Login loading lock (Sensei, 2026-11-08): a fresh Google
+        // sign-in locks the screen until the account is loaded and
+        // shown (the Google popup is already closed by now).
+        if (user) showLoginLoading();
+        if (user) {
+          if (S.ws && S.ws.readyState === 1) sendHello();
+          else connect();
+        }
+      }
+    });
+  } catch { /* auth unavailable: the gate shows its error state */ }
+}
+// 2026-11-10 (Sensei): resolves when Firebase Auth first reports the
+// restored session (user or null), or after `ms` — never blocks the
+// rejoin forever. On a cold refresh onopen can fire before auth
+// restores; waiting keeps the rejoin's idToken attached (see onopen).
+function waitForAuth(ms) {
+  if (S._authResolved) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(t); resolve(); };
+    const t = setTimeout(done, ms);
+    (S._authWaiters = S._authWaiters || []).push(done);
+  });
+}
+// Sign-out cleanup, shared by the auth listener and doSignOut's
+// promise (Sensei 2026-11-19): wipe the local profile cache so the
+// old account never lingers on this device, reset the in-memory
+// account + nickname, and re-render Me — otherwise the Me page
+// keeps showing the logged-out account. Login wajib (Opsi A): no
+// guest fallback — drop the old session + socket so the next login
+// starts fresh (a re-hello with a different uid would be refused
+// as an account switch), and show the gate. Idempotent: both
+// callers can run it (the listener usually fires first, the
+// promise resolves right after) — the second pass is a harmless
+// re-show of the gate. Placed here deliberately: logout_settings
+// pins these statements inside the onAuthStateChanged region.
+function handleSignedOut() {
+  clearGuestProfileCache();
+  S.account = null;
+  S.loggedIn = false;
+  S.nickname = 'Tamu';
+  S._loginRetryCount = 0;
+  hideLoginLoading();
+  renderProfile();
+  S.welcomed = false;
+  S.queue = [];
+  clearSession();
+  voiceLeaveRoom(); // voice channel closes with the session
+  if (S.ws) { S._logoutClose = true; try { S.ws.close(); } catch { /* already gone */ } S.ws = null; }
+  showLoginGate();
+}
+// Fresh ID token for the hello (short-lived; never stored). Null when
+// logged out or when the token cannot be refreshed — the hello then
+// goes out as guest and the server refuses nothing silently.
+// 2026-11-09 (Sensei): the LOGIN hello forces a refresh, so a stale
+// cached token can never turn a fresh sign-in into a guest welcome.
+async function getIdToken(forceRefresh) {
+  if (!S.fbUser) return null;
+  try {
+    return await S.fbUser.getIdToken(forceRefresh === true);
+  } catch { return null; }
+}
+// Login loading lock (Sensei, 2026-11-08): a full-screen overlay that
+// LOCKS the screen while the account loads after a successful Google
+// sign-in — nothing behind it can be tapped or clicked until the
+// profile is shown. It appears right after the login is detected
+// (onAuthStateChanged brings a user, the Google popup already closed),
+// never while the Google popup itself is open. It ALWAYS hides: when
+// the welcome brings the account (profile rendered), on login
+// failure/cancel, and on a 10s timeout fallback — never stuck, never
+// trapping the user. On failure the existing "Login gagal" toast shows
+// and the user lands back on the page as a guest, free to retry.
+const LOGIN_LOADING_TIMEOUT_MS = 10000;
+const LOGIN_RETRY_MAX = 5;
+const LOGIN_RETRY_DELAYS_MS = [800, 1600, 3200, 6000, 12000];
+// 2026-11-09 (Sensei): bounded login backoff — each guest welcome
+// while Firebase has a user consumes one retry and returns its
+// delay; null once the budget is spent (caller shows "Coba lagi").
+function nextLoginRetryDelay() {
+  const n = S._loginRetryCount || 0;
+  if (n >= LOGIN_RETRY_MAX) return null;
+  S._loginRetryCount = n + 1;
+  return LOGIN_RETRY_DELAYS_MS[n] || 12000;
+}
+function showLoginLoading() {
+  // Never cover an already-loaded profile (e.g. a redirect result
+  // resolving after the welcome already adopted the account).
+  if (S.loggedIn && S.account) return;
+  // A fresh login attempt starts here (popup, redirect, or a manual
+  // retry) — reset the retry counter so an earlier exhausted run
+  // can never trap this login as a guest.
+  S._loginRetryCount = 0;
+  S._loginLoadingRearms = 0;
+  const el = $('login-loading');
+  if (!el) return;
+  el.classList.remove('hidden');
+  hideLoginRetry();
+  if (S._loginLoadingTimer) clearTimeout(S._loginLoadingTimer);
+  S._loginLoadingTimer = setTimeout(onLoginLoadingTimeout, LOGIN_LOADING_TIMEOUT_MS);
+}
+// Timeout fallback: never trap the user. While retries are still
+// running, keep waiting a little longer — but never forever: at most
+// 3 re-arms (~30s) cover the whole backoff budget. Once the budget
+// is spent, offer the manual "Coba lagi" button instead of silently
+// landing as a guest; otherwise drop the lock and say the login
+// failed, so the user can try again from the normal page.
+function onLoginLoadingTimeout() {
+  S._loginLoadingTimer = null;
+  if (S.fbUser && !S.loggedIn && (S._loginRetryCount || 0) < LOGIN_RETRY_MAX
+    && (S._loginLoadingRearms || 0) < 3) {
+    S._loginLoadingRearms = (S._loginLoadingRearms || 0) + 1;
+    S._loginLoadingTimer = setTimeout(onLoginLoadingTimeout, LOGIN_LOADING_TIMEOUT_MS);
+    return;
+  }
+  if (S.fbUser && !S.loggedIn) { showLoginRetry(); return; }
+  hideLoginLoading();
+  toast('Login gagal — coba lagi ya');
+}
+function hideLoginLoading() {
+  if (S._loginLoadingTimer) { clearTimeout(S._loginLoadingTimer); S._loginLoadingTimer = null; }
+  hideLoginRetry();
+  const el = $('login-loading');
+  if (el) el.classList.add('hidden');
+}
+// Manual retry (2026-11-09, Sensei): shown when the automatic
+// backoff gave up — the user is never left as a silent guest.
+function showLoginRetry() {
+  const el = $('login-loading');
+  if (!el) return;
+  el.classList.remove('hidden');
+  const text = el.querySelector('.login-loading-text');
+  if (text) text.textContent = 'Login belum berhasil';
+  const sub = el.querySelector('.login-loading-sub');
+  if (sub) sub.textContent = 'Profilmu belum termuat — ketuk di bawah untuk coba lagi';
+  const btn = $('login-retry');
+  if (btn) btn.classList.remove('hidden');
+}
+function hideLoginRetry() {
+  const btn = $('login-retry');
+  if (btn) btn.classList.add('hidden');
+  const el = $('login-loading');
+  if (!el) return;
+  const text = el.querySelector('.login-loading-text');
+  if (text) text.textContent = 'Memuat profil…';
+  const sub = el.querySelector('.login-loading-sub');
+  if (sub) sub.textContent = 'Mohon tunggu sebentar';
+}
+// Manual "Coba lagi": a fresh login attempt — counter reset, lock
+// back to the loading state, re-hello with a fresh token.
+function retryLogin() {
+  S._loginRetryCount = 0;
+  hideLoginLoading();
+  showLoginLoading();
+  sendHello();
+}
+// Local profile cache, wiped on login AND on logout (Sensei
+// 2026-11-08): a new login must never inherit guest state, and a
+// logout must never leave the old account behind — so the local
+// profile (nickname, avatar, frame, bio, skins, owned lists,
+// pending outbox, local stats) is cleared. The account profile
+// then comes purely from the server (welcome adoption). The device
+// session id (cua-session) is NOT cleared — it identifies the
+// device for single session — and neither are user preferences
+// (sound, dark mode, graphics).
+function clearGuestProfileCache() {
+  try {
+    for (const k of [NICK_KEY, AVATAR_KEY, FRAME_KEY, BIO_KEY,
+      UNO_BACK_KEY, LUDO_ACCENT_KEY, OWNED_AVATARS_KEY,
+      OWNED_FRAMES_KEY, PENDING_PROFILE_KEY, STATS_KEY, 'cua-migrated']) {
+      localStorage.removeItem(k);
+    }
+  } catch { /* private mode */ }
+}
+// Google sign-in (v39): popup first (fast on desktop + Android
+// Chrome); when the popup is blocked or unsupported (in-app
+// browsers, strict popup blockers) fall back to a full redirect,
+// which always works. A user-closed popup returns to the gate —
+// no nagging redirect. Config errors (invalid key, domain,
+// provider) are NOT retried as a redirect: they would fail the
+// same way.
+// Login-only: the logout action lives ONLY in Settings, behind a
+// Yes/No confirm (Sensei 2026-11-08) — no other button signs out.
+function signInWithGoogle() {
+  if (!firebaseReady()) { toast('Login belum tersedia — periksa koneksi lalu muat ulang'); setGateState('error'); return; }
+  if (S.fbUser) return; // already logged in: nothing to do here
+  const provider = new firebase.auth.GoogleAuthProvider();
+  firebase.auth().signInWithPopup(provider).catch((err) => {
+    const code = (err && err.code) || '';
+    if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported' || code === 'auth/cancelled-popup-request') {
+      firebase.auth().signInWithRedirect(provider).catch(() => { hideLoginLoading(); setGateState('login'); toast('Login gagal — coba lagi ya'); });
+    } else if (code === 'auth/popup-closed-by-user') {
+      // User closed the popup — back to the gate, no toast,
+      // no loading left behind.
+      hideLoginLoading();
+      setGateState('login');
+    } else {
+      hideLoginLoading();
+      setGateState('login');
+      toast('Login gagal — coba lagi ya');
+    }
+  });
+}
+// (The 1x/day login nudge popup is gone with login wajib — the
+// gate itself is the login prompt, so there is nothing to nudge.)
+// Logout (Sensei 2026-11-08): the only sign-out path, from Settings.
+// Yes/No confirm via the shared modal (class 'confirm' so game state
+// updates never auto-close it mid-click, same as confirmExit).
+function confirmLogout() {
+  showModal('Keluar dari akun?',
+    '<p class="muted">Progres, Coin &amp; koleksimu tersimpan di akunmu — kamu bisa masuk lagi kapan saja.</p>',
+    [
+      { label: 'Ya, keluar', cls: 'danger', onClick: doSignOut },
+      { label: 'Batal', cls: 'secondary', onClick: null },
+    ], 'confirm');
+}
+function doSignOut() {
+  if (typeof firebase === 'undefined' || !firebase.auth) return;
+  // Belt-and-braces (Sensei 2026-11-19): the gate must not depend
+  // on the auth listener alone — show it (with the same cleanup)
+  // as soon as signOut resolves. A rejected sign-out wipes nothing
+  // (only the toast fires), so a failed logout never strands the
+  // user on the gate while still signed in.
+  firebase.auth().signOut()
+    .then(() => { handleSignedOut(); })
+    .catch(() => toast('Gagal keluar — coba lagi ya'));
+}
+// Header chips (mobile header + desktop top nav). Only the owner's
+// own name is shown, on their own screen — never broadcast to
+// other players. Login wajib (Opsi A): the chips only ever render
+// for a signed-in player — a logged-out user never leaves the
+// gate, so there is no "Masuk" label anymore. Tap opens Me; the
+// only logout lives in Settings (Sensei 2026-11-08).
+function renderAuthUI() {
+  const name = S.fbUser && S.fbUser.displayName
+    ? S.fbUser.displayName.split(' ')[0] : '';
+  for (const chip of document.querySelectorAll('.hdr-account')) {
+    chip.textContent = name || 'Google';
+    chip.classList.toggle('logged-in', !!S.fbUser);
+  }
+  const row = $('settings-logout-row');
+  if (row) row.classList.toggle('hidden', !S.fbUser);
+}
+// One hello carrying nickname + cosmetics. Every hello send goes through
+// here, so a nick-only save can never wipe the stored cosmetics.
+// Login wajib (Opsi A): no Firebase user, no hello — a tokenless
+// hello would be refused by the server anyway. The nickname is only
+// a payload filler for the validator: the server overwrites it with
+// the account nickname at once, so a fresh login without a stored
+// nickname falls back to 'Pemain' instead of stalling the hello.
+async function sendHello(nickOverride) {
+  if (S._helloPending) return false;
+  if (!S.fbUser) return false;
+  // 2026-11-10 (Sensei): a hello supersedes any rejoin in flight —
+  // the rejoin's error must never retry it back to the old session.
+  S._rejoinPending = false;
+  const nick = nickOverride || currentNick() || 'Pemain';
+  S._helloPending = true;
+  const payload = { nickname: nick, avatar: getAvatarId(), frame: getFrameId() };
+  // Profile sync (single session): one id per device, so the
+  // server can tell a new device apart from a reconnect.
+  const sessionId = getSessionId();
+  if (sessionId) payload.sessionId = sessionId;
+  const token = await getIdToken(true);
+  // A hello without a token is refused by the server (login wajib)
+  // — never send it tokenless. Schedule a bounded retry (same
+  // budget as login rule (b)) instead of stalling silently; once
+  // the budget is spent, the manual "Coba lagi" button appears.
+  if (!token) {
+    S._helloPending = false;
+    const delay = nextLoginRetryDelay();
+    if (delay === null) showLoginRetry();
+    else setTimeout(() => { if (S.fbUser) sendHello(); }, delay);
+    return false;
+  }
+  payload.idToken = token;
+  send('hello', payload);
+  S._helloPending = false;
+  S.helloSent = true;
+  S.nickname = nick;
+  return true;
+}
+
+// ---------- Login gate "PRESS START" (login wajib Opsi A, Sensei 2026-11-19) ----------
+// The gate is a game title screen, not a login form (design ACC
+// 19 Nov 2026; spec: mabar-login-gate-design-spec.md). One START
+// button is the only action; Google auth is what happens when it
+// is pressed. States: loading (auth resolving) / login (default) /
+// connecting (sign-in in flight) / error (auth unavailable).
+// The gate replaces the nickname modal as the entry point, and
+// showLoginGate() is the only way back to it (logout, session
+// replaced, or any hello attempt without a Firebase user).
+const GATE_STATES = ['loading', 'login', 'connecting', 'error'];
+const GATE_GREETINGS = [
+  'Hai, Sensei~! Masuk dulu yuk, gamenya udah <span class="pink">nungguin!</span>',
+  'Arona udah siapin room buat Sensei!',
+  'Jangan lupa klaim Coin harian ya~!',
+];
+const GATE_LOADING_TIMEOUT_MS = 10000;
+let gateGreetingIdx = 0;
+function gateVisible() {
+  const el = $('screen-login-gate');
+  return !!el && !el.classList.contains('hidden');
+}
+function setGateState(state) {
+  if (!GATE_STATES.includes(state)) return;
+  S.gateState = state;
+  for (const s of GATE_STATES) {
+    const el = $('gate-view-' + s);
+    if (el) el.classList.toggle('active', s === state);
+  }
+  // Loading must never hang: if auth still has not resolved after
+  // the timeout, the gate shows its error card (never a dead end).
+  if (S._gateLoadingTimer) { clearTimeout(S._gateLoadingTimer); S._gateLoadingTimer = null; }
+  if (state === 'loading') {
+    S._gateLoadingTimer = setTimeout(() => {
+      if (!S._authResolved && S.gateState === 'loading') setGateState('error');
+    }, GATE_LOADING_TIMEOUT_MS);
+  }
+}
+function showLoginGate() {
+  // Back guard: the gate has no history of its own — disarm (logout /
+  // session replaced); the guard re-arms on the next enterHomeFromGate.
+  backGuardReset();
+  // Full-screen title screen: the app header + tab bar stay hidden
+  // while the gate is up (body.gate-mode).
+  document.body.classList.add('gate-mode');
+  showScreen('screen-login-gate');
+  if (!firebaseReady()) setGateState('error');
+  else if (!S._authResolved) setGateState('loading');
+  else setGateState('login');
+}
+// Called from the welcome branch: the welcome with an account is
+// the moment the gate opens — show the real home, then the release
+// announce (it fires at boot only when home is already up).
+function enterHomeFromGate() {
+  if (!gateVisible()) return;
+  if (S._gateLoadingTimer) { clearTimeout(S._gateLoadingTimer); S._gateLoadingTimer = null; }
+  document.body.classList.remove('gate-mode');
+  showScreen('screen-landing');
+  // Back guard: the history stack starts here, after login — never
+  // before home (back during the gate must not touch the gate).
+  backGuardStart();
+  maybeShowAnnounce();
+}
+// START button: the gate enters "connecting" while the Google
+// popup is open; a closed popup returns it to "login" (see
+// signInWithGoogle), a sign-in flows to the welcome.
+function gateStart() {
+  setGateState('connecting');
+  signInWithGoogle();
+}
+// Tap Arona: she hops (squash & stretch) and cycles greetings.
+function tapGateMascot() {
+  const btn = $('gate-mascot-btn');
+  if (btn) { btn.classList.remove('hop'); void btn.offsetWidth; btn.classList.add('hop'); }
+  gateGreetingIdx = (gateGreetingIdx + 1) % GATE_GREETINGS.length;
+  const b = $('gate-bubble');
+  if (b) b.innerHTML = GATE_GREETINGS[gateGreetingIdx];
+}
+// Interactive die (delight, no game effect): tap to roll 1–6.
+const GATE_DIE_FACES = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
+function renderGateDie(n) {
+  const btn = $('gate-die-btn');
+  if (!btn) return;
+  btn.innerHTML = '';
+  for (let i = 0; i < 9; i++) {
+    const s = document.createElement('span');
+    s.className = 'pip' + (GATE_DIE_FACES[n].includes(i) ? ' on' : '');
+    btn.appendChild(s);
+  }
+}
+function rollGateDie() {
+  const btn = $('gate-die-btn');
+  const label = $('gate-die-label');
+  if (!btn) return;
+  btn.classList.remove('rolling'); void btn.offsetWidth; btn.classList.add('rolling');
+  let spins = 0;
+  const iv = setInterval(() => {
+    renderGateDie(1 + Math.floor(Math.random() * 6));
+    if (++spins > 5) {
+      clearInterval(iv);
+      const final = 1 + Math.floor(Math.random() * 6);
+      renderGateDie(final);
+      if (label) label.innerHTML = 'Kamu dapat <b>' + final + '</b>! Ketuk lagi buat lempar ulang.';
+    }
+  }, 90);
+}
+function wireGate() {
+  const start = $('gate-start-btn');
+  if (start) start.onclick = gateStart;
+  const retry = $('gate-retry-btn');
+  if (retry) retry.onclick = () => location.reload();
+  const mascot = $('gate-mascot-btn');
+  if (mascot) mascot.onclick = tapGateMascot;
+  const die = $('gate-die-btn');
+  if (die) die.onclick = rollGateDie;
+  const bgDie = $('gate-bg-die');
+  if (bgDie) bgDie.onclick = rollGateDie;
+  renderGateDie(5);
+  // Loading die face shuffle (420ms, only while the loading view
+  // is up — the interval itself is cheap and always on).
+  const loadDie = $('gate-load-die');
+  if (loadDie) {
+    const faces = [5, 3, 6, 2, 4, 1];
+    let li = 0;
+    setInterval(() => {
+      const view = $('gate-view-loading');
+      if (!view || !view.classList.contains('active')) return;
+      const n = faces[li++ % faces.length];
+      loadDie.querySelectorAll('.pip').forEach((p, idx) => {
+        p.classList.toggle('on', GATE_DIE_FACES[n].includes(idx));
+      });
+    }, 420);
+  }
+}
+
+// Fase 6 (2026-11-07): display identity manifests — mirrors
+// game/skins.js (NAME_COLORS / TITLES). The server sends ids only;
+// the client maps them here, so a forged id that is not in these
+// lists renders as plain default text (never raw server text, never
+// a client-built class from an unchecked value).
+const NAME_COLORS = [
+  { id: 'default', label: 'Default', minLevel: 1 },
+  { id: 'merah', label: 'Merah', minLevel: 1 },
+  { id: 'biru', label: 'Biru', minLevel: 1 },
+  { id: 'hijau', label: 'Hijau', minLevel: 3 },
+  { id: 'ungu', label: 'Ungu', minLevel: 3 },
+  { id: 'emas', label: 'Emas', minLevel: 5 },
+];
+const SKIN_TITLES = [
+  { id: 'pemula', label: 'Pemula', icon: '🌱', minLevel: 1 },
+  { id: 'juara', label: 'Juara', icon: '🏆', achievement: 'first-win', achLabel: 'Menang Pertama' },
+  { id: 'veteran', label: 'Veteran', icon: '🎮', achievement: 'games-10', achLabel: 'Sepuluh Game' },
+  { id: 'legenda', label: 'Legenda', icon: '⭐', minLevel: 5 },
+  { id: 'sultan', label: 'Sultan', icon: '🛍️', achievement: 'first-buy', achLabel: 'Belanja Pertama' },
+  { id: 'rajin', label: 'Rajin', icon: '🔥', achievement: 'streak-7', achLabel: 'Streak 7 Hari' },
+];
+function titleMeta(id) {
+  return SKIN_TITLES.find((t) => t.id === id) || null;
+}
+
+// Frame fit (v39): per-frame scale + vertical shift from the
+// manifest, so every ring hugs the avatar circle. scale/dy come
+// from the server snapshot or the local manifest; untrusted values
+// fall back to 1 / 0 (no scaling, no shift).
+function frameStyle(frame) {
+  if (!frame) return '';
+  const s = typeof frame.scale === 'number' && Number.isFinite(frame.scale) && frame.scale > 0 && frame.scale <= 2 ? frame.scale : 1;
+  const dy = typeof frame.dy === 'number' && Number.isFinite(frame.dy) && frame.dy >= -20 && frame.dy <= 20 ? frame.dy : 0;
+  if (s === 1 && dy === 0) return '';
+  return ` style="transform:translateY(${dy}%) scale(${s})"`;
+}
+
+// Player slot (Sensei, 2026-11-07): circular avatar + frame image on top
+// + name EXACTLY below the avatar. Used in the lobby, all four games,
+// results/leaderboard and the spectator list.
+// p carries the server-resolved avatar/frame objects:
+//   avatar: {id, file, tier} | null, frame: {id, file} | null.
+// Arona AI keeps her photo (assets/arona.gif — GIF sticker Arona
+// dari Pinterest, khusus Arona AI saja, Sensei 7 Nov 2026; latar
+// putihnya sudah dibuat transparan supaya menyatu di lingkaran).
+// Her slot wears the Arona frame (light-blue rim + dark slate-blue-gray
+// background, Sensei 2026-11-08) via the arona-ai class on avatar-wrap.
+// No avatar (bots, old
+// clients) -> initials in a colored circle. A broken image hides itself
+// (global capture-phase error listener below) so a ruined picture
+// never shows. Premium avatars get the approved shimmer + aura (no
+// floaty, no sparkle, no particle orb).
+function avatarInitials(nickname) {
+  const t = (nickname || '?').trim();
+  return (t.charAt(0) || '?').toUpperCase();
+}
+function avatarBg(nickname) {
+  // Stable pastel background from the name (deterministic, no random).
+  const colors = ['#f6d365', '#fbc2eb', '#a6c1ee', '#9fd3a8', '#ffd29d', '#b3a1e0'];
+  let h = 0;
+  for (const ch of (nickname || '?')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return colors[h % colors.length];
+}
+function slotNameHtml(p, opts) {
+  let name = escapeHtml(p.nickname || '?');
+  if (opts.botTag && p.isBot) name += ' (BOT)';
+  if (p.isAI) name += ' <span class="ai-badge">[ ai ]</span>';
+  if (opts.offlineMark && p.connected === false) name = '○ ' + name;
+  return (opts.namePrefix || '') + name + (opts.nameSuffix || '');
+}
+function playerSlotHTML(p, opts) {
+  opts = opts || {};
+  const size = opts.size || 'md';
+  // Glory avatars (Vivian, f13 — Sensei, 7 Nov 2026) get the same
+  // premium treatment: shimmer + aura, no floaty, no sparkle.
+  // Supreme (Noir, m18 — Sensei, 23 Dec 2026) is the highest tier:
+  // premium treatment plus a stronger blue aura/shimmer and the
+  // gentle live breathe/sway (no blink frame, no petals).
+  const isSupreme = !!(p.avatar && p.avatar.tier === 'supreme');
+  const isPremium = !!(p.avatar && (p.avatar.tier === 'premium' || p.avatar.tier === 'glory' || isSupreme));
+  const aura = isPremium ? (AURA_COLORS[p.avatar.id] || '#ffd700') : null;
+  const imgSrc = p.isAI ? 'assets/arona.gif' : (p.avatar ? p.avatar.file : null);
+  // Live 2D (tier glory): napas + goyang halus + kedip + kelopak.
+  // Kedip = crossfade ke frame mata-tertutup (konvensi: file yang sama
+  // dengan akhiran -eyes-closed.webp, tercatat di manifest sebagai
+  // field blink). Bukan video dan bukan rig Live2D Cubism — video
+  // generation tidak tersedia di region ini (403).
+  const isGlory = !!(p.avatar && p.avatar.tier === 'glory');
+  const blinkSrc = (isGlory && imgSrc) ? imgSrc.replace(/\.webp$/, '-eyes-closed.webp') : null;
+  const initials = avatarInitials(p.nickname);
+  const bg = avatarBg(p.nickname);
+  // Free animal avatars (v39): emoji on their gradient, no image.
+  // The gradient comes from the server-resolved manifest entry; a
+  // forged bg that is not a linear-gradient falls back to the name color.
+  const animalBg = (p.avatar && p.avatar.bg && p.avatar.bg.indexOf('linear-gradient(') === 0) ? p.avatar.bg : bg;
+  const inner = (p.avatar && p.avatar.emoji)
+    ? `<span class="avatar-emoji" style="background:${animalBg}">${p.avatar.emoji}</span>`
+    : imgSrc
+      ? `<span class="avatar-initials" style="background:${bg};display:none">${initials}</span>`
+        + `<img class="avatar-img" src="${imgSrc}" alt="">`
+        + (blinkSrc ? `<img class="avatar-blink-img" src="${blinkSrc}" alt="">` : '')
+      : `<span class="avatar-initials" style="background:${bg}">${initials}</span>`;
+  const frame = p.frame ? `<img class="frame-img" src="${p.frame.file}" alt=""${frameStyle(p.frame)}>` : '';
+  const auraOpen = aura ? `<span class="aura" style="--aura:${aura}">` : '';
+  const auraClose = aura ? '</span>' : '';
+  // Fase 6: name color + title from the server snapshot — both are
+  // allowlist ids, mapped through the local manifests above. An
+  // unknown id renders as default (no class, no badge).
+  const colorCls = (p.nameColor && p.nameColor !== 'default'
+    && NAME_COLORS.some((c) => c.id === p.nameColor))
+    ? ' name-color-' + p.nameColor : '';
+  const title = titleMeta(p.title);
+  // Lobby seat cards are fixed squares designed for avatar + name only
+  // (Sensei, 2026-11-07): the title badge adds a third row, so on
+  // phones the stacked content is taller than the square and the name
+  // line gets clipped at the card's bottom edge (v44). Lobby cards
+  // pass noTitle — the title still shows in Me / profile / results.
+  const titleHtml = (title && !opts.noTitle)
+    ? `<span class="player-title">${title.icon} ${title.label}</span>` : '';
+  const petals = isGlory ? '<span class="live2d-petals"><i></i><i></i><i></i></span>' : '';
+  // Voice chat: data-pid lets refreshVoiceSeats() find every seat of a
+  // player across screens (lobby + in-game) without re-rendering.
+  return `<span class="player-slot slot-${size}${isPremium ? ' premium' : ''}${isSupreme ? ' supreme' : ''}" data-pid="${p.id}">`
+    + auraOpen
+    + `<span class="avatar-wrap${isPremium ? ' premium' : ''}${isGlory ? ' live2d' : ''}${isSupreme ? ' supreme' : ''}${p.isAI ? ' arona-ai' : ''}"><span class="avatar-clip">${inner}`
+    + (isPremium ? '<span class="shimmer"></span>' : '')
+    + `</span>${frame}</span>`
+    + petals
+    + auraClose
+    + titleHtml
+    + `<span class="player-name${colorCls}">${slotNameHtml(p, opts)}</span>`
+    + (opts.sub ? `<span class="player-sub">${opts.sub}</span>` : '')
+    + '</span>';
+}
+
+// A broken avatar/frame image never shows as a ruined picture — the
+// avatar falls back to initials, a broken frame just disappears.
+// `error` does not bubble, so this listens in the capture phase.
+document.addEventListener('error', (e) => {
+  const t = e.target;
+  if (!t || !t.classList) return;
+  if (t.classList.contains('avatar-img')) {
+    t.style.display = 'none';
+    const init = t.parentElement && t.parentElement.querySelector('.avatar-initials');
+    if (init) init.style.display = 'flex';
+  } else if (t.classList.contains('avatar-blink-img')) {
+    t.remove(); // frame kedip hilang -> avatar biasa tetap tampil
+  } else if (t.classList.contains('frame-img')) {
+    t.remove();
+  }
+}, true);
+
+// ---------- profile tab ----------
 const AVATAR_KEY = 'cua-avatar';
 const BIO_KEY = 'cua-bio';
-
-function avatarIdx() {
-  let n = 0;
-  try { n = parseInt(localStorage.getItem(AVATAR_KEY) || '0', 10); } catch { /* default */ }
-  return AVATARS[n] ? n : 0;
-}
 // Level grows from XP: points carry most weight, wins and games add up.
 function levelOf(s) {
   const xp = s.points + s.won * 20 + s.played * 5;
@@ -1349,48 +5505,901 @@ function levelOf(s) {
   const next = 60 * level * level;
   return { xp, level, pct: Math.min(100, Math.round(((xp - cur) / (next - cur)) * 100)) };
 }
+const MISSION_GAME_NAMES = { ludo: 'Ludo', uno: 'UNO', chess: 'Catur' };
+function missionLabel(m) {
+  if (m.type === 'play') return 'Main 1 game apa saja';
+  if (m.type === 'win') return 'Menang 1 game';
+  if (m.type === 'rotate') return `Main 1 game ${MISSION_GAME_NAMES[m.game] || ''}`.trim();
+  return 'Misi harian';
+}
+// Fase 3 (2026-11-07): daily login + missions on the Me screen.
+// Display-only: claimedToday, rewardToday and every mission state
+// come from the server (S.account); the client never computes dates,
+// streaks or rewards. Buttons are fixed-width (see style.css) and
+// the status lines keep a minimum height, so a state change never
+// shifts the layout. Guests see one login invitation line instead.
+function renderDaily() {
+  // The home strip + daily card share this refresh: every account
+  // render keeps home in sync with Me (renderDaily runs in both
+  // renderProfile branches).
+  renderHomeStatus();
+  const box = $('daily-box');
+  if (!S.loggedIn || !S.account) {
+    box.classList.add('hidden');
+    $('daily-guest-note').classList.remove('hidden');
+    return;
+  }
+  $('daily-guest-note').classList.add('hidden');
+  box.classList.remove('hidden');
+  const d = S.account.daily || {};
+  const btn = $('btn-claim-daily');
+  if (d.claimedToday) {
+    btn.disabled = true;
+    btn.textContent = 'Sudah diklaim ✓';
+    $('daily-status').textContent = `Streak ${d.streak || 0} hari — kembali besok ya!`;
+  } else {
+    btn.disabled = false;
+    btn.textContent = `Klaim +${d.rewardToday || 0} Coin`;
+    $('daily-status').textContent = `Streak ${d.streak || 0} hari — klaim sebelum 00:00 WIB.`;
+  }
+  // Home claim button mirrors the Me button (same claimedToday) —
+  // one server decision, two buttons, never a second claim flow.
+  const homeBtn = $('btn-claim-daily-home');
+  if (homeBtn) {
+    $('home-daily-reward').textContent = `+${d.rewardToday || 0} Coin`;
+    if (d.claimedToday) {
+      homeBtn.disabled = true;
+      homeBtn.textContent = 'Diklaim ✓';
+    } else {
+      homeBtn.disabled = false;
+      homeBtn.textContent = 'Klaim';
+    }
+  }
+  const list = $('mission-list');
+  list.innerHTML = '';
+  const missions = (S.account.missions && S.account.missions.list) || [];
+  for (const m of missions) {
+    const row = document.createElement('div');
+    row.className = 'mission-row';
+    const name = document.createElement('span');
+    name.className = 'mission-name';
+    name.textContent = missionLabel(m);
+    const prog = document.createElement('span');
+    prog.className = 'mission-prog';
+    prog.textContent = `${m.progress || 0}/${m.target || 1}`;
+    const b = document.createElement('button');
+    b.className = 'btn small mission-claim-btn' + (m.claimed ? '' : ' primary');
+    b.disabled = !m.done || m.claimed;
+    b.textContent = m.claimed ? 'Diklaim ✓' : (m.done ? 'Klaim +100' : 'Belum selesai');
+    b.onclick = () => {
+      b.disabled = true;
+      send('claim_mission', { missionId: m.id });
+      setTimeout(() => renderProfile(), 1500);
+    };
+    row.append(name, prog, b);
+    list.appendChild(row);
+  }
+  $('mission-bonus-note').textContent =
+    (S.account.missions && S.account.missions.bonusClaimed)
+      ? 'Bonus clear semua misi sudah diklaim (+200 Coin).'
+      : 'Selesaikan ketiganya untuk bonus +200 Coin!';
+  // Fase 5: spin gratis — state tombol dari server (S.account.spin).
+  // Animasi angka yang sedang jalan dibiarkan; render ulang setelah
+  // balasan spin masuk akan menimpa teks hasil dengan hadiah asli.
+  const spinBtn = $('btn-spin');
+  const spinRes = $('spin-result');
+  if (S.account.spin && S.account.spin.usedToday) {
+    stopSpinAnim();
+    spinBtn.disabled = true;
+    spinBtn.textContent = 'Sudah dipakai ✓';
+    spinRes.textContent = 'Sudah dipakai hari ini — kembali besok ya!';
+  } else {
+    spinBtn.disabled = false;
+    spinBtn.textContent = 'Putar';
+    if (!spinAnim) spinRes.textContent = '';
+  }
+}
+// Fase 5 (2026-11-07): achievement + leaderboard mingguan + spin di
+// layar Me. Tampilan saja: daftar achievement + hadiah spin + ranking
+// semuanya datang dari server; klien tidak pernah menghitung angka
+// hadiah, tanggal, atau peringkat sendiri.
+const ACHIEVEMENTS = [
+  { id: 'first-win', icon: '🏆', name: 'Menang Pertama', desc: 'Menang 1 game' },
+  { id: 'win-5', icon: '🥇', name: 'Lima Kemenangan', desc: 'Menang 5 game' },
+  { id: 'games-10', icon: '🎮', name: 'Sepuluh Game', desc: 'Main 10 game' },
+  { id: 'first-buy', icon: '🛍️', name: 'Belanja Pertama', desc: 'Beli 1 item di toko' },
+  { id: 'streak-7', icon: '🔥', name: 'Streak 7 Hari', desc: 'Login 7 hari berturut-turut' },
+  { id: 'level-5', icon: '⭐', name: 'Level 5', desc: 'Capai Level 5' },
+];
+// Achievement list (Me screen). The unlocked ids come from the server
+// (S.account.achievements); the names/descs below mirror
+// game/achievements.js. Guests see the same list all locked, plus the
+// login invitation line — no error, no change to their game flow.
+function renderAchievements() {
+  const list = $('achievement-list');
+  list.innerHTML = '';
+  const owned = (S.loggedIn && S.account && Array.isArray(S.account.achievements))
+    ? S.account.achievements : [];
+  for (const a of ACHIEVEMENTS) {
+    const has = owned.includes(a.id);
+    const row = document.createElement('div');
+    row.className = 'ach-row' + (has ? '' : ' ach-locked');
+    const icon = document.createElement('span');
+    icon.className = 'ach-icon';
+    icon.textContent = has ? a.icon : '🔒';
+    const name = document.createElement('span');
+    name.className = 'mission-name';
+    name.textContent = `${a.name} — ${a.desc}`;
+    const badge = document.createElement('span');
+    badge.className = 'ach-badge';
+    badge.textContent = has ? '+100 ✓' : '+100';
+    row.append(icon, name, badge);
+    list.appendChild(row);
+  }
+  $('achievement-guest-note').classList.toggle('hidden', !!(S.loggedIn && S.account));
+}
+// Weekly leaderboard (Me screen). Public data (nickname + level +
+// weekly XP only) — guests see it too. The server computes the
+// ranking; the client only renders it. Refresh is throttled to one
+// request per minute unless forced (tap Refresh).
+function requestLeaderboard(force) {
+  const nowMs = Date.now();
+  if (!force && S._lbAt && nowMs - S._lbAt < 60000) return;
+  S._lbAt = nowMs;
+  send('leaderboard', {});
+}
+function renderLeaderboard() {
+  const lb = S.leaderboard;
+  const list = $('leaderboard-list');
+  if (!lb || !Array.isArray(lb.rows)) {
+    list.innerHTML = '<p class="muted">Memuat peringkat…</p>';
+    $('leaderboard-mine').textContent = '';
+    return;
+  }
+  $('leaderboard-week').textContent = lb.weekId ? `Minggu ${lb.weekId}` : '';
+  list.innerHTML = '';
+  if (lb.rows.length === 0) {
+    list.innerHTML = '<p class="muted">Belum ada yang main minggu ini — jadilah yang pertama!</p>';
+  }
+  lb.rows.forEach((r, i) => {
+    const row = document.createElement('div');
+    row.className = 'lb-row';
+    const rank = document.createElement('span');
+    rank.className = 'lb-rank';
+    rank.textContent = `#${i + 1}`;
+    const name = document.createElement('span');
+    name.className = 'mission-name';
+    name.textContent = r.nickname;
+    const meta = document.createElement('span');
+    meta.className = 'lb-meta';
+    meta.textContent = `Lv ${r.level} · ${r.weeklyXp} XP`;
+    row.append(rank, name, meta);
+    list.appendChild(row);
+  });
+  $('leaderboard-mine').textContent = lb.myRank
+    ? `Peringkatmu: #${lb.myRank} (${lb.myWeeklyXp} XP minggu ini)`
+    : (S.loggedIn ? 'Main game minggu ini untuk masuk peringkat!' : 'Masuk dengan Google untuk melihat peringkatmu.');
+}
+// Spin animation (display only): cycles prize values while waiting
+// for the server's reply. The number finally shown ALWAYS comes from
+// the server's 'account' message (spinPrize), never from this cycle.
+let spinAnim = null;
+function startSpinAnim() {
+  stopSpinAnim();
+  const vals = [20, 30, 50, 100, 200];
+  let i = 0;
+  spinAnim = setInterval(() => {
+    $('spin-result').textContent = `🎡 ${vals[i++ % vals.length]} Coin…`;
+  }, 90);
+}
+function stopSpinAnim() {
+  if (spinAnim) { clearInterval(spinAnim); spinAnim = null; }
+}
+// Fase 6 (2026-11-07): name color + title picker on the Me screen.
+// Display state comes from the server (S.account: nameColor, title,
+// level, achievements); the unlock rule mirrors game/skins.js.
+// Guests see the login note with the pickers hidden — their game
+// flow does not change. A tap sends BOTH current values via
+// set_skins; the server re-validates the unlock before storing or
+// broadcasting anything.
+function skinTitleUnlocked(t) {
+  if (!S.account) return false;
+  if (t.minLevel && S.account.level < t.minLevel) return false;
+  if (t.achievement && !(S.account.achievements || []).includes(t.achievement)) return false;
+  return true;
+}
+function renderSkins() {
+  const guest = !!(S.loggedIn && S.account);
+  $('skin-guest-note').classList.toggle('hidden', guest);
+  $('skin-box').classList.toggle('hidden', !guest);
+  if (!guest) return;
+  const curColor = S.account.nameColor || 'default';
+  const curTitle = S.account.title || null;
+  const colorLabel = (NAME_COLORS.find((c) => c.id === curColor) || {}).label || curColor;
+  const colorRow = $('name-color-row');
+  colorRow.innerHTML = '';
+  for (const c of NAME_COLORS) {
+    const unlocked = (S.account.level || 1) >= c.minLevel;
+    const b = document.createElement('button');
+    b.className = 'skin-swatch name-color-' + c.id + (curColor === c.id ? ' active' : '');
+    b.textContent = c.label;
+    b.disabled = !unlocked;
+    b.title = unlocked ? c.label : `Terbuka di Level ${c.minLevel}`;
+    b.onclick = () => send('set_skins', { nameColor: c.id, title: curTitle });
+    colorRow.appendChild(b);
+  }
+  const titleRow = $('title-row');
+  titleRow.innerHTML = '';
+  for (const t of SKIN_TITLES) {
+    const unlocked = skinTitleUnlocked(t);
+    const b = document.createElement('button');
+    b.className = 'skin-title-btn' + (curTitle === t.id ? ' active' : '');
+    b.disabled = !unlocked;
+    b.textContent = unlocked ? `${t.icon} ${t.label}` : `🔒 ${t.label}`;
+    b.title = unlocked ? t.label
+      : (t.achievement ? `Raih achievement "${t.achLabel}" dulu` : `Terbuka di Level ${t.minLevel}`);
+    b.onclick = () => send('set_skins', { nameColor: curColor, title: t.id });
+    titleRow.appendChild(b);
+  }
+  const none = document.createElement('button');
+  none.className = 'skin-title-btn' + (!curTitle ? ' active' : '');
+  none.textContent = 'Tanpa gelar';
+  none.onclick = () => send('set_skins', { nameColor: curColor, title: null });
+  titleRow.appendChild(none);
+  $('skin-status').textContent = curTitle
+    ? `Tampilanmu: ${(titleMeta(curTitle) || {}).label || curTitle} · warna ${colorLabel}`
+    : `Warna namamu: ${colorLabel}`;
+}
+
 function renderProfile() {
   const s = loadLocalStats();
-  const [emoji, grad] = AVATARS[avatarIdx()];
+  // BUG #7 (2026-11-07): start the catalog + image warm-up as soon as
+  // Me opens (cheap no-op once loaded) — the shop lives one tap away,
+  // so its images are cached by the time the user opens it.
+  loadCosmetics();
+  // Profile avatar button: the chosen avatar image + frame overlay
+  // (initials while the catalog loads, then re-rendered once it lands).
   const av = $('profile-avatar');
-  av.textContent = emoji; av.style.background = grad;
+  const meta = avatarMeta(getAvatarId());
+  const fmeta = getFrameId() ? frameMeta(getFrameId()) : null;
+  if (meta) {
+    const frameHtml = fmeta ? `<img class="frame-img" src="assets/frames/${fmeta.file}" alt=""${frameStyle(fmeta)}>` : '';
+    av.innerHTML = meta.emoji
+      ? `<span class="avatar-emoji" style="background:${meta.bg || ''}">${meta.emoji}</span>${frameHtml}`
+      : `<img class="avatar-img" src="assets/avatars/${meta.file}" alt="">${frameHtml}`;
+    av.style.background = meta.emoji ? (meta.bg || '') : '';
+  } else {
+    av.textContent = avatarInitials(currentNick());
+    av.style.background = avatarBg(currentNick());
+    if (!COSMETICS.done) {
+      loadCosmetics().then(() => { renderProfile(); renderAvatarPicker(); renderFramePicker(); });
+    }
+  }
   $('profile-name').textContent = currentNick() || 'Tamu';
+  // Fase 6: the profile name wears the account's chosen color
+  // (allowlist class only; guests keep the default ink).
+  const profileName = $('profile-name');
+  profileName.className = 'pf-name'
+    + ((S.loggedIn && S.account && S.account.nameColor && S.account.nameColor !== 'default'
+      && NAME_COLORS.some((c) => c.id === S.account.nameColor))
+      ? ' name-color-' + S.account.nameColor : '');
   const lv = levelOf(s);
+  // Logged in (Fase 1): the server account is the source of truth —
+  // guests keep the local numbers above. Streak comes from the
+  // account (daily.streak); guests have no streak tracked, so the
+  // row stays hidden for them instead of showing a fake 0.
+  if (S.loggedIn && S.account) {
+    $('profile-level').textContent = S.account.level;
+    $('profile-coins').textContent = (S.account.coins || 0).toLocaleString('id-ID');
+    $('profile-streak').textContent = S.account.streak;
+    $('pf-stat-played').textContent = S.account.stats.played;
+    $('pf-stat-won').textContent = S.account.stats.won;
+    // v40: gelar tampil sebagai badge di samping nama (bukan hanya
+    // di baris status skin).
+    const titleBadge = $('profile-title-badge');
+    const tmeta = S.account.title ? titleMeta(S.account.title) : null;
+    if (tmeta) { titleBadge.textContent = `${tmeta.icon} ${tmeta.label}`; titleBadge.classList.remove('hidden'); }
+    else titleBadge.classList.add('hidden');
+    $('xp-bar').style.width = Math.min(100, Math.round(((S.account.xp % 500) / 500) * 100)) + '%';
+    $('profile-substats').textContent =
+      `Level ${S.account.level} — ${S.account.xp % 500}/500 XP · ${S.account.stats.played} main · ${S.account.stats.won} menang`;
+    $('profile-nick-input').value = currentNick();
+    const bio = $('profile-bio');
+    if (document.activeElement !== bio) {
+      try { bio.value = localStorage.getItem(BIO_KEY) || ''; } catch { bio.value = ''; }
+    }
+    renderDaily();
+    renderAchievements();
+    renderSkins();
+    requestLeaderboard();
+    requestTournamentHistory();
+    return;
+  }
   $('profile-level').textContent = lv.level;
-  $('profile-score').textContent = s.points;
+  $('profile-coins').textContent = '0'; // guests always see 0, never "—"
+  $('profile-streak').textContent = '0'; // tamu: streak tidak dilacak
+  $('pf-stat-played').textContent = s.played;
+  $('pf-stat-won').textContent = s.won;
+  $('profile-title-badge').classList.add('hidden');
   $('xp-bar').style.width = lv.pct + '%';
   $('profile-substats').textContent =
     `${s.played} main · ${s.won} menang · ${lv.xp} XP menuju level ${lv.level + 1}`;
+  renderSkins(); // tamu: hanya baris ajakan login, picker disembunyikan
   $('profile-nick-input').value = currentNick();
   const bio = $('profile-bio');
   if (document.activeElement !== bio) {
     try { bio.value = localStorage.getItem(BIO_KEY) || ''; } catch { bio.value = ''; }
   }
+  renderDaily();
+  renderAchievements();
+  requestLeaderboard();
+  renderTournamentHistory(); // tamu: baris ajakan login, tanpa request
 }
+// Avatar picker (v39): two sections — free animals, then anime.
+// A tap only STAGES a choice (highlighted); nothing applies until
+// "Simpan Avatar" is pressed, so an unsaved pick never leaks to
+// the board or lobby.
+let stagedAvatarId = null; // null = follow the saved avatar
 function renderAvatarPicker() {
   const box = $('avatar-picker');
   box.innerHTML = '';
-  AVATARS.forEach(([emoji, grad], i) => {
+  const cur = stagedAvatarId !== null ? stagedAvatarId : getAvatarId();
+  const owned = ownedAvatarIds();
+  renderAvatarSection(box, owned.filter((id) => (avatarMeta(id) || {}).emoji), '🐾 Hewan — Gratis', cur);
+  renderAvatarSection(box, owned.filter((id) => !(avatarMeta(id) || {}).emoji), '🎨 Anime', cur);
+  const saveBtn = $('btn-save-avatar');
+  if (saveBtn) saveBtn.disabled = !(stagedAvatarId !== null && stagedAvatarId !== getAvatarId());
+  // v40 (2026-11-07): schedule the post-load re-render whenever
+  // the catalog is still loading — not only when nothing rendered.
+  // The Anime section can already render with just the starter m1
+  // before the manifest lands (box non-empty), so the old
+  // "only when empty" guard never fired and the animal section
+  // never appeared after a slow manifest fetch.
+  if (!COSMETICS.done) {
+    loadCosmetics().then(() => { renderAvatarPicker(); renderFramePicker(); });
+  }
+  if (!box.children.length) {
+    box.innerHTML = '<p class="muted">Memuat avatar…</p>';
+  }
+  renderPickerPreview();
+}
+function renderAvatarSection(box, ids, label, cur) {
+  const shown = ids.map((id) => avatarMeta(id)).filter(Boolean);
+  if (!shown.length) return;
+  const h = document.createElement('div');
+  h.className = 'picker-section-label';
+  h.textContent = label;
+  box.appendChild(h);
+  const grid = document.createElement('div');
+  grid.className = 'picker-grid';
+  for (const meta of shown) {
     const b = document.createElement('button');
-    b.className = 'avatar-pick' + (i === avatarIdx() ? ' active' : '');
-    b.textContent = emoji; b.style.background = grad;
-    b.onclick = () => {
-      try { localStorage.setItem(AVATAR_KEY, String(i)); } catch { /* private mode */ }
-      renderProfile(); renderAvatarPicker();
-    };
-    box.appendChild(b);
+    b.className = 'avatar-pick' + (meta.id === cur ? ' active' : '');
+    b.title = meta.name + (['premium', 'glory', 'supreme'].includes(meta.tier) ? ' · ' + tierLabel(meta.tier) : '');
+    b.innerHTML = '<span class="pick-thumb">' + (meta.emoji
+      ? `<span class="avatar-emoji" style="background:${meta.bg || ''}">${meta.emoji}</span>`
+      : `<img src="assets/avatars/${meta.file}" alt="${escapeHtml(meta.name)}">`) + '</span>';
+    b.onclick = () => { stagedAvatarId = meta.id; renderAvatarPicker(); };
+    grid.appendChild(b);
+  }
+  box.appendChild(grid);
+}
+// Confirm the staged avatar: only now does it apply (localStorage
+// for guests, re-hello when logged in so the room sees it too).
+function saveAvatarPick() {
+  if (stagedAvatarId === null || stagedAvatarId === getAvatarId()) return;
+  const id = stagedAvatarId;
+  // Local write + picker close only after the user confirms (a
+  // save burns the nickname's 1-hour cooldown, so it must never
+  // happen on a misclick). On Batal the picker stays open with
+  // the staged choice discarded by the revert in sendProfileUpdate.
+  const apply = () => {
+    setAvatarId(id);
+    stagedAvatarId = null;
+    renderProfile(); renderAvatarPicker();
+    if (S.helloSent) sendHello();
+    closePicker(true);
+    toast('Avatar tersimpan ✓');
+  };
+  if (!sendProfileUpdate({ avatar: id }, { confirm: true, onConfirmed: apply })) apply();
+}
+// Frame picker: owned frames only, each previewed on the current avatar
+// ("Tanpa bingkai" first). Paid frames appear here only after purchase.
+// Like the avatar picker, a tap only stages; "Simpan Bingkai" applies
+// it. The preview base follows the staged avatar, so the frame is
+// previewed on the avatar about to be picked.
+let stagedFrameId = null; // null = follow the saved frame
+function renderFramePicker() {
+  const box = $('frame-picker');
+  box.innerHTML = '';
+  const cur = stagedFrameId !== null ? stagedFrameId : getFrameId();
+  const ameta = avatarMeta(stagedAvatarId !== null ? stagedAvatarId : getAvatarId());
+  const avBase = avatarBaseHtml(ameta);
+  const grid = document.createElement('div');
+  grid.className = 'picker-grid';
+  const none = document.createElement('button');
+  none.className = 'avatar-pick frame-pick' + (cur === '' ? ' active' : '');
+  none.title = 'Tanpa bingkai';
+  none.innerHTML = avBase ? '<span class="pick-thumb">' + avBase + '</span>' : '<span class="frame-none">—</span>';
+  none.onclick = () => { stagedFrameId = ''; renderFramePicker(); };
+  grid.appendChild(none);
+  for (const id of ownedFrameIds()) {
+    const meta = frameMeta(id);
+    if (!meta) continue;
+    const b = document.createElement('button');
+    b.className = 'avatar-pick frame-pick' + (id === cur ? ' active' : '');
+    b.title = meta.name + (meta.tier === 'free' ? ' · Gratis' : ` · ${meta.price} coin`);
+    b.innerHTML = '<span class="pick-thumb">' + avBase
+      + `<img class="frame-img" src="assets/frames/${meta.file}" alt="${escapeHtml(meta.name)}"${frameStyle(meta)}>` + '</span>';
+    b.onclick = () => { stagedFrameId = id; renderFramePicker(); };
+    grid.appendChild(b);
+  }
+  box.appendChild(grid);
+  const saveBtn = $('btn-save-frame');
+  if (saveBtn) saveBtn.disabled = !(stagedFrameId !== null && stagedFrameId !== getFrameId());
+  if (grid.children.length <= 1 && !COSMETICS.done) {
+    loadCosmetics().then(() => { renderAvatarPicker(); renderFramePicker(); });
+  }
+  renderPickerPreview();
+}
+// The avatar base (image or animal emoji) under a frame preview.
+function avatarBaseHtml(ameta) {
+  if (!ameta) return '';
+  if (ameta.emoji) return `<span class="avatar-emoji" style="background:${ameta.bg || ''}">${ameta.emoji}</span>`;
+  return `<img src="assets/avatars/${ameta.file}" alt="">`;
+}
+// Confirm the staged frame: only now does it apply.
+function saveFramePick() {
+  if (stagedFrameId === null || stagedFrameId === getFrameId()) return;
+  const id = stagedFrameId;
+  const apply = () => {
+    setFrameId(id);
+    stagedFrameId = null;
+    renderProfile(); renderFramePicker();
+    if (S.helloSent) sendHello();
+    closePicker(true);
+    toast('Bingkai tersimpan ✓');
+  };
+  if (!sendProfileUpdate({ frame: id }, { confirm: true, onConfirmed: apply })) apply();
+}
+// ---------- v40: menu klik-avatar + picker modal HoYoLAB ----------
+// Me/Profile tabs (Sensei 7 Nov 15:16): Profil / Achievement /
+// Peringkat — semua fitur lama, hanya dikelompokkan. Tab aktif
+// bertahan saat renderProfile jalan (render tidak menyentuh tab).
+function showPfTab(name) {
+  for (const b of document.querySelectorAll('.pf-tab')) {
+    b.classList.toggle('active', b.dataset.pftab === name);
+  }
+  for (const p of document.querySelectorAll('.pf-tab-panel')) {
+    p.classList.toggle('hidden', p.id !== 'pf-tab-' + name);
+  }
+}
+function initProfileTabs() {
+  for (const b of document.querySelectorAll('.pf-tab')) {
+    b.onclick = () => showPfTab(b.dataset.pftab);
+  }
+}
+// Ketuk avatar di Me -> menu pilihan (Avatar / Bingkai). Opsi
+// dibuka di modal bersama (#modal); pilihannya membuka picker modal.
+function openAvatarMenu() {
+  showModal('Ubah Foto Profil',
+    '<div class="avatar-menu">'
+    + '<button class="avatar-menu-opt" data-kind="avatar"><span class="menu-ic">🖼️</span><span>Avatar<small>Pilih avatar kamu — hewan gratis &amp; anime</small></span></button>'
+    + '<button class="avatar-menu-opt" data-kind="frame"><span class="menu-ic">🖼️</span><span>Bingkai<small>Pilih bingkai avatar kamu</small></span></button>'
+    + '</div>',
+    [{ label: 'Batal', cls: 'secondary' }]);
+  document.querySelectorAll('#modal-body .avatar-menu-opt').forEach((b) => {
+    b.onclick = () => { hideModal(); openPicker(b.dataset.kind); };
   });
 }
+// Which picker the modal shows ('avatar' | 'frame').
+let pickerKind = null;
+function openPicker(kind) {
+  pickerKind = kind;
+  $('picker-title').textContent = kind === 'frame' ? 'Ganti Bingkai Avatar' : 'Ganti Avatar';
+  $('avatar-picker').classList.toggle('hidden', kind !== 'avatar');
+  $('frame-picker').classList.toggle('hidden', kind !== 'frame');
+  $('btn-save-avatar').classList.toggle('hidden', kind !== 'avatar');
+  $('btn-save-frame').classList.toggle('hidden', kind !== 'frame');
+  renderAvatarPicker();
+  renderFramePicker();
+  renderPickerPreview();
+  $('picker-modal').classList.remove('hidden');
+}
+// Close the picker modal. Without Save = cancel: the staged choice
+// is discarded, nothing changes. After a Save the staged ids are
+// already null, so the reset below is a no-op.
+function closePicker(saved) {
+  $('picker-modal').classList.add('hidden');
+  if (!saved) {
+    stagedAvatarId = null;
+    stagedFrameId = null;
+    renderAvatarPicker();
+    renderFramePicker();
+    renderProfile();
+  }
+  pickerKind = null;
+}
+// Big preview on top of the picker (ala HoYoLAB): the staged avatar
+// with the staged frame, large and clear. Detail line under it names
+// the staged item (tier + price + owned state).
+function pickerDetailText() {
+  if (pickerKind === 'frame') {
+    const cur = stagedFrameId !== null ? stagedFrameId : getFrameId();
+    if (!cur) return 'Tanpa bingkai — avatar tampil polos.';
+    const m = frameMeta(cur);
+    if (!m) return '';
+    // Free tier already says "Gratis" — don't repeat the price segment.
+    const price = m.price > 0 ? m.price.toLocaleString('id-ID') + ' Coin' : null;
+    return [m.name, tierLabel(m.tier), price, 'Dimiliki'].filter(Boolean).join(' · ');
+  }
+  const cur = stagedAvatarId !== null ? stagedAvatarId : getAvatarId();
+  const m = avatarMeta(cur);
+  if (!m) return '';
+  const price = m.emoji ? null : (m.price > 0 ? m.price.toLocaleString('id-ID') + ' Coin' : null);
+  return [m.name, tierLabel(m.tier), price, 'Dimiliki'].filter(Boolean).join(' · ');
+}
+function renderPickerPreview() {
+  const box = $('picker-preview');
+  if (!box) return;
+  const avId = stagedAvatarId !== null ? stagedAvatarId : getAvatarId();
+  const frId = stagedFrameId !== null ? stagedFrameId : getFrameId();
+  const ameta = avatarMeta(avId);
+  const fmeta = frId ? frameMeta(frId) : null;
+  const avHtml = ameta
+    ? (ameta.emoji
+      ? `<span class="avatar-emoji" style="background:${ameta.bg || ''}">${ameta.emoji}</span>`
+      : `<img class="avatar-img" src="assets/avatars/${ameta.file}" alt="">`)
+    : `<span class="avatar-initials">${avatarInitials(currentNick())}</span>`;
+  const frHtml = fmeta ? `<img class="frame-img" src="assets/frames/${fmeta.file}" alt=""${frameStyle(fmeta)}>` : '';
+  box.innerHTML = `<span class="avatar-big">${avHtml}${frHtml}</span>`;
+  const detail = $('picker-detail');
+  if (detail) detail.textContent = pickerDetailText();
+}
+// ---------- shop (Fase 4, 2026-11-07) ----------
+// Gallery of all AVAILABLE avatars + frames (unlike the picker, which shows
+// only owned items). Entries with available:false are assets only —
+// they never appear here (Sensei, 7 Nov 2026: 12 avatar premium baru
+// m7-m12/f7-f12 menunggu debut toko). Prices here are DISPLAY ONLY, from the asset
+// manifests; the server charges its own manifest price and never
+// reads a price from the client. Buy buttons are fixed-width with
+// tabular figures, so a balance change never shifts the layout
+// (anti layout-shift, v31/v32).
+function shopItemName(kind, id) {
+  const meta = kind === 'avatar' ? avatarMeta(id) : frameMeta(id);
+  return meta ? meta.name : id;
+}
+function tierLabel(tier) {
+  return { standard: 'Standar', premium: 'Premium', basic: 'Basic', glory: 'Glory', supreme: 'SUPREME', free: 'Gratis' }[tier] || tier || '';
+}
+let shopReturnScreen = 'screen-profile';
+function openShop(fromScreen) {
+  shopReturnScreen = fromScreen === 'screen-landing' ? 'screen-landing' : 'screen-profile';
+  $('btn-back-shop').title = shopReturnScreen === 'screen-landing'
+    ? 'Kembali ke menu utama' : 'Kembali ke Me';
+  showScreen('screen-shop');
+  renderShop();
+}
+function renderShop() {
+  const coinsEl = $('shop-coins');
+  if (S.loggedIn && S.account) {
+    coinsEl.textContent = (S.account.coins || 0).toLocaleString('id-ID');
+    $('shop-guest-note').classList.add('hidden');
+    $('btn-shop-login').classList.add('hidden');
+  } else {
+    coinsEl.textContent = '—';
+    $('shop-guest-note').classList.remove('hidden');
+    $('btn-shop-login').classList.remove('hidden');
+  }
+  if (!COSMETICS.done) {
+    $('shop-loading').classList.remove('hidden');
+    $('shop-content').classList.add('hidden');
+    loadCosmetics().then(() => renderShop());
+    return;
+  }
+  $('shop-loading').classList.add('hidden');
+  $('shop-content').classList.remove('hidden');
+  renderShopGrid('avatar', $('shop-avatars'), COSMETICS.avatars || []);
+  renderShopGrid('frame', $('shop-frames'), COSMETICS.frames || []);
+}
+// Password-locked purchase (Sensei 2026-12-17, avatar Rin;
+// 2026-12-23, avatar Noir): tapping
+// Beli opens this prompt first; the typed password rides along with
+// buy_item and is verified server-side (game/shop.js). A wrong
+// password comes back as a generic error toast and no coins move.
+// The value is never stored client-side.
+function openPasswordBuy(kind, meta, charge) {
+  showModal(`Beli ${meta.name}`,
+    `<p class="muted">Avatar ini terkunci password. Masukkan password untuk membeli seharga ${charge.toLocaleString('id-ID')} Coin.</p>`
+    + '<input id="shop-password-input" type="password" inputmode="numeric" autocomplete="off" placeholder="Password" style="width:100%;padding:12px;font-size:16px;font-family:inherit;border:2px solid #dfe6f2;border-radius:var(--radius-md);box-sizing:border-box;text-align:center;letter-spacing:4px">',
+    [
+      { label: 'Batal', cls: 'secondary' },
+      {
+        label: 'Beli', cls: 'primary',
+        onClick: () => {
+          const input = $('shop-password-input');
+          const password = input ? input.value : '';
+          send('buy_item', { kind, id: meta.id, password });
+          setTimeout(() => renderShop(), 1500);
+        },
+      },
+    ], 'confirm');
+  const input = $('shop-password-input');
+  if (input) {
+    input.focus();
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      const actions = $('modal-actions');
+      const buyBtn = actions && actions.children[actions.children.length - 1];
+      if (buyBtn) buyBtn.click();
+    });
+  }
+}
+function renderShopGrid(kind, box, items) {
+  box.innerHTML = '';
+  const owned = kind === 'avatar' ? ownedAvatarIds() : ownedFrameIds();
+  const active = kind === 'avatar' ? getAvatarId() : getFrameId();
+  const coins = (S.loggedIn && S.account) ? (S.account.coins || 0) : 0;
+  const ameta = avatarMeta(getAvatarId());
+  const avBase = avatarBaseHtml(ameta);
+  for (const meta of items) {
+    if (kind === 'avatar' && meta.emoji) continue; // animals are free, never sold
+    // 2026-11-09 (Sensei): unreleased items (available:false) are
+    // SHOWN as locked "Segera Hadir" previews instead of hidden —
+    // players can see what's coming, but cannot buy (the server
+    // still rejects: itemPrice is null for them). An account that
+    // already owns one (gifted pre-debut) can still wear it via
+    // "Pakai", exactly like any owned item.
+    // 2026-12-17 (Sensei): the 12 premium avatars are released;
+    // Vivian is available but buyable:false — shown as an exclusive
+    // that is never sold (server refuses buy_item for her), while a
+    // gifted owner still gets "Pakai" like any owned item.
+    const locked = meta.available === false;
+    const exclusive = meta.buyable === false;
+    const price = Number.isFinite(meta.price) ? meta.price : 0;
+    // Furr Pack (2026-11-08, Sensei): a valid salePrice below the list
+    // price is what the player pays; the list price shows struck
+    // through with a discount badge. The server charges itemPrice,
+    // which applies the same rule — this display never decides it.
+    const sale = Number.isFinite(meta.salePrice) && meta.salePrice >= 0 && meta.salePrice < price ? meta.salePrice : null;
+    const charge = sale !== null ? sale : price;
+    const card = document.createElement('div');
+    card.className = 'shop-card' + (locked || exclusive ? ' is-locked' : '')
+      + (meta.tier === 'supreme' ? ' is-supreme' : '');
+    const thumb = document.createElement('div');
+    thumb.className = 'shop-thumb';
+    // Frame cards preview the frame over the current avatar, like the
+    // picker does; avatar cards show the avatar itself.
+    thumb.innerHTML = kind === 'avatar'
+      ? `<img src="assets/avatars/${meta.file}" alt="${escapeHtml(meta.name)}">`
+      : avBase + `<img class="frame-img" src="assets/frames/${meta.file}" alt="${escapeHtml(meta.name)}"${frameStyle(meta)}>`;
+    const name = document.createElement('div');
+    name.className = 'shop-name';
+    name.textContent = meta.name;
+    const tier = document.createElement('div');
+    tier.className = 'shop-tier muted' + (meta.tier === 'supreme' ? ' shop-tier-supreme' : '');
+    tier.textContent = tierLabel(meta.tier) + (meta.pack ? ' · ' + meta.pack : '');
+    const priceEl = document.createElement('div');
+    priceEl.className = 'shop-price';
+    if (sale !== null) {
+      const pct = Math.round((1 - sale / price) * 100);
+      priceEl.innerHTML = `<s class="muted">${price.toLocaleString('id-ID')}</s> ${sale.toLocaleString('id-ID')} Coin <span style="background:#ff2d55;color:#fff;border-radius:999px;padding:1px 7px;font-size:11px;font-weight:800">-${pct}%</span>`;
+    } else {
+      priceEl.textContent = price > 0 ? `${price.toLocaleString('id-ID')} Coin` : 'Gratis';
+    }
+    const btn = document.createElement('button');
+    btn.className = 'btn small shop-buy-btn';
+    const isOwned = owned.includes(meta.id);
+    if (isOwned && meta.id === active) {
+      btn.disabled = true;
+      btn.textContent = 'Dipakai ✓';
+    } else if (isOwned) {
+      btn.classList.add('secondary');
+      btn.textContent = 'Pakai';
+      btn.onclick = () => {
+        // Sync with the Me/Profile picker (Sensei, 2026-11-08):
+        // wearing from the shop goes through set_profile exactly
+        // like a picker save — "Yakin?" confirm + the same 1-hour
+        // per-field cooldown. The stamp lives on the account, so
+        // the shop and the main menu share it: wearing here locks
+        // the same field in the menu for 1 hour, and vice versa.
+        const field = kind === 'avatar' ? { avatar: meta.id } : { frame: meta.id };
+        const apply = () => {
+          if (kind === 'avatar') setAvatarId(meta.id); else setFrameId(meta.id);
+          renderProfile(); renderAvatarPicker(); renderFramePicker(); renderShop();
+          if (S.helloSent) sendHello();
+          toast(kind === 'avatar' ? 'Avatar tersimpan ✓' : 'Bingkai tersimpan ✓');
+        };
+        if (!sendProfileUpdate(field, { confirm: true, onConfirmed: apply })) apply();
+      };
+    } else if (exclusive) {
+      // Released exclusive (Vivian): visible, never sold — no buy
+      // handler at all. The server enforces the same (buyable:false
+      // makes itemPrice null), so a forged buy_item is refused too.
+      btn.disabled = true;
+      btn.textContent = 'Eksklusif — tidak dijual';
+    } else if (locked) {
+      // Unreleased: visible preview, not for sale yet — the button
+      // stays disabled even for a logged-in player with enough coin.
+      // (The server enforces the same: itemPrice is null for it.)
+      btn.disabled = true;
+      btn.textContent = 'Segera Hadir';
+    } else if (!S.loggedIn || !S.account) {
+      btn.disabled = true;
+      btn.textContent = 'Masuk untuk membeli';
+    } else if (coins < charge) {
+      btn.disabled = true;
+      btn.textContent = 'Coin tidak cukup';
+    } else {
+      btn.classList.add('primary');
+      btn.textContent = charge > 0 ? `Beli · ${charge.toLocaleString('id-ID')}` : 'Beli · Gratis';
+      btn.onclick = () => {
+        // Password-locked (Rin/Noir): prompt first, buy only from the modal.
+        if (meta.passwordLocked) { openPasswordBuy(kind, meta, charge); return; }
+        btn.disabled = true; // a double tap cannot send two buys
+        send('buy_item', { kind, id: meta.id });
+        setTimeout(() => renderShop(), 1500);
+      };
+    }
+    card.append(thumb, name, tier, priceEl, btn);
+    box.appendChild(card);
+  }
+}
+// ---------- inbox (2026-11-07, Sensei) ----------
+// Developer broadcasts + free gifts. The message list comes from the
+// server (welcome / 'inbox'); the per-message read/claimed state for
+// a logged-in player comes from S.account.inbox. Guests keep their
+// read state in localStorage (cua-inbox-read) — they can read every
+// message but must log in to claim a gift.
+const INBOX_READ_KEY = 'cua-inbox-read';
+function inboxReadIds() {
+  if (S.loggedIn && S.account && S.account.inbox) {
+    return new Set(Object.keys(S.account.inbox)
+      .filter((id) => S.account.inbox[id] && S.account.inbox[id].read));
+  }
+  try {
+    const v = JSON.parse(localStorage.getItem(INBOX_READ_KEY));
+    return new Set(Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+  } catch { return new Set(); }
+}
+function inboxClaimedIds() {
+  if (S.loggedIn && S.account && S.account.inbox) {
+    return new Set(Object.keys(S.account.inbox)
+      .filter((id) => S.account.inbox[id] && S.account.inbox[id].claimed));
+  }
+  return new Set();
+}
+function inboxUnreadCount() {
+  if (!Array.isArray(S.inbox)) return 0;
+  const read = inboxReadIds();
+  return S.inbox.filter((m) => !read.has(m.id)).length;
+}
+function renderInboxBadge() {
+  const n = inboxUnreadCount();
+  for (const b of document.querySelectorAll('.inbox-badge')) {
+    b.textContent = n > 99 ? '99+' : String(n);
+    b.classList.toggle('hidden', n === 0);
+  }
+}
+function inboxGiftParts(gift) {
+  if (!gift) return [];
+  const parts = [];
+  if (gift.coins > 0) parts.push(`+${gift.coins.toLocaleString('id-ID')} Coin`);
+  if (gift.avatarId) parts.push(`avatar ${shopItemName('avatar', gift.avatarId)}`);
+  if (gift.frameId) parts.push(`bingkai ${shopItemName('frame', gift.frameId)}`);
+  return parts;
+}
+function inboxGiftText(gift) {
+  const parts = inboxGiftParts(gift);
+  return parts.length ? `Kamu mendapat ${parts.join(' + ')}!` : 'Hadiah diklaim!';
+}
+function inboxDate(ms) {
+  if (!ms) return '';
+  try { return new Date(ms).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }); }
+  catch { return ''; }
+}
+function openInbox() {
+  S.inboxOpen = true;
+  send('inbox'); // refresh the list; the reply re-renders the panel
+  renderInboxModal();
+  // Opening the inbox marks everything shown as read: the badge
+  // clears at once. Logged-in players persist it server-side;
+  // guests store it locally instead.
+  const ids = (S.inbox || []).map((m) => m.id);
+  if (!ids.length) return;
+  if (S.loggedIn && S.account) {
+    send('inbox_read', { msgIds: ids });
+    // Optimistic: the badge clears now; the next account/inbox
+    // message confirms it.
+    if (!S.account.inbox) S.account.inbox = {};
+    for (const id of ids) {
+      const prev = S.account.inbox[id] || {};
+      S.account.inbox[id] = { read: true, claimed: !!prev.claimed, claimedAt: prev.claimedAt || null };
+    }
+  } else {
+    try {
+      const cur = inboxReadIds();
+      for (const id of ids) cur.add(id);
+      localStorage.setItem(INBOX_READ_KEY, JSON.stringify([...cur]));
+    } catch { /* private mode */ }
+  }
+  renderInboxBadge();
+}
+function renderInboxModal() {
+  const list = Array.isArray(S.inbox) ? S.inbox : [];
+  const read = inboxReadIds();
+  const claimed = inboxClaimedIds();
+  const rows = list.map((m) => {
+    const isGift = m.type === 'gift';
+    const isClaimed = claimed.has(m.id);
+    const isUnread = !read.has(m.id);
+    const parts = isGift ? inboxGiftParts(m.gift) : [];
+    const giftLine = parts.length ? `<div class="inbox-gift">🎁 ${parts.join(' + ')}</div>` : '';
+    const btn = !isGift ? ''
+      : isClaimed ? '<button class="btn small" disabled>Sudah diklaim ✓</button>'
+      : `<button class="btn small primary inbox-claim-btn" data-msg="${escapeHtml(m.id)}">Klaim</button>`;
+    return `<div class="inbox-item${isUnread ? ' unread' : ''}">
+      <div class="inbox-ic">${isGift ? '🎁' : '📢'}</div>
+      <div class="inbox-main">
+        <div class="inbox-title">${escapeHtml(m.title)}${isUnread ? ' <span class="inbox-new">Baru</span>' : ''} <span class="inbox-date muted">${inboxDate(m.createdAt)}</span></div>
+        <div class="inbox-body">${escapeHtml(m.body)}</div>
+        ${giftLine}
+      </div>
+      <div class="inbox-side">${btn}</div>
+    </div>`;
+  }).join('');
+  showModal('Kotak Masuk', list.length ? rows : '<p class="muted">Belum ada pesan. Kalau developer mengirim hadiah atau pengumuman, muncul di sini ya!</p>', [
+    { label: 'Tutup', cls: 'secondary', onClick: () => { S.inboxOpen = false; } },
+  ], 'inbox');
+  // Claim buttons live inside the modal body (showModal only wires
+  // the footer actions), so bind them here. A guest tap opens the
+  // Google login instead — a gift needs an account to land in.
+  for (const b of document.querySelectorAll('.inbox-claim-btn')) {
+    b.onclick = () => {
+      if (!S.loggedIn || !S.account) {
+        toast('Masuk dengan Google dulu untuk klaim hadiah');
+        signInWithGoogle();
+        return;
+      }
+      b.disabled = true;
+      b.textContent = 'Mengklaim…';
+      send('claim_gift', { msgId: b.dataset.msg });
+    };
+  }
+}
+
 function saveNickFromProfile() {
   const v = $('profile-nick-input').value.trim();
   const msg = $('profile-nick-msg');
-  if (!v) { msg.className = 'field-error'; msg.textContent = 'Nickname tidak boleh kosong'; return; }
-  if (v.length > 16) { msg.className = 'field-error'; msg.textContent = 'Maksimal 16 karakter'; return; }
-  S.nickname = v;
-  saveLocalNick();
-  if (S.helloSent) send('hello', { nickname: v }); // server renames us for future rooms
-  msg.className = 'field-ok'; msg.textContent = 'Tersimpan ✓';
-  renderProfile();
+  const err = nickClientError(v);
+  if (err) { msg.className = 'field-error'; msg.textContent = err; return; }
+  // Local write + "Tersimpan ✓" only after the user confirms (a
+  // save burns the nickname's 1-hour cooldown, so it must never
+  // happen on a misclick).
+  const apply = () => {
+    S.nickname = v;
+    saveLocalNick();
+    if (S.helloSent) sendHello(); // server renames us for future rooms
+    msg.className = 'field-ok'; msg.textContent = 'Tersimpan ✓';
+    renderProfile();
+  };
+  if (!sendProfileUpdate({ nickname: v }, { confirm: true, onConfirmed: apply })) apply();
+}
+
+// Profile bio: local write first (UI stays responsive), then sync
+// to the server for logged-in players. Empty bio clears it.
+function saveBioFromProfile() {
+  const v = $('profile-bio').value.trim();
+  // Local write + UI only after the user confirms (a save burns
+  // the nickname's 1-hour cooldown, so it must never happen on a
+  // misclick).
+  const apply = () => {
+    try { localStorage.setItem(BIO_KEY, v); } catch { /* private mode */ }
+    $('profile-bio').disabled = true;
+    $('bio-actions').classList.add('hidden');
+    toast('Bio tersimpan ✓');
+  };
+  if (!sendProfileUpdate({ bio: v }, { confirm: true, onConfirmed: apply })) apply();
 }
 
 // ---------- truth or truth arena ----------
@@ -1413,11 +6422,11 @@ function renderTruth(m) {
   if (truthUi.turn !== st.turnNumber) truthUi = { turn: st.turnNumber, myReacts: 0, greget: false };
   $('truth-round').textContent = `PUTARAN ${st.round}/${st.totalTurns}`;
   $('truth-banner').textContent = {
-    spin: '🎡 Rodanya berputar… siapa yang kena?',
-    ask: st.explicitMode ? '🔞 Mode Eksplisit — pertanyaan keluar acak' : '✋ Jendela ASK terbuka!',
-    answer: '💬 Saatnya menjawab!',
-    react: '🎭 Beri reaksi!',
-  }[S.truthStage] || '🎡 Truth or Truth';
+    spin: 'Rodanya berputar… siapa yang kena?',
+    ask: st.explicitMode ? 'Mode Eksplisit — pertanyaan keluar acak' : 'Jendela ASK terbuka!',
+    answer: 'Saatnya menjawab!',
+    react: 'Beri reaksi!',
+  }[S.truthStage] || 'Truth or Truth';
   renderTruthWheel(m, st);
   renderTruthPanel(m, st);
 }
@@ -1449,15 +6458,21 @@ function renderTruthWheel(m, st) {
       + (p.id === m.you ? ' me' : '')
       + (st.current.answererId === p.id ? ' turn' : '')
       + (p.connected === false ? ' offline' : '');
-    chip.style.left = (50 + 44 * Math.cos(ang)).toFixed(1) + '%';
-    chip.style.top = (50 + 44 * Math.sin(ang)).toFixed(1) + '%';
-    const nick = document.createElement('span');
-    nick.className = 'nick';
-    nick.textContent = (p.connected === false ? '💤 ' : '') + p.nickname + (p.isBot ? ' 🤖' : '');
+    chip.style.left = (50 + 40 * Math.cos(ang)).toFixed(1) + '%';
+    // 2026-11-07 (Sensei): seat chips now carry an avatar + name, so
+    // they are taller — pull the ring in (44% -> 40%) so the chips stay
+    // inside the wheel and clear of the disc.
+    chip.style.top = (50 + 40 * Math.sin(ang)).toFixed(1) + '%';
+    // 2026-11-07 (Sensei): seat slot — avatar + frame, name below.
+    chip.innerHTML = playerSlotHTML(p, { size: 'sm', botTag: true, offlineMark: true });
+    // Voice chat: tapping another player's seat opens the mute sheet.
+    if (S.voiceEnabled && !p.isBot && !p.isAI) {
+      chip.classList.add('voice-tappable');
+      chip.onclick = () => voiceSeatTap(chip);
+    }
     const pts = document.createElement('span');
     pts.className = 'cnt';
     pts.textContent = `⭐ ${pointsOf(p.id)}`;
-    chip.appendChild(nick);
     chip.appendChild(pts);
     ring.appendChild(chip);
   }
@@ -1468,7 +6483,7 @@ function renderTruthPanel(m, st) {
   const cur = st.current;
   const me = st.players.find((p) => p.id === m.you);
   const iAmAnswerer = cur.answererId === m.you;
-  const answererNick = truthNick(cur.answererId);
+  const answererNick = escapeHtml(truthNick(cur.answererId));
   const deckLine = `<p class="muted">🃏 Sisa kartu: ${st.deckLeft} · yang menjawab: <strong>${answererNick}</strong></p>`;
 
   if (S.truthStage === 'spin' || !cur.answererId) {
@@ -1490,11 +6505,11 @@ function renderTruthPanel(m, st) {
         if (q) send('truth_ask_question', { question: q });
       };
       $('ask-q-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-ask-send').click(); });
-      $('ask-q-input').focus();
+      // No auto-focus (Sensei 2026-11-10): tapping the input is the player's choice.
       return;
     }
     if (cur.askerId) {
-      panel.innerHTML = `<p class="truth-big">✋ ${truthNick(cur.askerId)} sedang menyiapkan pertanyaan…</p>${deckLine}`;
+      panel.innerHTML = `<p class="truth-big">✋ ${escapeHtml(truthNick(cur.askerId))} sedang menyiapkan pertanyaan…</p>${deckLine}`;
       return;
     }
     let html = `<p class="truth-big">✋ Siapa mau bertanya ke ${answererNick}?</p>`;
@@ -1512,7 +6527,7 @@ function renderTruthPanel(m, st) {
   }
   if (S.truthStage === 'answer') {
     const srcLabel = cur.source === 'ask'
-      ? `❓ Pertanyaan dari ${truthNick(cur.askerId)}` : '🃏 Kartu pertanyaan';
+      ? `❓ Pertanyaan dari ${escapeHtml(truthNick(cur.askerId))}` : '🃏 Kartu pertanyaan';
     let html = `<p class="muted">${srcLabel}</p><p class="truth-question">${cur.question || ''}</p>`;
     if (iAmAnswerer) {
       html += `<textarea id="ans-input" maxlength="500" rows="3" placeholder="Tulis jawaban jujurmu…"></textarea>
@@ -1545,7 +6560,7 @@ function renderTruthPanel(m, st) {
       html += `<p class="truth-greget">😤 Kurang Greget! ×${cur.kurangGreget} (−${cur.kurangGreget * 5} poin untuk ${answererNick})</p>`;
     }
     if (!iAmAnswerer && !cur.passed && !truthUi.greget) {
-      html += '<div class="row"><button id="btn-greget" class="btn danger small">😤 Kurang Greget! −5</button></div>';
+      html += '<div class="row"><button id="btn-greget" class="btn danger small">Kurang Greget! −5</button></div>';
     }
     if (truthUi.myReacts > 0 && !iAmAnswerer) {
       html += `<p class="muted">Reaksimu terkirim: ${truthUi.myReacts}/2</p>`;
@@ -1568,7 +6583,7 @@ function renderTruthPanel(m, st) {
     if (nx) nx.onclick = () => send('truth_next');
     return;
   }
-  panel.innerHTML = '<p class="truth-big">🎉 Permainan selesai!</p>';
+  panel.innerHTML = '<p class="truth-big">Permainan selesai!</p>';
 }
 
 // Mandatory on-screen popups for game events (Sensei's spec).
@@ -1613,31 +6628,34 @@ function onTruthGameOver(m) {
   if (top && top.playerId === S.playerId) s.won += 1;
   if (myScore) s.points += myScore.points;
   try { localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch { /* private mode */ }
-  renderLocalStats();
   let body = '';
-  if (top) body += `<p style="font-size:18px">🏆 Juara Poin: <strong>${truthNick(top.playerId)}</strong> (${top.points} poin)</p>`;
+  if (top) body += `<p style="font-size:18px">🏆 Juara Poin: <strong>${escapeHtml(truthNick(top.playerId))}</strong> (${top.points} poin)</p>`;
   const awardLines = [
     ['funniest', '😆 Paling Lucu'], ['saddest', '😭 Paling Sedih'],
     ['loveliest', '🥰 Paling Lovely'], ['mostEmotional', '😤 Paling Emosional'],
   ];
   for (const [key, label] of awardLines) {
     const a = m.awards && m.awards[key];
-    if (a) body += `<p>${label}: <strong>${truthNick(a.playerId)}</strong> (${a.count} reaksi)<br><span class="muted">“${a.answer}”</span></p>`;
+    if (a) body += `<p>${label}: <strong>${escapeHtml(truthNick(a.playerId))}</strong> (${a.count} reaksi)<br><span class="muted">“${a.answer}”</span></p>`;
   }
   if (m.scores && m.scores.length) {
     const sorted = [...m.scores].sort((a, b) => b.points - a.points);
     body += '<table class="score-table">' + sorted
-      .map((x) => `<tr><td>${x.nickname}</td><td><strong>${x.points}</strong></td></tr>`).join('') + '</table>';
+      .map((x) => `<tr><td>${escapeHtml(x.nickname)}${surrenderTag(x)}</td><td><strong>${resultPoints(x)}</strong></td></tr>`).join('') + '</table>';
   }
-  // Misi 9: multiplayer truth rooms also flow into the decision phase
-  if (m.decision) {
-    S.lastResult = body;
-    hideModal();
-    toast('Game selesai! Semua pemain memutuskan dulu ya…');
-    return;
+  // 2026-11-06 (Sensei): no decision phase — results, confirm, back to
+  // the room lobby (solo bot rooms keep only "Keluar Room", as before).
+  const actions = [];
+  if (S.ngintip) {
+    actions.push({ label: 'Cari tontonan lain', cls: 'primary', onClick: () => send('unspectate') });
+  } else {
+    if (!m.allowRematch) {
+      actions.push({ label: 'Konfirmasi', cls: 'primary', onClick: () => confirmResults() });
+    }
+    actions.push({ label: 'Keluar Room', cls: m.allowRematch ? 'primary' : 'ghost', onClick: () => send('leave_room') });
   }
-  showModal('🎡 Truth or Truth Selesai!', body,
-    [{ label: '🚪 Keluar Room', cls: 'primary', onClick: () => send('leave_room') }]);
+  S.resultsOpen = true;
+  showModal('Truth or Truth Selesai!', body, actions);
 }
 
 // ---------- Ludo Jahat (display only — rules live on the server) ----------
@@ -1645,10 +6663,10 @@ function onTruthGameOver(m) {
 // starting at the red start, then each color's home column (6 cells).
 const LUDO_PATH = [[6,1],[6,2],[6,3],[6,4],[6,5],[5,6],[4,6],[3,6],[2,6],[1,6],[0,6],[0,7],[0,8],[1,8],[2,8],[3,8],[4,8],[5,8],[6,9],[6,10],[6,11],[6,12],[6,13],[6,14],[7,14],[8,14],[8,13],[8,12],[8,11],[8,10],[8,9],[9,8],[10,8],[11,8],[12,8],[13,8],[14,8],[14,7],[14,6],[13,6],[12,6],[11,6],[10,6],[9,6],[8,5],[8,4],[8,3],[8,2],[8,1],[8,0],[7,0],[6,0]];
 const LUDO_HOME = {
-  red: [[7,1],[7,2],[7,3],[7,4],[7,5],[7,6]],
-  green: [[1,7],[2,7],[3,7],[4,7],[5,7],[6,7]],
-  yellow: [[7,13],[7,12],[7,11],[7,10],[7,9],[7,8]],
-  blue: [[13,7],[12,7],[11,7],[10,7],[9,7],[8,7]],
+  red: [[7,1],[7,2],[7,3],[7,4],[7,5]],
+  green: [[1,7],[2,7],[3,7],[4,7],[5,7]],
+  yellow: [[7,13],[7,12],[7,11],[7,10],[7,9]],
+  blue: [[13,7],[12,7],[11,7],[10,7],[9,7]],
 };
 const LUDO_BASE = {
   red: [[2,2],[2,4],[4,2],[4,4]],
@@ -1657,32 +6675,15 @@ const LUDO_BASE = {
   blue: [[10,2],[10,4],[12,2],[12,4]],
 };
 const LUDO_COLORS = ['red', 'green', 'yellow', 'blue'];
-// Per-color finish trays (Sensei 2026-11-03): finished pawns sit at the
-// end of their own color's path, NOT the shared centre [7,7]. Each tray
-// is a neat 2x2 grid just beyond the home-column end; finished pawns
-// render smaller (see .ludo-token-wrap.finished) so the grid never
-// overlaps. Tidied 2026-11-03 per Sensei: clean spacing, aesthetic.
-const LUDO_FINISH = {
-  red: [7, 6.62],
-  green: [6.62, 7],
-  yellow: [7, 7.38],
-  blue: [7.38, 7],
-};
-const LUDO_FINISH_HALF_GAP = 0.325; // 2x2 grid, 0.65 cell spacing
-function ludoFinishSlot(player, tokenIdx) {
-  const [r, c] = LUDO_FINISH[LUDO_COLORS[player]];
-  const dr = (tokenIdx >> 1) ? LUDO_FINISH_HALF_GAP : -LUDO_FINISH_HALF_GAP;
-  const dc = (tokenIdx & 1) ? LUDO_FINISH_HALF_GAP : -LUDO_FINISH_HALF_GAP;
-  return [[r + dr, c + dc]];
-}
 function ludoCellFor(player, progress, tokenIdx) {
   if (progress === -1) return [LUDO_BASE[LUDO_COLORS[player]][tokenIdx]];
   if (progress >= 0 && progress <= 50) {
     const start = [0, 13, 26, 39][player];
     return [LUDO_PATH[(start + progress) % 52]];
   }
-  if (progress >= 51 && progress <= 56) return [LUDO_HOME[LUDO_COLORS[player]][progress - 51]];
-  return ludoFinishSlot(player, tokenIdx);
+  if (progress >= 51 && progress <= 55) return [LUDO_HOME[LUDO_COLORS[player]][progress - 51]];
+  // 56 = home (Sensei 2026-11-06): centre of the triangle, gathering point.
+  return [[7, 7]];
 }
 // Display-only base slots, symmetric by design (see TASK_INSTRUCTION.md).
 // Engine base cells (2,2),(2,4)... average toward the board centre, so
@@ -1696,14 +6697,16 @@ const LUDO_BASE_DISPLAY = {
   yellow: [[660, 660], [780, 660], [660, 780], [780, 780]],
   blue: [[120, 660], [240, 660], [120, 780], [240, 780]],
 };
-// Player-name labels sit in the top band of each yard (between the
-// outer yard edge and the inner box), so they never cover a pawn.
-// Left yards (red, blue) align left; right yards align right.
+// Yard labels are zero-size anchors pinned to the OUTER corner of each
+// yard (avatar centre): red top-left, green top-right, yellow
+// bottom-right, blue bottom-left. The avatar is centred on the anchor
+// and the name sits beside it, inside the yard band (see .ludo-base-name
+// in style.css). Values are % of board width/height.
 const LUDO_BASE_NAME_POS = {
-  red: { left: 0, top: 0, align: 'left' },
-  green: { left: 60, top: 0, align: 'right' },
-  yellow: { left: 60, top: 60, align: 'right' },
-  blue: { left: 0, top: 60, align: 'left' },
+  red: { left: 0, top: 0 },
+  green: { left: 100, top: 0 },
+  yellow: { left: 100, top: 100 },
+  blue: { left: 0, top: 100 },
 };
 function ludoTokenPos(player, progress, tokenIdx) {
   if (progress === -1) {
@@ -1714,270 +6717,224 @@ function ludoTokenPos(player, progress, tokenIdx) {
   return { left: (c + 0.5) / 15 * 100, top: (r + 0.5) / 15 * 100 };
 }
 function ludoMySeat(m) {
-  return m.players.findIndex((p) => p.id === m.you);
+  // 2026-11-06 (bug Ludo tanpa bot): m.players hanya berisi pemain
+  // aktif (kursi kosong disaring server), jadi indeks array TIDAK sama
+  // dengan seat. Pakai p.seat (color index) supaya cocok dengan st.turn.
+  const me = m.players.find((p) => p.id === m.you);
+  return me && typeof me.seat === 'number' ? me.seat : -1;
+}
+// 2026-11-06 (bug nama Ludo): m.players hanya berisi pemain aktif,
+// jadi JANGAN indeks dengan seat/color index — cari berdasarkan p.seat.
+function ludoPlayerBySeat(m, seat) {
+  return m.players.find((p) => p.seat === seat) || null;
 }
 // UNO-style face for a Ludo skill card: corner index + tilted oval
-// Card icons: custom SVG matching each card's effect (Sensei 2026-11-03).
-// Designed to be bold, readable at small sizes, and thematic.
-const LUDO_CARD_SVG = {
-  sniper: `<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="16" fill="none" stroke="currentColor" stroke-width="4"/><path d="M24 4v10M24 34v10M4 24h10M34 24h10" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><circle cx="24" cy="24" r="4" fill="currentColor"/></svg>`,
-  ranjau: `<svg viewBox="0 0 48 48"><circle cx="24" cy="28" r="14" fill="currentColor"/><path d="M24 14l3 6 6-2-2 6 6 3-6 3 2 6-6-2-3 6-3-6-6 2 2-6-6-3 6-3-2-6 6 2z" fill="currentColor" opacity="0.9"/><rect x="22" y="6" width="4" height="8" rx="2" fill="currentColor"/><circle cx="30" cy="8" r="2.5" fill="#ff2e93"/></svg>`,
-  seret: `<svg viewBox="0 0 48 48"><path d="M18 24a8 8 0 018-8h4a8 8 0 010 16h-4" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/><path d="M30 24a8 8 0 01-8 8h-4a8 8 0 010-16h4" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" opacity="0.55"/></svg>`,
-  beku: `<svg viewBox="0 0 48 48"><path d="M24 6v36M8 15l32 18M40 15L8 33M24 6l-6 6M24 6l6 6M24 42l-6-6M24 42l6-6" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><rect x="16" y="16" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="3" opacity="0.6"/></svg>`,
-  perisai: `<svg viewBox="0 0 48 48"><path d="M24 4l16 6v12c0 10-7 18-16 22C15 40 8 32 8 22V10z" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/><path d="M24 12l8 3v7c0 6-3.5 10.5-8 13-4.5-2.5-8-7-8-13v-7z" fill="currentColor" opacity="0.35"/></svg>`,
-  antistep: `<svg viewBox="0 0 48 48"><ellipse cx="24" cy="26" rx="9" ry="12" fill="none" stroke="currentColor" stroke-width="4"/><path d="M18 26h12M24 20v12" stroke="currentColor" stroke-width="3" stroke-linecap="round" opacity="0.7"/><circle cx="24" cy="24" r="19" fill="none" stroke="#ff2e93" stroke-width="4"/><path d="M10 10l28 28" stroke="#ff2e93" stroke-width="4" stroke-linecap="round"/></svg>`,
-  teleport: `<svg viewBox="0 0 48 48"><ellipse cx="24" cy="24" rx="16" ry="20" fill="none" stroke="currentColor" stroke-width="4"/><ellipse cx="24" cy="24" rx="9" ry="13" fill="none" stroke="currentColor" stroke-width="3" opacity="0.6"/><ellipse cx="24" cy="24" rx="3" ry="6" fill="currentColor"/><path d="M24 4a20 20 0 016 2M24 44a20 20 0 01-6-2" stroke="#ff2e93" stroke-width="3" stroke-linecap="round"/></svg>`,
-  escape: `<svg viewBox="0 0 48 48"><path d="M6 16h24a6 6 0 016 6v0a6 6 0 01-6 6H18" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><path d="M20 22l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 32h14M6 38h10" stroke="currentColor" stroke-width="3" stroke-linecap="round" opacity="0.6"/></svg>`,
-};
-const LUDO_CARD_TEXT = {
-  x2: '×2', plus1: '+1', plus2: '+2', plus3: '+3', bebas: '1–6',
-};
-function ludoCardFace(card, info) {
-  const svg = LUDO_CARD_SVG[card.kind];
-  const icon = svg || `<span class="ludo-card-txt">${LUDO_CARD_TEXT[card.kind] || '?'}</span>`;
-  return `<i class="cnr tl">${svg ? svg : LUDO_CARD_TEXT[card.kind] || '?'}</i>`
-    + `<span class="oval"><span class="val">${icon}</span></span>`
-    + `<span class="ludo-card-name">${info.name}</span>`
-    + `<i class="cnr br">${svg ? svg : LUDO_CARD_TEXT[card.kind] || '?'}</i>`;
-}
-// Info-only bubble. Usable cards go through their decision popups
-// instead (booster confirm, defense picker); no native prompt() left.
-function showLudoBubble(card, state) {
-  const info = state.cardInfo[card.kind];
-  const box = $('ludo-card-bubble');
-  const groupLabel = card.group === 'attack' ? 'Attack (hitam)' : card.group === 'defense' ? 'Defense (putih)' : 'Netral (ungu)';
-  box.innerHTML = `<div class="ludo-card card-${card.group} mini" aria-hidden="true">${ludoCardFace(card, info)}</div><strong>${info.name}</strong> <span class="muted">${groupLabel}</span><p>${info.desc}</p><button class="btn ghost small" id="ludo-bubble-close">Tutup</button>`;
-  box.classList.remove('hidden');
-  $('ludo-bubble-close').onclick = () => box.classList.add('hidden');
-}
-// ---------- Ludo decision popups (Sensei 2026-11-03) ----------
-// Every interactive Ludo decision is a popup, never a banner or a
-// native prompt(): attack draw (Pakai/Buang), target defense
-// (Bertahan/Terima + card picker), booster confirm + number picker.
-let ludoAttackModalKey = null;  // attack kind+attacker already prompted
-let ludoDefenseModalKey = null; // defense prompt already shown
-let ludoBoosterPromptKey = null; // move-phase booster prompt already shown
-let ludoCaptureModalKey = null; // choose-capture prompt already shown
-let ludoBurnModalKey = null; // burn notice already shown
-let ludoConfirmModalKey = null; // confirm stopper popup already shown
-let ludoModalKind = null;       // 'attack' | 'defense' | 'booster' | 'booster-prompt' | 'confirm' | null
-// Booster prompt (Sensei 2026-11-03): at move-phase entry, if the player
-// Strict booster gate (Sensei 2026-11-03): the server sets
-// boosterDecisionPending; the player MUST answer Ya/Tidak before moving.
-// The decision is sent to the server; "Ya" then opens the card picker.
-function showLudoBoosterPrompt(st, mySeat) {
-  const myHand = (st.players[mySeat] && st.players[mySeat].hand || []).filter((c) => c.group === 'neutral');
-  if (!myHand.length) return;
-  ludoModalKind = 'booster-prompt';
-  showModal('✨ Kartu Booster', '<p>Sebelum bidak dijalankan — <strong>pakai kartu booster?</strong></p>', [
-    {
-      label: 'Ya, pakai', cls: 'primary', onClick: () => {
-        send('ludo_booster_decide', { use: true });
-        ludoModalKind = null;
-        if (myHand.length === 1) { showLudoBoosterModal(myHand[0], st); return; }
-        let btns = '';
-        for (const c of myHand) {
-          btns += `<button class="btn secondary small ludo-booster-pick" data-card="${c.id}">${escapeHtml(st.cardInfo[c.kind].name)}</button>`;
-        }
-        ludoModalKind = 'booster';
-        showModal('Pilih kartu booster', `<div class="ludo-defend-list">${btns}</div>`, [
-          { label: 'Batal', cls: 'ghost', onClick: () => { ludoModalKind = null; } },
-        ], 'ludo-modal');
-        document.querySelectorAll('#modal-body .ludo-booster-pick').forEach((b) => {
-          b.onclick = () => {
-            ludoModalKind = null; hideModal();
-            const card = myHand.find((c) => c.id === b.dataset.card);
-            if (card) showLudoBoosterModal(card, st);
-          };
-        });
-      },
-    },
-    {
-      label: 'Tidak', cls: 'ghost', onClick: () => {
-        send('ludo_booster_decide', { use: false });
-        ludoModalKind = null;
-      },
-    },
-  ], 'ludo-modal');
-}
-// Draw ceremony popup (Sensei 2026-11-03): broadcast to ALL players.
-// Stage 'prompt': turn player clicks to draw; others wait.
-// Stage 'reveal': all see the card + effect; turn player closes it.
-let ludoDrawModalKey = null;
-const ludoSeenAnimEvents = new Set(); // seen animation event IDs (Sensei 2026-11-03)
-function showLudoDrawModal(ceremony, st, m, mySeat) {
-  const isTurn = st.turn === mySeat;
-  const turnNick = m.players[st.turn] ? m.players[st.turn].nickname : LUDO_COLORS[st.turn];
-  ludoModalKind = 'draw';
-  if (ceremony.stage === 'prompt') {
-    showModal('🃏 Draw Kartu',
-      isTurn
-        ? '<p>Bidakmu berhenti di block kartu! Klik tombol di bawah untuk draw 1 kartu.</p>'
-        : `<p>Menunggu <strong>${escapeHtml(turnNick)}</strong> draw kartu…</p>`,
-      isTurn ? [{ label: '🃏 Draw Kartu', cls: 'primary', onClick: () => { ludoModalKind = null; send('ludo_draw'); } }] : [],
-      'ludo-modal');
-  } else if (ceremony.stage === 'reveal' && ceremony.card) {
-    const info = st.cardInfo[ceremony.card.kind];
-    const body = `<div class="ludo-modal-card"><div class="ludo-card card-${ceremony.card.group}">${ludoCardFace(ceremony.card, info)}</div></div>`
-      + `<p><strong>${escapeHtml(info.name)}</strong></p>`
-      + `<p class="muted">${escapeHtml(info.desc)}</p>`
-      + (isTurn ? '<p>Klik Tutup untuk melanjutkan.</p>' : `<p>Menunggu <strong>${escapeHtml(turnNick)}</strong> menutup…</p>`);
-    showModal('🃏 Hasil Draw',
-      body,
-      isTurn ? [{ label: 'Tutup', cls: 'primary', onClick: () => { ludoModalKind = null; send('ludo_draw_close'); } }] : [],
-      'ludo-modal');
-  }
-}
-function showLudoChooseCaptureModal(pending, st, m) {
-  let btns = '<div class="ludo-capture-grid">';
-  for (const v of pending.victims) {
-    const color = LUDO_COLORS[v.player];
-    const nick = m.players[v.player] ? m.players[v.player].nickname : color;
-    btns += `<button class="ludo-capture-pick tok-${color}" data-player="${v.player}" data-token="${v.token}">`
-      + `<span class="ludo-capture-pawn"></span><span>${escapeHtml(nick)} #${v.token + 1}</span></button>`;
-  }
-  btns += '</div>';
-  ludoModalKind = 'chooseCapture';
-  showModal('🎯 Pilih Bidak yang Dimakan',
-    `<p>Ada ${pending.victims.length} bidak di petak ini. Pilih <strong>satu</strong> yang dipulangkan ke base:</p>${btns}`,
-    [], 'ludo-modal');
-  document.querySelectorAll('#modal-body .ludo-capture-pick').forEach((b) => {
-    b.onclick = () => {
-      ludoModalKind = null; hideModal();
-      send('ludo_choose_capture', {
-        targetPlayer: parseInt(b.dataset.player, 10),
-        targetToken: parseInt(b.dataset.token, 10),
-      });
-    };
-  });
-}
-function showLudoAttackModal(atk, st) {
-  const info = st.cardInfo[atk.kind];
-  const isRanjau = atk.kind === 'ranjau';
-  const body = `<div class="ludo-modal-card"><div class="ludo-card card-attack">${ludoCardFace({ kind: atk.kind, group: 'attack' }, info)}</div></div>`
-    + `<p><strong>${escapeHtml(info.name)}</strong></p>`
-    + `<p class="muted">${escapeHtml(info.desc)}</p>`
-    + (isRanjau
-      ? `<p>Kartu serangan <strong>wajib dipakai</strong>! Klik Pakai, lalu ketuk petak yang ditandai kuning untuk menanam ranjau.</p>`
-      : `<p>Kartu serangan <strong>wajib dipakai</strong>! Klik Pakai, lalu ketuk bidak musuh yang ditandai untuk menyerang.</p>`);
-  ludoModalKind = 'attack';
-  // Sensei 2026-11-03: no "Buang" — usable attack cards must be used.
-  // Unusable ones burn in the draw ceremony before reaching here.
-  showModal(isRanjau ? '💣 Tanam Ranjau!' : '⚔️ Kartu Serangan!', body, [
-    { label: isRanjau ? '💣 Pakai' : '⚔️ Pakai', cls: 'primary', onClick: () => { ludoModalKind = null; } },
-  ], 'ludo-modal');
-}
-function showLudoDefenseModal(dfn, st, mySeat) {
-  const atkKind = dfn.attackKind;
-  // Valid defenses per attack kind (Sensei 2026-11-03):
-  // perisai: all. teleport: all. escape: killing only (sniper/ranjau/stomp).
-  // antistep: stomp only.
-  const isValidDefense = (kind) => {
-    if (kind === 'perisai' || kind === 'teleport') return true;
-    if (kind === 'antistep') return atkKind === 'stomp';
-    if (kind === 'escape') return ['sniper', 'ranjau', 'stomp'].includes(atkKind);
-    return false;
-  };
-  const myHand = (st.players[mySeat] && st.players[mySeat].hand || []).filter((c) => c.group === 'defense' && isValidDefense(c.kind));
-  const atkInfo = st.cardInfo[atkKind];
-  const attackerName = (S.players[st.turn] && S.players[st.turn].nickname) || 'Musuh';
-  const isMine = atkKind === 'ranjau';
-  const isStomp = atkKind === 'stomp';
-  let alertText = '🛡️ <strong>Bidakmu akan diserang!</strong>';
-  if (isMine) alertText = '💥 <strong>Ranjau meledak! Bidakmu menginjak ranjau!</strong>';
-  else if (isStomp) alertText = '👣 <strong>Bidakmu akan diinjak!</strong>';
-  let body = `<p class="ludo-modal-alert">${alertText}</p>`
-    + `<p class="muted">${escapeHtml(attackerName)} menyerang dengan <strong>${escapeHtml(atkInfo.name)}</strong>: ${escapeHtml(atkInfo.desc)}</p>`;
-  if (myHand.length) {
-    body += `<p>🛡️ <strong>Bertahan</strong> dengan:</p><div class="ludo-defend-list">`;
-    for (const c of myHand) {
-      const ci = st.cardInfo[c.kind];
-      body += `<button class="btn primary small ludo-defend-pick" data-card="${c.id}">${escapeHtml(ci.name)}</button>`;
-    }
-    body += `</div>`;
-  } else {
-    body += `<p class="ludo-warn">⚠️ Kamu tidak punya kartu bertahan yang sesuai — pilihan Bertahan dinonaktifkan.</p>`
-      + `<button class="btn primary small" disabled>Bertahan</button>`;
-  }
-  ludoModalKind = 'defense';
-  showModal(isMine ? '💥 Ranjau!' : isStomp ? '👣 Diinjak!' : '🛡️ Diserang!', body, [
-    { label: 'Terima serangan', cls: 'ghost', onClick: () => { ludoModalKind = null; send('ludo_defense', { cardId: null }); } },
-  ], 'ludo-modal');
-  document.querySelectorAll('#modal-body .ludo-defend-pick').forEach((b) => {
-    b.onclick = () => { ludoModalKind = null; hideModal(); send('ludo_defense', { cardId: b.dataset.card }); };
-  });
-}
-function showLudoBoosterModal(card, st) {
-  const info = st.cardInfo[card.kind];
-  const body = `<div class="ludo-modal-card"><div class="ludo-card card-neutral">${ludoCardFace(card, info)}</div></div>`
-    + `<p><strong>${escapeHtml(info.name)}</strong></p>`
-    + `<p class="muted">${escapeHtml(info.desc)}</p>`
-    + `<p>Pakai kartu booster ini?</p>`;
-  ludoModalKind = 'booster';
-  showModal('✨ Kartu Booster', body, [
-    {
-      label: 'Ya, pakai', cls: 'primary', onClick: () => {
-        ludoModalKind = null;
-        if (card.kind === 'bebas') showLudoNumberPicker(card);
-        else send('ludo_use_neutral', { cardId: card.id });
-      },
-    },
-    { label: 'Batal', cls: 'ghost', onClick: () => { ludoModalKind = null; } },
-  ], 'ludo-modal');
-}
-function showLudoNumberPicker(card) {
-  let btns = '';
-  for (let n = 1; n <= 6; n++) btns += `<button class="btn secondary ludo-num-pick" data-n="${n}">${n}</button>`;
-  ludoModalKind = 'booster';
-  showModal('Pilih angka', `<p>Berapa langkah untuk kartu <strong>Bebas Pilih 1–6</strong>?</p><div class="ludo-num-grid">${btns}</div>`, [
-    { label: 'Batal', cls: 'ghost', onClick: () => { ludoModalKind = null; } },
-  ], 'ludo-modal');
-  document.querySelectorAll('#modal-body .ludo-num-pick').forEach((b) => {
-    b.onclick = () => { ludoModalKind = null; hideModal(); send('ludo_use_neutral', { cardId: card.id, choice: parseInt(b.dataset.n, 10) }); };
-  });
-}
-let ludoAnnounceTimer = null;
-function showLudoAnnounce(m) {
-  const el = $('ludo-announce');
-  el.textContent = m.text;
-  // Small card icon chip in front of the text (kept as textContent
-  // + a DOM node, never innerHTML, so nicknames stay unescaped).
-  if (m.cardKind && LUDO_CARD_ICON[m.cardKind]) {
-    const chip = document.createElement('span');
-    chip.className = 'ludo-announce-card';
-    chip.textContent = LUDO_CARD_ICON[m.cardKind];
-    el.prepend(chip);
-  }
-  el.className = 'ludo-announce' + (m.cardKind ? ` fx-${m.cardKind}` : '');
-  if (ludoAnnounceTimer) clearTimeout(ludoAnnounceTimer);
-  ludoAnnounceTimer = setTimeout(() => el.classList.add('hidden'), 3000);
-}
-// ---------- Ludo Tahap inti animation engine (dadu + jalan + makan) ----------
-// Tokens persist across renders; each render diffs the new snapshot
-// against the previous one and enqueues animation jobs (dice, moves,
-// captures) executed strictly in order. No new WS messages, no
-// protocol change. Pacing: step 280ms (tunable); dice 3.5s for your own
-// roll, 0.8s for others (see ludoAnimDice).
-const LUDO_STEP_MS = 280;
+// with the big symbol + card name below (same language as cardHTML
+// for UNO). Group colours live in CSS; this only supplies the face.
+// ============ Ludo client: animation system (rebuilt 2026-11-04, Sensei) ============
+// Impeccable sequencing: the server emits ordered one-shot animEvents;
+// the client plays them strictly one-by-one through a promise chain —
+// an animation always runs to completion before the next starts.
+// Token elements persist across renders so pawns glide/hop instead of
+// teleporting. Every identifier here is ludo-prefixed; nothing touches
+// chess/uno/truth variables.
+const LUDO_STEP_MS = 260;
+const LUDO_DICE_MS_MINE = 2200;
+const LUDO_DICE_MS_OTHER = 700;
 const LUDO_FRESH_THRESHOLD = 10;
 const LUDO_REDUCED_MOTION = typeof matchMedia === 'function'
   && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 let ludoPrevSnap = null;
 let ludoAnimChain = Promise.resolve();
 let ludoAnimGen = 0;
 let ludoTokenEls = {};
+let ludoDiceEls = {};
+let ludoDiceSeq = {};
+// Intro opening animation (Sensei 2026-11-05): traces each color's path
+// from base to finish before the first roll. Blocks input while playing.
+let ludoIntroPlaying = false;
+let ludoIntroPlayedFor = null;
+// Next button auto-timer (Sensei 2026-11-05): when Next becomes enabled,
+// 3s countdown. Auto-clicks if not pressed. Cleared on manual click or disable.
+let ludoNextTimer = null;
+let ludoNextCountdown = 0;
+let ludoNextWasEnabled = false;
+let ludoDiceGen = 0;
+let ludoLastAnimId = 0;
+let ludoJobsPending = 0;
+let ludoCenterNumTimer = null;
+// Tokens with a queued or running move/capture job. The stacking glide
+// must NEVER touch these — their DOM position is owned exclusively by
+// their animation job (mandatory animation, no teleport pre-emption).
+const ludoAnimTokens = new Set();
+function ludoTrackJob(key, jobFn) {
+  ludoAnimTokens.add(key);
+  ludoEnqueue(async () => {
+    try { await jobFn(); }
+    finally { ludoAnimTokens.delete(key); }
+  });
+}
+
 function ludoTokenKey(pi, ti) { return `p${pi}t${ti}`; }
 function ludoWait(ms) { return new Promise((res) => setTimeout(res, ms)); }
+let ludoQueueStuckSince = 0;
+function ludoAnimBusy() {
+  if (ludoJobsPending <= 0) return false;
+  // Watchdog: if the queue has been non-empty for >10s, assume stuck
+  // and force-reset. Prevents permanent disabled inputs.
+  if (ludoQueueStuckSince && Date.now() - ludoQueueStuckSince > 10000) {
+    ludoJobsPending = 0;
+    ludoQueueStuckSince = 0;
+    ludoAnimChain = Promise.resolve();
+    ludoRefreshInputs();
+    return false;
+  }
+  return true;
+}
+function ludoSetBusy() {
+  const board = $('ludo-board');
+  if (board) board.classList.toggle('ludo-animating', ludoAnimBusy());
+}
+// Enqueue one animation job. Jobs run strictly in order; a newer game
+// (generation bump) silently drops jobs that are now obsolete.
 function ludoEnqueue(job) {
   const gen = ludoAnimGen;
-  ludoAnimChain = ludoAnimChain.then(
-    () => { if (gen === ludoAnimGen) return job(); },
-    () => { if (gen === ludoAnimGen) return job(); },
-  );
+  ludoJobsPending++;
+  // Watchdog: track when the queue became non-empty. If jobs get stuck
+  // (orphaned by a chain reset, or a job that never resolves), force
+  // reset after 10s so the game never deadlocks with disabled inputs.
+  if (ludoJobsPending === 1) ludoQueueStuckSince = Date.now();
+  ludoSetBusy();
+  const run = async () => {
+    // FIX (Sensei 2026-11-04): decrement SELALU dilakukan, tanpa guard
+    // generasi. Guard hanya untuk skip eksekusi job basi — bukan untuk
+    // skip cleanup counter. Jika tidak, counter bisa stuck > 0 dan
+    // tombol dadu disabled permanen ("dipencet2 ga mau").
+    try { if (gen === ludoAnimGen) await job(); }
+    finally {
+      ludoJobsPending--;
+      if (ludoJobsPending <= 0) {
+        ludoJobsPending = 0; ludoQueueStuckSince = 0; ludoRefreshInputs();
+        // Effect visuals (Sensei 2026-11-11): the queue just drained,
+        // so any effect whose action finished can now show.
+        ludoSyncEffectVisuals();
+      }
+      ludoSetBusy();
+    }
+  };
+  ludoAnimChain = ludoAnimChain.then(run, run);
+}
+// Re-enable inputs after the animation queue drains. RenderLudo may have
+// disabled them while animations were playing; the state itself did not
+// change, so only the input gating is refreshed (no animation restart).
+let ludoLastM = null;
+// Next button countdown badge (Sensei 2026-11-07): the 3s auto-press
+// timer shows as a small number badge pinned to the button's top-right
+// corner — never written into the button label, so the button never
+// changes size while the timer runs. n == null hides the badge.
+function ludoNextBadge(n) {
+  const badge = $('ludo-next-timer');
+  if (!badge) return;
+  if (n == null) { badge.classList.add('hidden'); badge.textContent = ''; return; }
+  badge.textContent = String(n);
+  badge.classList.remove('hidden');
+}
+function ludoNextTimerUpdate(canNext) {
+  // Clear timer if button disabled or game not in next phase.
+  if (!canNext) {
+    if (ludoNextTimer) { clearInterval(ludoNextTimer); ludoNextTimer = null; }
+    ludoNextWasEnabled = false;
+    ludoNextBadge(null);
+    return;
+  }
+  // Just became enabled: start 3s countdown.
+  if (!ludoNextWasEnabled) {
+    ludoNextWasEnabled = true;
+    ludoNextCountdown = 3;
+    if (ludoNextTimer) clearInterval(ludoNextTimer);
+    const tick = () => {
+      const b = $('btn-ludo-next');
+      if (!b || b.disabled) {
+        clearInterval(ludoNextTimer); ludoNextTimer = null;
+        ludoNextWasEnabled = false;
+        ludoNextBadge(null);
+        return;
+      }
+      if (ludoNextCountdown <= 0) {
+        clearInterval(ludoNextTimer); ludoNextTimer = null;
+        ludoNextWasEnabled = false;
+        ludoNextBadge(null);
+        if (!b.disabled) b.click(); // auto-press
+        return;
+      }
+      ludoNextBadge(ludoNextCountdown);
+      ludoNextCountdown--;
+    };
+    tick(); // show (3) immediately
+    ludoNextTimer = setInterval(tick, 1000);
+  }
+}
+function ludoRefreshInputs() {
+  if (!ludoLastM) return;
+  const m = ludoLastM;
+  const st = m.state;
+  const board = $('ludo-board');
+  if (!board || !board.dataset.built) return;
+  const mySeat = ludoMySeat(m);
+  // AFK overlay (Sensei 2026-11-05): if the bot took over my seat after
+  // 30s idle, dim the board and offer "Ambil Alih" to reclaim it.
+  ludoRenderAfkOverlay(m, mySeat);
+  const isMyTurn = st.turn === mySeat;
+  const myPhase = st.myPhase || (isMyTurn ? st.phase : 'waiting');
+  const legal = new Set((st.legalMoves || []).map((x) => x.token));
+  const canRoll = isMyTurn && myPhase === 'roll' && !ludoAnimBusy() && !st.over && !ludoIntroPlaying;
+  for (let pi = 0; pi < 4; pi++) {
+    const btn = ludoDiceEls[pi];
+    if (!btn) continue;
+    const mine = pi === mySeat;
+    btn.classList.toggle('active', canRoll && mine);
+    btn.classList.toggle('dim', !mine || st.over);
+    btn.onclick = (mine && canRoll) ? () => send('ludo_roll') : null;
+    btn.disabled = !(mine && canRoll);
+  }
+  board.querySelectorAll('.ludo-token-wrap').forEach((wrap) => {
+    wrap.classList.remove('clickable');
+    wrap.onclick = null;
+  });
+  if (isMyTurn && myPhase === 'move' && !ludoAnimBusy() && !ludoIntroPlaying) {
+    st.players.forEach((pl, pi) => {
+      if (pi !== mySeat) return;
+      pl.tokens.forEach((t, ti) => {
+        if (!legal.has(ti)) return;
+        const el = ludoTokenEls[ludoTokenKey(pi, ti)];
+        if (el) {
+          el.classList.add('clickable');
+          el.onclick = () => send('ludo_move', { token: ti });
+        }
+      });
+    });
+  }
+  // Ludo Jahat: re-apply the attack target picker after the queue
+  // drains (this function clears all token clickables above).
+  ludoApplyAttackClickables(m, mySeat);
+  // Capture choice (Sensei 2026-11-10, fix 2): same re-apply.
+  ludoApplyCaptureClickables(m, mySeat);
+  // Next button: also refresh here (called when anim queue drains).
+  // renderLudo sets it on state updates, but if the phase changed while
+  // animations were playing, the button needs a refresh when they finish.
+  const nextBtn = $('btn-ludo-next');
+  if (nextBtn) {
+    // Ludo Jahat: a stunned turn passes with Next after the Confirm.
+    const stunOk = myPhase === 'stun' && ludoStunConfirmedSeq === st.stunSeq;
+    const canNext = isMyTurn && (myPhase === 'next' || stunOk) && !ludoAnimBusy() && !st.over && !ludoIntroPlaying;
+    nextBtn.disabled = !canNext;
+    nextBtn.classList.toggle('dim', !canNext);
+    ludoNextTimerUpdate(canNext);
+  }
 }
 function ludoSnap(st) {
   return {
-    dice: st.dice || null,
     phase: st.phase,
     turn: st.turn,
     tokens: st.players.map((pl) => pl.tokens.map((t) => t.progress)),
@@ -1986,9 +6943,7 @@ function ludoSnap(st) {
 }
 function ludoCountChanged(a, b) {
   let n = 0;
-  a.tokens.forEach((toks, pi) => {
-    toks.forEach((p, ti) => { if (b.tokens[pi][ti] !== p) n++; });
-  });
+  a.tokens.forEach((toks, pi) => toks.forEach((p, ti) => { if (b.tokens[pi][ti] !== p) n++; }));
   return n;
 }
 function ludoPlaceInstant(el, pos) {
@@ -2010,50 +6965,18 @@ function ludoCellCenter(pi, progress, ti) {
 function ludoStepPositions(pi, from, to, ti) {
   if (from === -1) return [ludoCellCenter(pi, to, ti)];
   const pts = [];
-  const dir = to > from ? 1 : -1;
-  for (let p = from + dir; dir > 0 ? p <= to : p >= to; p += dir) pts.push(ludoCellCenter(pi, p, ti));
+  for (let p = from + 1; p <= to; p++) pts.push(ludoCellCenter(pi, p, ti));
   return pts;
 }
-function ludoAbs(pi, progress) {
-  if (progress < 0 || progress > 50) return null;
-  return ([0, 13, 26, 39][pi] + progress) % 52;
-}
-function ludoBuildJobs(prev, snap) {
-  const moves = [];
-  const captures = [];
-  snap.tokens.forEach((toks, pi) => {
-    toks.forEach((to, ti) => {
-      const from = prev.tokens[pi][ti];
-      if (from === to) return;
-      if (to === -1) captures.push({ key: ludoTokenKey(pi, ti), pi, ti, from });
-      else moves.push({ key: ludoTokenKey(pi, ti), pi, ti, from, to, thump: false });
-    });
-  });
-  captures.forEach((c) => {
-    const abs = ludoAbs(c.pi, c.from);
-    if (abs === null) return;
-    const atk = moves.find((mv) => ludoAbs(mv.pi, mv.to) === abs);
-    if (atk) atk.thump = true;
-  });
-  return { moves, captures };
-}
-// Dice pacing (Sensei 2026-11-03): the 3.5s shake is drama for YOUR
-// roll; other players' rolls get a quick 0.8s shake. The old code shook
-// 3.5s for EVERY roll while the server paces bots at 800ms/action, so
-// the animation queue piled up and the dice looked stuck spinning.
-// A newer roll supersedes an older dice job mid-flight (ludoDiceGen).
-const LUDO_DICE_MS_MINE = 3500;
-const LUDO_DICE_MS_OTHER = 800;
-let ludoDiceGen = 0; // bumped only by fresh-path reset: kills a running shake
-const ludoDiceEls = {}; // yard dice buttons by player index (Sensei 2026-11-03)
-const ludoDiceSeq = {}; // per-player roll sequence; a queued shake skips if obsolete
-let ludoDiceAnimating = false; // true while a dice shake runs; popups wait (Sensei 2026-11-03)
+// Dice shake: rapid in-place vibration while faces flicker, then settle
+// on the final face. Once started it runs to completion; only a
+// fresh-game reset may kill it mid-flight. Own roll gets the long
+// dramatic shake, others get a quick one so the queue never piles up.
 async function ludoAnimDice(pi, face, ms) {
   const btn = ludoDiceEls[pi];
   const img = btn && btn.querySelector('img');
   if (!img) return;
   const genAtStart = ludoDiceGen;
-  ludoDiceAnimating = true;
   const finish = (final) => {
     if (btn) {
       btn.classList.remove('shaking');
@@ -2064,10 +6987,6 @@ async function ludoAnimDice(pi, face, ms) {
   if (LUDO_REDUCED_MOTION) {
     finish(true);
   } else {
-    // Foony-style: rapid in-place vibration while faces flicker,
-    // then settle on the final face. Once started, runs to completion;
-    // only a fresh-path reset (ludoDiceGen bump) may kill it mid-flight.
-    // A newer roll never kills a running shake (Sensei 2026-11-03).
     if (btn) btn.classList.add('shaking');
     const frames = Math.max(3, Math.round(ms / 150));
     for (let i = 0; i < frames; i++) {
@@ -2078,30 +6997,28 @@ async function ludoAnimDice(pi, face, ms) {
     finish(true);
   }
   img.alt = `Dadu ${face}`;
-  ludoDiceAnimating = false;
-  // Show the big result number at board center, then release queued popups.
   ludoShowCenterNumber(face);
-  ludoFlushPopupQueue();
 }
-// Center result number: big digit at the board center after a roll.
+// Big result number at the board center (Sensei 2026-11-04): visible to
+// every player after each roll.
 function ludoShowCenterNumber(face) {
   const el = $('ludo-center-number');
   if (!el) return;
   el.textContent = face;
   el.classList.remove('hidden');
+  el.classList.remove('pop');
+  void el.offsetWidth;
+  el.classList.add('pop');
   clearTimeout(ludoCenterNumTimer);
   ludoCenterNumTimer = setTimeout(() => el.classList.add('hidden'), 2500);
 }
-let ludoCenterNumTimer = null;
-// Popup queue flush: after a dice animation, re-run render so deferred
-// popups (keys unset during the animation) finally appear.
-function ludoFlushPopupQueue() {
-  if (ludoLastM) renderLudo(ludoLastM);
-}
-async function ludoAnimMove(key, pi, ti, from, to, finalPos, thump) {
+// Pawn walk: hop square by square from `from` to `to`. Exit (from -1)
+// gets a pop; reaching home (to 56) gets a celebration bounce.
+async function ludoAnimMove(key, pi, ti, from, to, finalPos) {
   const el = ludoTokenEls[key];
   if (!el) return;
   if (LUDO_REDUCED_MOTION) { ludoPlaceInstant(el, finalPos); return; }
+  if (from === -1) el.classList.add('popping');
   const steps = ludoStepPositions(pi, from, to, ti);
   for (let i = 0; i < steps.length; i++) {
     const p = i === steps.length - 1 ? finalPos : steps[i];
@@ -2110,13 +7027,14 @@ async function ludoAnimMove(key, pi, ti, from, to, finalPos, thump) {
     ludoHopOnce(el);
     await ludoWait(LUDO_STEP_MS);
   }
-  el.classList.remove('hopping');
-  if (thump) {
-    el.classList.add('thump');
-    await ludoWait(300);
-    el.classList.remove('thump');
+  el.classList.remove('hopping', 'popping');
+  if (to === 56) {
+    el.classList.add('homing');
+    await ludoWait(500);
+    el.classList.remove('homing');
   }
 }
+// Capture: victim flashes, then flies home to its base slot.
 async function ludoAnimCapture(key, pi, ti) {
   const el = ludoTokenEls[key];
   if (!el) return;
@@ -2128,71 +7046,1090 @@ async function ludoAnimCapture(key, pi, ti) {
   el.classList.remove('captured');
   ludoPlaceInstant(el, home);
 }
-let ludoLastM = null; // last match object, for popup re-render after dice anim
+// Yard geometry (percent of board): red TL, green TR, yellow BR, blue BL.
+const LUDO_YARD_RECT = {
+  red: { left: 0, top: 0 }, green: { left: 60, top: 0 },
+  yellow: { left: 60, top: 60 }, blue: { left: 0, top: 60 },
+};
+const LUDO_YARD_DICE_POS = [
+  { left: 20, top: 20 }, { left: 80, top: 20 },
+  { left: 80, top: 80 }, { left: 20, top: 80 },
+];
+// Sets the turn ring around the given player's yard (position only).
+// Called from the animation queue for 'turn' events (mandatory ordering),
+// or immediately on fresh reset / game over.
+// FIX (2026-11-04): must be top-level — was accidentally nested inside
+// ludoBuildBoard, causing ReferenceError in renderLudo.
+function ludoSetTurnRing(pi) {
+  const ring = $('ludo-turn-ring');
+  if (!ring) return;
+  const rect = LUDO_YARD_RECT[LUDO_COLORS[pi]];
+  if (!rect) return;
+  ring.style.display = '';
+  ring.style.left = `${rect.left}%`;
+  ring.style.top = `${rect.top}%`;
+}
+// ---------- Ludo Jahat (Sensei 2026-11-09, Part 4) ----------
+// Attack blocks, projectiles, hit effects and status overlays. Every
+// visual is a real image asset (SVG / WebP sprite) — never a CSS shape
+// or emoji as the effect itself.
+const LUDO_ATTACK_TILES = [
+  { track: 4, kind: 'fire', src: '/assets/ludo-attacks/tile-fire.svg' },
+  { track: 17, kind: 'poison', src: '/assets/ludo-attacks/tile-poison.svg' },
+  { track: 30, kind: 'bolt', src: '/assets/ludo-attacks/tile-bolt.svg' },
+  { track: 43, kind: 'ice', src: '/assets/ludo-attacks/tile-ice.svg' },
+];
+const LUDO_ATTACK_PROJECTILES = {
+  fire: '/assets/ludo-attacks/proj-fireball.svg',
+  ice: '/assets/ludo-attacks/proj-ice-pillar.svg',
+  poison: '/assets/ludo-attacks/proj-poison.svg',
+};
+// Attack labels (Sensei 2026-11-10): "Name — Archetype", shown in the
+// attack trigger status (the caster's target picker) + defense modal.
+const LUDO_ATTACK_NAMES = { fire: '🔥 Api — Knockback', ice: '❄️ Es — Petrified', poison: '☠️ Racun — Debuff', bolt: '⚡ Petir — Disabler' };
+const LUDO_COLOR_ID = { red: 'merah', green: 'hijau', yellow: 'kuning', blue: 'biru' };
+// ---------- Ludo cards (Sensei 2026-11-10, staging only) ----------
+// Client side only: rendering + modals. Deck, hands and prompts are
+// server-owned; the snapshot shape is state.cards (see docs/ludo-cards-plan.md §5.2).
+const LUDO_CARD_INFO = {
+  'anti-bakar': { name: 'Anti-Bakar', effect: 'Batalkan efek serangan Api.' },
+  'anti-beku': { name: 'Anti-Beku', effect: 'Batalkan efek serangan Es.' },
+  'anti-racun': { name: 'Anti-Racun', effect: 'Batalkan efek serangan Racun.' },
+  'anti-petir': { name: 'Anti-Petir', effect: 'Null-kan stun Petir. Pemain lain tanpa kartu tetap kena.' },
+  'absolute-defense': { name: 'Absolute Defense', effect: 'Batalkan SEMUA efek serangan.' },
+  'anti-step': { name: 'Anti-Step', effect: 'Bidak lain tidak bisa menginjak bidakmu.' },
+  'booster-x2': { name: 'Booster ×2', effect: 'Kocok dadu lagi, hasil ×2 di putaran berikut. Dapat 6 tidak trigger bonus roll.' },
+  shield: { name: 'Shield', effect: 'Kebal serangan target. (Tidak berlaku untuk Petir & Racun.) Hilang: diserang 1× / gerak 3×.' },
+};
+const LUDO_CARD_ATTACK_NAMES = { fire: '🔥 Api — Knockback', ice: '❄️ Es — Petrified', poison: '☠️ Racun — Debuff', bolt: '⚡ Petir — Disabler', step: 'Injakan 👣' };
+let ludoLastShuffleSeq = -1; // last shuffleSeq seen (deck animates on increase)
+let ludoCardRevealShown = null; // card id in the open reveal modal, if any
+let ludoCardDefenseSeq = null; // attack|options key of the shown defense prompt
+let ludoCardModalKind = null; // 'reveal' | 'discard' | 'defense' | 'detail'
+// Kartu panel HTML: 3 hand slots + divider + deck, no remaining count.
+// Pure (string in, string out) so it can be smoke-tested without a DOM.
+function renderLudoCards(cards) {
+  const hand = (cards && Array.isArray(cards.hand)) ? cards.hand : [];
+  let html = '<div class="ludo-card-row">';
+  for (let i = 0; i < 3; i++) {
+    const id = hand[i];
+    if (id && LUDO_CARD_INFO[id]) {
+      html += `<button type="button" class="ludo-card-slot" onclick="ludoShowHandCard('${id}')" aria-label="Kartu ${escapeHtml(LUDO_CARD_INFO[id].name)}"><img src="/assets/ludo-cards/${id}.svg" alt="${escapeHtml(LUDO_CARD_INFO[id].name)}"></button>`;
+    } else {
+      html += '<div class="ludo-card-slot empty" aria-hidden="true"></div>';
+    }
+  }
+  const ready = !!(cards && cards.deckReady);
+  html += '<div class="ludo-card-divider" aria-hidden="true"></div>'
+    + '<div class="ludo-deck-wrap"><button type="button" id="ludo-deck" class="ludo-deck'
+    + (ready ? ' ready' : '') + '"'
+    + (ready ? ' onclick="ludoCardDraw()"' : ' disabled')
+    + ' aria-label="Deck kartu"><span class="ludo-deck-under"></span>'
+    + '<span class="ludo-deck-face">🃏</span>'
+    + (ready ? '<span class="ludo-draw-badge">DRAW!</span>' : '')
+    + '</button><div class="ludo-deck-label">DECK</div></div>'
+    + '<div class="ludo-card-hint">Maks 3 kartu.<br>Ketuk kartu<br>untuk detail.</div></div>';
+  return html;
+}
+function ludoCardDraw() {
+  const cards = ludoLastM && ludoLastM.state && ludoLastM.state.cards;
+  if (!cards || !cards.deckReady || cards.pendingReveal) return;
+  send('ludo_card_draw', {});
+}
+function ludoCardImg(id, cls) {
+  return `<img class="${cls}" src="/assets/ludo-cards/${id}.svg" alt="${escapeHtml(LUDO_CARD_INFO[id].name)}">`;
+}
+function ludoShowCardModal(html, kind) {
+  const ov = $('ludo-card-modal');
+  const box = $('ludo-card-modal-box');
+  if (!ov || !box) return;
+  box.innerHTML = html;
+  ov.classList.remove('hidden');
+  ludoCardModalKind = kind;
+}
+function ludoHideCardModal(kind) {
+  if (kind && ludoCardModalKind !== kind) return;
+  const ov = $('ludo-card-modal');
+  if (ov) ov.classList.add('hidden');
+  ludoCardModalKind = null;
+}
+function ludoShowReveal(card) {
+  if (!card || !LUDO_CARD_INFO[card]) return;
+  if (ludoCardRevealShown === card) return; // re-render safe, never re-show
+  ludoCardRevealShown = card;
+  const info = LUDO_CARD_INFO[card];
+  let actions = '';
+  if (card === 'booster-x2') {
+    actions = '<button type="button" class="btn ludo-use" data-act="use">🎲 Kocok dadu lagi (hasil ×2)</button>';
+  } else if (card === 'shield') {
+    actions = '<button type="button" class="btn ludo-use" data-act="use">Pasang Shield</button>';
+  } else {
+    actions = '<button type="button" class="btn ludo-save" data-act="save">💾 Simpan ke tangan</button>'
+      + '<button type="button" class="btn ghost" data-act="return">↩️ Kembalikan ke deck</button>';
+  }
+  ludoShowCardModal('<div class="ludo-card-priv">🔒 Hanya kamu yang melihat kartu ini</div>'
+    + ludoCardImg(card, 'ludo-reveal-img')
+    + `<h2 class="ludo-card-title">Kamu dapat kartu ${escapeHtml(info.name)}!</h2>`
+    + `<p class="ludo-card-text">${escapeHtml(info.effect)}</p>`
+    + (card === 'booster-x2' ? '<p class="ludo-card-text"><strong>Booster wajib langsung dipakai!</strong></p>' : '')
+    + actions, 'reveal');
+  const box = $('ludo-card-modal-box');
+  const useBtn = box.querySelector('[data-act="use"]');
+  if (useBtn) useBtn.onclick = () => { send('ludo_card_use', { card }); ludoHideCardModal('reveal'); };
+  const saveBtn = box.querySelector('[data-act="save"]');
+  if (saveBtn) saveBtn.onclick = () => {
+    const hand = (ludoLastM && ludoLastM.state && ludoLastM.state.cards && ludoLastM.state.cards.hand) || [];
+    if (hand.length >= 3) ludoShowDiscard(hand, card);
+    else { send('ludo_card_save', {}); ludoHideCardModal('reveal'); }
+  };
+  const retBtn = box.querySelector('[data-act="return"]');
+  if (retBtn) retBtn.onclick = () => { send('ludo_card_return', {}); ludoHideCardModal('reveal'); };
+}
+function ludoShowDiscard(hand, revealed) {
+  const cards = [...hand, revealed].filter((id) => LUDO_CARD_INFO[id]);
+  let minis = '';
+  for (const id of cards) {
+    minis += `<button type="button" class="ludo-disc" data-card="${id}">`
+      + (id === revealed ? '<span class="baru">BARU</span>' : '')
+      + ludoCardImg(id, 'ludo-disc-img') + '</button>';
+  }
+  ludoShowCardModal('<h2 class="ludo-card-title">🗑️ Tangan penuh (3/3)!</h2>'
+    + '<p class="ludo-card-text">Pilih <strong>1 kartu</strong> untuk dikembalikan ke deck. Deck langsung di-shuffle.</p>'
+    + `<div class="ludo-disc-row">${minis}</div>`
+    + '<p class="ludo-card-text small">Ketuk salah satu kartu di atas untuk membuangnya.</p>', 'discard');
+  const box = $('ludo-card-modal-box');
+  let sent = false;
+  box.querySelectorAll('.ludo-disc').forEach((b) => {
+    b.onclick = () => {
+      if (sent) return;
+      sent = true;
+      send('ludo_card_discard', { card: b.dataset.card });
+      ludoHideCardModal('discard');
+    };
+  });
+}
+function ludoShowDefense(attack, options, timeoutMs) {
+  const secs = Math.max(1, Math.round((timeoutMs || 7000) / 1000));
+  const name = LUDO_CARD_ATTACK_NAMES[attack] || attack;
+  let picks = '';
+  for (const id of options) {
+    if (!LUDO_CARD_INFO[id]) continue;
+    picks += `<div class="ludo-pick">${ludoCardImg(id, 'ludo-pick-img')}`
+      + `<button type="button" class="btn ${id === 'absolute-defense' ? 'ludo-gold' : 'ludo-use'}" data-card="${id}">🛡️ Pakai ${escapeHtml(LUDO_CARD_INFO[id].name)}</button></div>`;
+  }
+  ludoShowCardModal(`<h2 class="ludo-card-title">Kamu diserang ${escapeHtml(name)}!</h2>`
+    + `<p class="ludo-card-text">Kamu punya <strong>${options.length} kartu</strong> yang bisa menangkisnya — pilih satu, atau biarkan kena.</p>`
+    + `<div class="ludo-countbar"><i style="animation-duration:${secs}s"></i></div>`
+    + `<div class="ludo-duel">${picks}</div>`
+    + `<button type="button" class="btn ghost" data-act="let">Biarkan kena (${secs} detik)</button>`, 'defense');
+  const box = $('ludo-card-modal-box');
+  let answered = false;
+  const answer = (use) => {
+    if (answered) return; // exactly one defense answer per prompt
+    answered = true;
+    send('ludo_card_defense', { use });
+    ludoHideCardModal('defense');
+  };
+  box.querySelectorAll('[data-card]').forEach((b) => { b.onclick = () => answer(b.dataset.card); });
+  const letBtn = box.querySelector('[data-act="let"]');
+  if (letBtn) letBtn.onclick = () => answer(null);
+}
+function ludoShowHandCard(id) {
+  if (!LUDO_CARD_INFO[id]) return;
+  const info = LUDO_CARD_INFO[id];
+  ludoShowCardModal(ludoCardImg(id, 'ludo-reveal-img')
+    + `<h2 class="ludo-card-title">${escapeHtml(info.name)}</h2>`
+    + `<p class="ludo-card-text">${escapeHtml(info.effect)}</p>`
+    + '<button type="button" class="btn ghost" data-act="close">Tutup</button>', 'detail');
+  const box = $('ludo-card-modal-box');
+  const b = box.querySelector('[data-act="close"]');
+  if (b) b.onclick = () => ludoHideCardModal('detail');
+}
+// Sync the card modals from the snapshot: reveal / defense appear when
+// the server says so, and close when the snapshot no longer carries them.
+function ludoSyncCardModals(st, mySeat) {
+  const cards = st.cards || null;
+  const revealed = cards && cards.pendingReveal ? cards.pendingReveal.card : null;
+  if (revealed) ludoShowReveal(revealed);
+  else if (ludoCardRevealShown) {
+    ludoCardRevealShown = null;
+    ludoHideCardModal('reveal');
+    ludoHideCardModal('discard');
+  }
+  const pd = cards && cards.pendingDefense;
+  const mine = pd && pd.victims && pd.victims[mySeat];
+  const options = mine && Array.isArray(mine.options)
+    ? mine.options.filter((id) => LUDO_CARD_INFO[id]) : [];
+  const key = pd && options.length ? `${pd.attack}|${options.join(',')}` : null;
+  if (key && key !== ludoCardDefenseSeq) {
+    ludoCardDefenseSeq = key;
+    ludoShowDefense(pd.attack, options, pd.timeoutMs);
+  } else if (!key) {
+    ludoCardDefenseSeq = null;
+    ludoHideCardModal('defense');
+  }
+}
+// Relocated Info rows: mode + playtime + effect status, under the
+// status line. The ludo-playtime id is kept so the 500ms ticker still works.
+// Burning + chill (Sensei 2026-11-11): per-token counters, mirroring
+// st.effects.frozen. Tim Server sends them under st.effects; a
+// top-level st.burning / st.chill is accepted as a fallback.
+function ludoEffectRows(st, key) {
+  if (st.effects && Array.isArray(st.effects[key])) return st.effects[key];
+  if (Array.isArray(st[key])) return st[key];
+  return [];
+}
+function ludoTokenEffect(st, key, pi, ti) {
+  const row = ludoEffectRows(st, key)[pi];
+  return (row && row[ti]) || 0;
+}
+function ludoEffectsHTML(st, m, playMs) {
+  const eff = st.effects || { frozen: [], poisoned: [], stunned: [], boltLuck: [] };
+  // BUG (Sensei 2026-11-10, B4): the labels and values ran together
+  // ("Modevs Komputer", "Waktu00:13") — every label now carries its
+  // own ": " separator, like the results panel ("Waktu bermain: …").
+  let html = `<span>Mode: ${m.players.some((p) => p.isBot) ? 'vs Komputer' : 'Multiplayer'}</span> · ⏱ Waktu: <strong id="ludo-playtime">${fmtPlayTime(playMs)}</strong>`;
+  for (let pi = 0; pi < 4; pi++) {
+    const epl = ludoPlayerBySeat(m, pi);
+    if (!epl) continue;
+    if (eff.poisoned[pi] > 0) {
+      // Rework (Sensei 2026-11-10): every debuffed seat shows -20%;
+      // the picked target additionally shows the halved dice (÷2).
+      // Icon split (Sensei 2026-11-10): target keeps the skull (full
+      // poison), splash seats show a droplet (cipratan, -20% only).
+      const halv = eff.poisonHalved && eff.poisonHalved[pi] > 0;
+      html += halv
+        ? ` · <span class="ludo-effect-badge">☠️ ${escapeHtml(epl.nickname)} diracun ÷2, −20% (${eff.poisoned[pi]})</span>`
+        : ` · <span class="ludo-effect-badge">💧 ${escapeHtml(epl.nickname)} kena cipratan −20% (${eff.poisoned[pi]})</span>`;
+    }
+    if (eff.stunned[pi]) html += ` · <span class="ludo-effect-badge">⚡ ${escapeHtml(epl.nickname)} stun (${eff.stunned[pi]})</span>`;
+    if (eff.boltLuck && eff.boltLuck[pi] > 0) html += ` · <span class="ludo-effect-badge">⚡ ${escapeHtml(epl.nickname)} hoki +${((st.effectTurns && st.effectTurns.boltLuckBonusPct) || 10)}% (${eff.boltLuck[pi]})</span>`;
+    (eff.frozen[pi] || []).forEach((n, ti) => {
+      if (n > 0) html += ` · <span class="ludo-effect-badge">❄️ ${escapeHtml(epl.nickname)} #${ti + 1} beku (${n})</span>`;
+    });
+    // Burning (Sensei 2026-11-11): a pawn sent home by fire burns in
+    // base for 2 turns and cannot exit on a 6.
+    (eff.burning && eff.burning[pi] ? eff.burning[pi] : []).forEach((n, ti) => {
+      if (n > 0) html += ` · <span class="ludo-effect-badge">🔥 ${escapeHtml(epl.nickname)} #${ti + 1} terbakar (${n})</span>`;
+    });
+    // Chill (Sensei 2026-11-11): the 2 neighbours of an ice target
+    // catch a 2-turn freeze — same lock as frozen, different look.
+    (eff.chill && eff.chill[pi] ? eff.chill[pi] : []).forEach((n, ti) => {
+      if (n > 0) html += ` · <span class="ludo-effect-badge">❄️ ${escapeHtml(epl.nickname)} #${ti + 1} chill (${n})</span>`;
+    });
+  }
+  return html;
+}
+// Avatar-corner status icons (Sensei 2026-11-10, fix 6): each icon is
+// wrapped in a fixed 18px box with a small remaining-turn number
+// overlaid on its corner — an overlay, never a layout change, so the
+// yard slot never resizes when the number ticks down. Bolt luck has
+// no icon (its count already shows in the info line), so only poison
+// and stun render here. Poison splits by target: the picked target
+// keeps the skull, splash seats get the dark-purple bubble icon
+// (Sensei 2026-11-10). Pure (string in, string out) for testing.
+function ludoStatusBadgesHTML(pi, effects) {
+  if (!effects) return '';
+  const badges = [];
+  if (effects.poisoned && effects.poisoned[pi] > 0) {
+    // Missing poisonHalved (old snapshots) reads as splash, never target.
+    const halv = effects.poisonHalved && effects.poisonHalved[pi] > 0;
+    const icon = halv ? 'icon-poison-status.svg' : 'icon-splash-status.svg';
+    const cls = halv ? 'badge-poison' : 'badge-splash';
+    const alt = halv ? 'Racun' : 'Cipratan';
+    badges.push(`<span class="ludo-status-badge-wrap"><img class="ludo-status-badge ${cls}" src="/assets/ludo-attacks/${icon}" alt="${alt}"><span class="ludo-status-num">${effects.poisoned[pi]}</span></span>`);
+  }
+  if (effects.stunned && effects.stunned[pi] > 0) {
+    badges.push(`<span class="ludo-status-badge-wrap"><img class="ludo-status-badge badge-bolt" src="/assets/ludo-attacks/icon-bolt-status.svg" alt="Stun"><span class="ludo-status-num">${effects.stunned[pi]}</span></span>`);
+  }
+  // Burning + chill (Sensei 2026-11-11): per-token badges, one per
+  // affected pawn — same fixed 18px wrap, so the yard slot never
+  // resizes when the number ticks down.
+  (effects.burning && effects.burning[pi] ? effects.burning[pi] : []).forEach((n) => {
+    if (n > 0) badges.push(`<span class="ludo-status-badge-wrap"><img class="ludo-status-badge badge-burning" src="/assets/ludo-attacks/icon-burning-status.svg" alt="Terbakar"><span class="ludo-status-num">${n}</span></span>`);
+  });
+  (effects.chill && effects.chill[pi] ? effects.chill[pi] : []).forEach((n) => {
+    if (n > 0) badges.push(`<span class="ludo-status-badge-wrap"><img class="ludo-status-badge badge-chill" src="/assets/ludo-attacks/icon-chill-status.svg" alt="Chill"><span class="ludo-status-num">${n}</span></span>`);
+  });
+  return badges.length ? `<span class="ludo-status-badges">${badges.join('')}</span>` : '';
+}
+// Effect-visual sequencing (Sensei 2026-11-11): an effect visual must
+// not appear before its action finishes. The animation queue is the
+// sequencer — a NEW effect (absent in the last synced state) stays
+// hidden while the queue is busy, and appears when the queue drains.
+// Effects that were already showing stay; effects that ended hide at
+// once. ludoShownEffects mirrors what the visuals currently show.
+let ludoShownEffects = {
+  stunned: [0, 0, 0, 0], poisoned: [0, 0, 0, 0], poisonHalved: [0, 0, 0, 0],
+  frozen: [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+  // Burning + chill (Sensei 2026-11-11): per-token, like frozen.
+  burning: [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+  chill: [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+};
+// Sequenced effect state: a copy of the attack effects with fresh
+// effects hidden while the animation queue is busy (their action
+// hasn't finished). Records what is shown, so a later render keeps
+// showing it. Used by the status badges; the stun and ice overlays
+// use the same rule inline.
+function ludoSequencedEffects(effects) {
+  if (!effects) return effects;
+  const out = { poisoned: [], poisonHalved: [], stunned: [] };
+  for (const key of ['poisoned', 'poisonHalved', 'stunned']) {
+    const arr = effects[key] || [0, 0, 0, 0];
+    out[key] = arr.map((v, i) => {
+      const prev = (ludoShownEffects[key] && ludoShownEffects[key][i]) || 0;
+      const vis = v > 0 && (prev > 0 || !ludoAnimBusy());
+      ludoShownEffects[key][i] = vis ? v : 0;
+      return vis ? v : 0;
+    });
+  }
+  // Burning + chill (Sensei 2026-11-11): per-token, sequenced exactly
+  // like frozen — a fresh effect stays hidden while the attack
+  // animation is still playing. Absent keys (old snapshots) stay
+  // absent and never crash the sequencer.
+  for (const key of ['burning', 'chill']) {
+    const arr = effects[key];
+    const shown = ludoShownEffects[key];
+    if (!arr || !shown) continue;
+    out[key] = arr.map((row, pi) => (row || [0, 0, 0, 0]).map((v, ti) => {
+      const prev = (shown[pi] && shown[pi][ti]) || 0;
+      const vis = v > 0 && (prev > 0 || !ludoAnimBusy());
+      shown[pi][ti] = vis ? v : 0;
+      return vis ? v : 0;
+    }));
+  }
+  return out;
+}
+// Stun yard overlay sync (Sensei 2026-11-11): show the kesetrum overlay
+// on a stunned seat's yard, tremble its pawns + yard slot. Called from
+// renderLudo on every state — the overlay follows live stun state, and
+// reduced-motion clients never see it. Sequenced: a fresh stun stays
+// hidden while the bolt animation is still playing.
+function ludoSyncStunOverlays(st) {
+  const board = $('ludo-board');
+  if (!board || !st.effects) return;
+  for (let pi = 0; pi < 4; pi++) {
+    const cur = (st.effects.stunned && st.effects.stunned[pi]) || 0;
+    const prev = (ludoShownEffects.stunned && ludoShownEffects.stunned[pi]) || 0;
+    const show = cur > 0 && (prev > 0 || !ludoAnimBusy()) && !LUDO_REDUCED_MOTION;
+    ludoShownEffects.stunned[pi] = show ? cur : 0;
+    const ov = board.querySelector(`.ludo-stun-yard[data-seat="${pi}"]`);
+    if (ov) ov.classList.toggle('hidden', !show);
+    for (let ti = 0; ti < 4; ti++) {
+      const el = ludoTokenEls[ludoTokenKey(pi, ti)];
+      if (el) el.classList.toggle('stun-shake', show);
+    }
+    const slot = board.querySelector(`.ludo-base-name[data-color="${LUDO_COLORS[pi]}"]`);
+    if (slot) slot.classList.toggle('stun-shake', show);
+  }
+}
+// Re-sync the sequenced effect visuals from the last state, now that
+// the animation queue is idle (their actions have finished). Called
+// when the queue drains — the visuals appear the moment the action
+// ends, without waiting for the next state update.
+function ludoSyncEffectVisuals() {
+  if (!ludoLastM) return;
+  const st = ludoLastM.state;
+  ludoSyncStunOverlays(st);
+  const board = $('ludo-board');
+  if (!board || !st.effects) return;
+  Object.keys(ludoTokenEls).forEach((k) => {
+    const km = /^p(\d+)t(\d+)$/.exec(k);
+    if (!km) return;
+    const pi = Number(km[1]);
+    const ti = Number(km[2]);
+    const el = ludoTokenEls[k];
+    if (!el) return;
+    const frozenN = (st.effects.frozen[pi] && st.effects.frozen[pi][ti]) || 0;
+    const frozenPrev = (ludoShownEffects.frozen[pi] && ludoShownEffects.frozen[pi][ti]) || 0;
+    const frozenShow = frozenN > 0 && (frozenPrev > 0 || !ludoAnimBusy());
+    ludoShownEffects.frozen[pi][ti] = frozenShow ? frozenN : 0;
+    ludoRenderIce(el, frozenShow ? frozenN : 0);
+    // Burning + chill (Sensei 2026-11-11): same sequencer rule as
+    // frozen — a fresh effect stays hidden while the attack animation
+    // is still playing, and appears when the queue drains.
+    const burnN = ludoTokenEffect(st, 'burning', pi, ti);
+    const burnPrev = (ludoShownEffects.burning[pi] && ludoShownEffects.burning[pi][ti]) || 0;
+    const burnShow = burnN > 0 && (burnPrev > 0 || !ludoAnimBusy());
+    ludoShownEffects.burning[pi][ti] = burnShow ? burnN : 0;
+    ludoRenderBurning(el, burnShow ? burnN : 0);
+    const chillN = ludoTokenEffect(st, 'chill', pi, ti);
+    const chillPrev = (ludoShownEffects.chill[pi] && ludoShownEffects.chill[pi][ti]) || 0;
+    const chillShow = chillN > 0 && (chillPrev > 0 || !ludoAnimBusy());
+    ludoShownEffects.chill[pi][ti] = chillShow ? chillN : 0;
+    ludoRenderChill(el, chillShow ? chillN : 0);
+    el.classList.toggle('chill-shiver', chillShow);
+  });
+  const seqEff = ludoSequencedEffects(st.effects);
+  board.querySelectorAll('.ludo-base-name').forEach((el) => {
+    const pi = LUDO_COLORS.indexOf(el.dataset.color);
+    const slot = el.querySelector('.player-slot');
+    if (!slot) return;
+    slot.querySelectorAll('.ludo-status-badges').forEach((b) => b.remove());
+    const pl = ludoPlayerBySeat(ludoLastM, pi);
+    if (pl) {
+      const badgesHTML = ludoStatusBadgesHTML(pi, seqEff);
+      if (badgesHTML) slot.insertAdjacentHTML('beforeend', badgesHTML);
+    }
+  });
+}
+// Shield bubble on the pawn wrap: transparent circle + moves-left badge.
+function ludoRenderShield(wrap, n) {
+  let bubble = wrap.querySelector('.ludo-shield-bubble');
+  if (!n || n <= 0) { if (bubble) bubble.remove(); return; }
+  if (!bubble) {
+    bubble = document.createElement('span');
+    bubble.className = 'ludo-shield-bubble';
+    bubble.innerHTML = '<span class="ludo-shield-count"></span>';
+    wrap.appendChild(bubble);
+  }
+  const count = bubble.querySelector('.ludo-shield-count');
+  if (count) count.textContent = String(n);
+}
+let ludoStunConfirmedSeq = -1; // stunSeq the player confirmed
+let ludoQuakeAttackSeq = -1; // attack seq the warning quake fired for
+let ludoIceSvgText = null; // cached fx-ice-block.svg source (inline)
+let ludoIceSvgPromise = null;
+
+function ludoCellPos(r, c) { return { left: (c + 0.5) / 15 * 100, top: (r + 0.5) / 15 * 100 }; }
+function ludoTrackPos(track) {
+  const [r, c] = LUDO_PATH[track];
+  return ludoCellPos(r, c);
+}
+// Pure + testable: the rotation (deg) a right-facing projectile needs
+// to fly from `from` to `to` (board % coords).
+function ludoAttackAngle(from, to) {
+  return Math.atan2(to.top - from.top, to.left - from.left) * 180 / Math.PI;
+}
+function ludoPlaceFx(el, pos) {
+  el.style.left = `${pos.left}%`;
+  el.style.top = `${pos.top}%`;
+}
+// Projectile flight (fire/ice/poison): an <img> glides from the red
+// block to its target, rotated to face the flight direction. The
+// projectile art faces right (0 deg), so no flip is ever needed.
+async function ludoAnimProjectile(kind, from, to) {
+  const board = $('ludo-board');
+  if (!board) return;
+  if (LUDO_REDUCED_MOTION) return;
+  const img = document.createElement('img');
+  img.className = 'ludo-projectile';
+  img.src = LUDO_ATTACK_PROJECTILES[kind];
+  img.alt = '';
+  img.draggable = false;
+  ludoPlaceFx(img, from);
+  img.style.transform = `translate(-50%,-50%) rotate(${ludoAttackAngle(from, to)}deg)`;
+  board.appendChild(img);
+  void img.offsetWidth; // force reflow so the transition starts from `from`
+  img.style.left = `${to.left}%`;
+  img.style.top = `${to.top}%`;
+  await ludoWait(600);
+  img.remove();
+}
+// Sprite-strip hit effects: the explosion (16 frames, ~640ms) and the
+// freeze (8 frames, ice rising bottom-to-top, ~480ms). The strip is
+// stepped frame-by-frame in JS (background-position i/(n-1)) — exact,
+// no CSS-steps rounding.
+async function ludoAnimSpriteFx(cls, pos, ms, frames) {
+  const board = $('ludo-board');
+  if (!board) return;
+  if (LUDO_REDUCED_MOTION) return;
+  const el = document.createElement('div');
+  el.className = cls;
+  ludoPlaceFx(el, pos);
+  board.appendChild(el);
+  for (let i = 0; i < frames; i++) {
+    el.style.backgroundPosition = `0 ${(i / (frames - 1)) * 100}%`;
+    // eslint-disable-next-line no-await-in-loop
+    await ludoWait(ms / frames);
+  }
+  el.remove();
+}
+// Bolt flash over a yard (fx-bolt.svg, flicker via CSS).
+async function ludoAnimBoltFx(pos) {
+  const board = $('ludo-board');
+  if (!board) return;
+  if (LUDO_REDUCED_MOTION) return;
+  const el = document.createElement('div');
+  el.className = 'ludo-bolt-fx';
+  ludoPlaceFx(el, pos);
+  board.appendChild(el);
+  await ludoWait(600);
+  el.remove();
+}
+// Board quake (Sensei 2026-11-11, versi konsep): radial offset of one
+// board cell from a list of epicentres (grid coords, fractions allowed
+// for yard centres). Near the epicentre the jump is biggest (~9px),
+// far cells still move (>= 3px) so the whole board spreads, and the
+// delay grows with distance so the wave travels outward. The strongest
+// epicentre wins per cell. Pure for testing.
+function ludoQuakeOffset(r, c, epicenters) {
+  let best = { x: 0, y: 0, delay: 0, mag: 0 };
+  for (const e of (epicenters || [])) {
+    const dx = c - e.c, dy = r - e.r;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    if (d === 0) {
+      if (9 > best.mag) best = { x: 0, y: -9, delay: 0, mag: 9 };
+      continue;
+    }
+    const mag = 3 + Math.max(0, 6 - d * 0.8);
+    if (mag > best.mag) best = { x: dx / d * mag, y: dy / d * mag, delay: d * 45, mag };
+  }
+  return { x: best.x, y: best.y, delay: best.delay };
+}
+// Yard centre in grid coords (fractions), from the dice position.
+function ludoYardCenter(seat) {
+  const p = LUDO_YARD_DICE_POS[seat];
+  return { r: p.top / 100 * 15 - 0.5, c: p.left / 100 * 15 - 0.5 };
+}
+// Hit epicentres (Sensei 2026-11-11): targeted attacks centre on the
+// victim pawn; AOE attacks centre on each victim's yard.
+function ludoAttackHitEpicenters(ev) {
+  if (ev.attack === 'fire' || ev.attack === 'ice') {
+    const [r, c] = ludoCellFor(ev.toPlayer, ev.toProgress, ev.toToken)[0];
+    return [{ r, c }];
+  }
+  if (ev.attack === 'poison') return [ludoYardCenter(ev.toSeat)];
+  if (ev.attack === 'bolt') return (ev.victims || []).map((s) => ludoYardCenter(s));
+  return [{ r: 7, c: 7 }];
+}
+let ludoQuakeTimer = 0;
+// Play the board quake from the given epicentres (grid coords). The
+// grid layer is built once in ludoBuildBoard; this sets each cell's
+// jump, adds the classes, expands a ring per epicentre, and cleans up
+// on a timer — the call itself resolves at once, so the quake never
+// blocks the attack flow or the animation queue.
+function ludoQuake(epicenters) {
+  const board = $('ludo-board');
+  if (!board || LUDO_REDUCED_MOTION) return;
+  const grid = board.querySelector('.ludo-quake-grid');
+  if (!grid) return;
+  const eps = (epicenters && epicenters.length) ? epicenters : [{ r: 7, c: 7 }];
+  grid.querySelectorAll('.ludo-quake-cell').forEach((cell) => {
+    const o = ludoQuakeOffset(Number(cell.dataset.r), Number(cell.dataset.c), eps);
+    cell.style.setProperty('--dx', `${o.x.toFixed(1)}px`);
+    cell.style.setProperty('--dy', `${o.y.toFixed(1)}px`);
+    cell.style.animationDelay = `${o.delay}ms`;
+  });
+  grid.classList.remove('quake-on');
+  board.classList.remove('quake-on');
+  void grid.offsetWidth;
+  grid.classList.add('quake-on');
+  board.classList.add('quake-on');
+  for (const e of eps) {
+    const ring = document.createElement('div');
+    ring.className = 'ludo-quake-ring go';
+    ring.style.left = `${(e.c + 0.5) / 15 * 100}%`;
+    ring.style.top = `${(e.r + 0.5) / 15 * 100}%`;
+    board.appendChild(ring);
+    setTimeout(() => ring.remove(), 900);
+  }
+  clearTimeout(ludoQuakeTimer);
+  ludoQuakeTimer = setTimeout(() => {
+    grid.classList.remove('quake-on');
+    board.classList.remove('quake-on');
+  }, 1400);
+}
+async function ludoAnimAttackCast(ev, m) {
+  if (ev.attack === 'bolt') {
+    // Lightning comes from the sky, not from the block: flash each
+    // victim yard in turn, then the hit job posts the notice.
+    for (const seat of (ev.victims || [])) {
+      // eslint-disable-next-line no-await-in-loop
+      await ludoAnimBoltFx(LUDO_YARD_DICE_POS[seat]);
+    }
+    return;
+  }
+  const from = ludoTrackPos(ev.fromTrack);
+  let to = null;
+  if (ev.attack === 'poison') to = LUDO_YARD_DICE_POS[ev.toSeat];
+  else {
+    const [r, c] = ludoCellFor(ev.toPlayer, ev.toProgress, ev.toToken)[0];
+    to = ludoCellPos(r, c);
+  }
+  await ludoAnimProjectile(ev.attack, from, to);
+}
+async function ludoAnimAttackHit(ev, m) {
+  const nameOf = (seat) => {
+    const pl = ludoPlayerBySeat(m, seat);
+    return pl ? pl.nickname : (LUDO_COLOR_ID[LUDO_COLORS[seat]] || '');
+  };
+  // Board quake on hit (Sensei 2026-11-11): targeted attacks centre on
+  // the victim pawn, AOE attacks on each victim's yard. Blocked hits
+  // (defense card) never land, so they never quake.
+  if (!ev.blocked) ludoQuake(ludoAttackHitEpicenters(ev));
+  if (ev.attack === 'fire') {
+    const [r, c] = ludoCellFor(ev.toPlayer, ev.toProgress, ev.toToken)[0];
+    const pos = ludoCellPos(r, c);
+    await ludoAnimSpriteFx('ludo-explosion', pos, 640, 16);
+    // Blocked (fix 4): the hit lands visually, but the token stays and
+    // no notice shows — the card banner that follows tells the story.
+    if (ev.blocked) return;
+    // The victim flies home only AFTER the explosion (its render glide
+    // was skipped via movedKeys) — place it at its base slot now.
+    const el = ludoTokenEls[ludoTokenKey(ev.toPlayer, ev.toToken)];
+    if (el) ludoPlaceInstant(el, ludoTokenPos(ev.toPlayer, -1, ev.toToken));
+    ludoShowBoardNotice(`🔥 Bidak ${nameOf(ev.toPlayer)} terbakar!`, 2200);
+  } else if (ev.attack === 'ice') {
+    const [r, c] = ludoCellFor(ev.toPlayer, ev.toProgress, ev.toToken)[0];
+    await ludoAnimSpriteFx('ludo-freeze-fx', ludoCellPos(r, c), 480, 8);
+    if (!ev.blocked) ludoShowBoardNotice(`❄️ Bidak ${nameOf(ev.toPlayer)} membeku!`, 2200);
+  } else if (ev.attack === 'poison') {
+    if (!ev.blocked) ludoShowBoardNotice(`☠️ ${nameOf(ev.toSeat)} diracun!`, 2500);
+  } else if (ev.attack === 'bolt') {
+    const names = (ev.victims || []).map(nameOf).join(', ');
+    ludoShowBoardNotice(`⚡ Petir menyambar ${names}!`, 2500);
+  }
+}
+// Frozen-token overlay: the real fx-ice-block.svg inlined (so JS can
+// switch its 3 crack stages) + a fixed-size turn counter badge.
+// Counter 4 = intact, 3 = cracks-1, 2 = cracks-2, 1 = cracks-3.
+function ludoIceSvg() {
+  if (ludoIceSvgText) return Promise.resolve(ludoIceSvgText);
+  if (!ludoIceSvgPromise) {
+    ludoIceSvgPromise = fetch('/assets/ludo-attacks/fx-ice-block.svg')
+      .then((r) => (r.ok ? r.text() : null))
+      .then((t) => { ludoIceSvgText = t; return t; })
+      .catch(() => null);
+  }
+  return ludoIceSvgPromise;
+}
+function ludoApplyIceCracks(overlay, counter) {
+  const svg = overlay.querySelector('svg');
+  if (!svg) return;
+  const show = (id, on) => {
+    const g = svg.querySelector('#' + id);
+    if (g) g.style.display = on ? '' : 'none';
+  };
+  show('cracks-1', counter <= 3);
+  show('cracks-2', counter <= 2);
+  show('cracks-3', counter <= 1);
+}
+function ludoRenderIce(wrap, counter) {
+  let overlay = wrap.querySelector('.ludo-ice-overlay');
+  if (counter <= 0) {
+    if (overlay) overlay.remove();
+    return;
+  }
+  if (!overlay) {
+    overlay = document.createElement('span');
+    overlay.className = 'ludo-ice-overlay';
+    overlay.innerHTML = '<img src="/assets/ludo-attacks/fx-ice-block.svg" alt="">'
+      + `<span class="ludo-ice-count">${counter}</span>`;
+    wrap.appendChild(overlay);
+    // Upgrade to the inline SVG (crack stages) when it loads.
+    ludoIceSvg().then((text) => {
+      if (!text || !overlay.isConnected) return;
+      overlay.innerHTML = text + `<span class="ludo-ice-count">${counter}</span>`;
+      ludoApplyIceCracks(overlay, counter);
+    });
+  }
+  const count = overlay.querySelector('.ludo-ice-count');
+  if (count) count.textContent = String(counter);
+  ludoApplyIceCracks(overlay, counter);
+}
+// Burning-token overlay (Sensei 2026-11-11): flames over a pawn stuck
+// in base + a fixed-size turn counter, like the ice overlay. The SVG
+// is inlined (so the page CSS can flicker its .flame groups and raise
+// its .ember dots) after a plain <img> first paint.
+let ludoBurningSvgText = null; // cached fx-burning.svg source (inline)
+let ludoBurningSvgPromise = null;
+function ludoBurningSvg() {
+  if (ludoBurningSvgText) return Promise.resolve(ludoBurningSvgText);
+  if (!ludoBurningSvgPromise) {
+    ludoBurningSvgPromise = fetch('/assets/ludo-attacks/fx-burning.svg')
+      .then((r) => (r.ok ? r.text() : null))
+      .then((t) => { ludoBurningSvgText = t; return t; })
+      .catch(() => null);
+  }
+  return ludoBurningSvgPromise;
+}
+function ludoRenderBurning(wrap, counter) {
+  let overlay = wrap.querySelector('.ludo-burning-overlay');
+  if (counter <= 0) {
+    if (overlay) overlay.remove();
+    return;
+  }
+  if (!overlay) {
+    overlay = document.createElement('span');
+    overlay.className = 'ludo-burning-overlay';
+    overlay.innerHTML = '<img src="/assets/ludo-attacks/fx-burning.svg" alt="">'
+      + `<span class="ludo-burning-count">${counter}</span>`;
+    wrap.appendChild(overlay);
+    // Upgrade to the inline SVG (flame flicker) when it loads. The
+    // count is re-read live — the counter may have ticked since.
+    ludoBurningSvg().then((text) => {
+      if (!text || !overlay.isConnected) return;
+      const cur = overlay.querySelector('.ludo-burning-count');
+      const n = cur ? cur.textContent : String(counter);
+      overlay.innerHTML = text + `<span class="ludo-burning-count">${n}</span>`;
+    });
+  }
+  const count = overlay.querySelector('.ludo-burning-count');
+  if (count) count.textContent = String(counter);
+}
+// Chill-token overlay (Sensei 2026-11-11): pale frost + drifting
+// snowflakes, NO cracks — visibly different from the frozen ice
+// block. Same inline-SVG upgrade as burning (for the .flake drift).
+let ludoChillSvgText = null; // cached fx-chill.svg source (inline)
+let ludoChillSvgPromise = null;
+function ludoChillSvg() {
+  if (ludoChillSvgText) return Promise.resolve(ludoChillSvgText);
+  if (!ludoChillSvgPromise) {
+    ludoChillSvgPromise = fetch('/assets/ludo-attacks/fx-chill.svg')
+      .then((r) => (r.ok ? r.text() : null))
+      .then((t) => { ludoChillSvgText = t; return t; })
+      .catch(() => null);
+  }
+  return ludoChillSvgPromise;
+}
+function ludoRenderChill(wrap, counter) {
+  let overlay = wrap.querySelector('.ludo-chill-overlay');
+  if (counter <= 0) {
+    if (overlay) overlay.remove();
+    return;
+  }
+  if (!overlay) {
+    overlay = document.createElement('span');
+    overlay.className = 'ludo-chill-overlay';
+    overlay.innerHTML = '<img src="/assets/ludo-attacks/fx-chill.svg" alt="">'
+      + `<span class="ludo-chill-count">${counter}</span>`;
+    wrap.appendChild(overlay);
+    // Upgrade to the inline SVG (flake drift) when it loads. The
+    // count is re-read live — the counter may have ticked since.
+    ludoChillSvg().then((text) => {
+      if (!text || !overlay.isConnected) return;
+      const cur = overlay.querySelector('.ludo-chill-count');
+      const n = cur ? cur.textContent : String(counter);
+      overlay.innerHTML = text + `<span class="ludo-chill-count">${n}</span>`;
+    });
+  }
+  const count = overlay.querySelector('.ludo-chill-count');
+  if (count) count.textContent = String(counter);
+}
+// Target picker for fire/ice: the server's legal targets pulse and are
+// clickable (same pattern as legal moves). Called from renderLudo AND
+// from ludoRefreshInputs (which re-applies inputs when the queue drains).
+function ludoApplyAttackClickables(m, mySeat) {
+  const st = m.state;
+  const passBtn = $('btn-ludo-attack-pass');
+  const isAttack = st.myPhase === 'attack' && st.turn === mySeat && st.attack;
+  if (passBtn) passBtn.classList.toggle('hidden', !isAttack);
+  if (!isAttack) return false;
+  if (st.attack.kind === 'fire' || st.attack.kind === 'ice') {
+    for (const t of (st.attack.targets || [])) {
+      const el = ludoTokenEls[ludoTokenKey(t.player, t.token)];
+      if (!el) continue;
+      el.classList.add('clickable');
+      el.onclick = () => send('ludo_attack', { target: { player: t.player, token: t.token } });
+    }
+  }
+  return true;
+}
+// Capture choice (Sensei 2026-11-10, fix 2): when several enemy pawns
+// share the landing square, the mover picks exactly one victim — the
+// victim pawns pulse and are clickable (same pattern as legal moves
+// and attack targets). Called from renderLudo AND ludoRefreshInputs.
+function ludoApplyCaptureClickables(m, mySeat) {
+  const st = m.state;
+  const pc = st.pendingCapture;
+  if (!pc || pc.seat !== mySeat) return false;
+  for (const v of (pc.victims || [])) {
+    const el = ludoTokenEls[ludoTokenKey(v.player, v.token)];
+    if (!el) continue;
+    el.classList.add('clickable');
+    el.onclick = () => send('ludo_capture_choose', { target: { player: v.player, token: v.token } });
+  }
+  return true;
+}
+function ludoBuildBoard(board) {
+  board.innerHTML = '';
+  const bg = document.createElement('img');
+  bg.className = 'ludo-board-bg';
+  bg.src = '/assets/ludo-clean/board-full.svg';
+  bg.alt = 'Papan Ludo';
+  board.appendChild(bg);
+  LUDO_COLORS.forEach((color) => {
+    const pos = LUDO_BASE_NAME_POS[color];
+    const name = document.createElement('div');
+    name.className = 'ludo-base-name';
+    name.dataset.color = color;
+    name.style.left = `${pos.left}%`;
+    name.style.top = `${pos.top}%`;
+    board.appendChild(name);
+  });
+// Turn ring: square outline with marching dashes around the turn
+  // holder's yard.
+  const ring = document.createElement('div');
+  ring.id = 'ludo-turn-ring';
+  ring.className = 'ludo-turn-ring';
+  ring.innerHTML = '<svg viewBox="0 0 100 100" preserveAspectRatio="none">'
+    + '<rect x="2.5" y="2.5" width="95" height="95" fill="none" stroke="#ffffff" stroke-width="4"/>'
+    + '<rect x="2.5" y="2.5" width="95" height="95" fill="none" stroke="#a855f7" stroke-width="4"'
+    + ' stroke-dasharray="11 9" class="ring-dashes"/></svg>';
+  board.appendChild(ring);
+  // Yard dice: one dice per player; each player clicks only their own.
+  LUDO_COLORS.forEach((color, pi) => {
+    const d = document.createElement('button');
+    d.id = `ludo-dice-${pi}`;
+    d.className = `ludo-yard-dice dice-${color}`;
+    d.title = 'Kocok dadu';
+    d.dataset.pi = pi;
+    const pos = LUDO_YARD_DICE_POS[pi];
+    d.style.left = `${pos.left}%`;
+    d.style.top = `${pos.top}%`;
+    d.innerHTML = '<img src="/assets/ludo-clean/dice-blank.svg" alt="Dadu belum dikocok">';
+    board.appendChild(d);
+    ludoDiceEls[pi] = d;
+  });
+  // Center result number (Sensei 2026-11-04).
+  const centerNum = document.createElement('div');
+  centerNum.id = 'ludo-center-number';
+  centerNum.className = 'ludo-center-number hidden';
+  board.appendChild(centerNum);
+  // Ludo Jahat (Sensei 2026-11-09, Part 4): 4 red attack tiles overlaid
+  // on the board (positions from LUDO_PATH, like tokens). They stay in
+  // the DOM always; CSS shows them only when the board has .ludo-jahat
+  // (mode Normal never shows them, and board-full.svg is untouched).
+  for (const t of LUDO_ATTACK_TILES) {
+    const [r, c] = LUDO_PATH[t.track];
+    const img = document.createElement('img');
+    img.className = 'ludo-attack-tile';
+    img.dataset.kind = t.kind;
+    img.src = t.src;
+    img.alt = `Block ${t.kind}`;
+    img.draggable = false;
+    img.style.left = `${(c + 0.5) / 15 * 100}%`;
+    img.style.top = `${(r + 0.5) / 15 * 100}%`;
+    board.appendChild(img);
+  }
+  // Ludo cards: purple draw-block highlight ring (hidden until a
+  // pending draw; positioned from LUDO_PATH in renderLudo).
+  const drawRing = document.createElement('div');
+  drawRing.id = 'ludo-draw-ring';
+  drawRing.className = 'ludo-draw-ring hidden';
+  board.appendChild(drawRing);
+  // Stun yard overlays (Sensei 2026-11-11): one per seat, toggled by
+  // renderLudo while that seat is stunned — flash + bolts cover the
+  // whole yard (kesetrum). Built once, hidden by default.
+  for (let pi = 0; pi < 4; pi++) {
+    const rect = LUDO_YARD_RECT[LUDO_COLORS[pi]];
+    const ov = document.createElement('div');
+    ov.className = 'ludo-stun-yard hidden';
+    ov.dataset.seat = String(pi);
+    ov.style.left = `${rect.left}%`;
+    ov.style.top = `${rect.top}%`;
+    ov.innerHTML = '<div class="ludo-stun-flash"></div>'
+      + '<div class="ludo-stun-bolt b1"></div>'
+      + '<div class="ludo-stun-bolt b2"></div>'
+      + '<div class="ludo-stun-bolt b3"></div>';
+    board.appendChild(ov);
+  }
+  // Board quake layer (Sensei 2026-11-11, versi konsep): 15x15 cells
+  // over the board. Built once; ludoQuake sets each cell's jump and
+  // adds .quake-on when a quake plays.
+  const qgrid = document.createElement('div');
+  qgrid.className = 'ludo-quake-grid';
+  for (let r = 0; r < 15; r++) {
+    for (let c = 0; c < 15; c++) {
+      const cell = document.createElement('div');
+      cell.className = 'ludo-quake-cell';
+      cell.dataset.r = String(r);
+      cell.dataset.c = String(c);
+      qgrid.appendChild(cell);
+    }
+  }
+  board.appendChild(qgrid);
+  board.dataset.built = '1';
+}
+// Board notice (Sensei 2026-11-05): centered text overlay on the board,
+// auto-hides after 2s. Used for captures, wins, etc. Same visual language
+// as the "Game Start" intro label. Desktop & mobile: centered, responsive.
+// Inject notice pop keyframes once.
+if (!document.getElementById('ludo-notice-css')) {
+  const st = document.createElement('style');
+  st.id = 'ludo-notice-css';
+  st.textContent = '@keyframes ludoNoticePop{0%{transform:translate(-50%,-50%) scale(.7);opacity:0}100%{transform:translate(-50%,-50%) scale(1);opacity:1}}';
+  document.head.appendChild(st);
+}
+let ludoNoticeTimer = null;
+function ludoShowBoardNotice(text, ms) {
+  const board = $('ludo-board');
+  if (!board) return;
+  // A card banner and a board notice never share the screen.
+  ludoHideCardBanner();
+  // Remove existing notice if any.
+  const old = $('ludo-board-notice');
+  if (old) old.remove();
+  if (ludoNoticeTimer) { clearTimeout(ludoNoticeTimer); ludoNoticeTimer = null; }
+  const el = document.createElement('div');
+  el.id = 'ludo-board-notice';
+  el.textContent = text;
+  el.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);'
+    + 'font-family:Nunito,sans-serif;font-weight:800;font-size:clamp(14px,3.2vw,22px);'
+    + 'color:#fff;text-shadow:0 2px 8px rgba(0,0,0,.6);'
+    + 'background:rgba(43,43,51,.78);padding:8px 16px;border-radius:10px;'
+    + 'pointer-events:none;z-index:32;white-space:nowrap;max-width:92%;'
+    + 'overflow:hidden;text-overflow:ellipsis;'
+    + 'animation:ludoNoticePop .25s ease-out;';
+  board.appendChild(el);
+  ludoNoticeTimer = setTimeout(() => {
+    el.style.transition = 'opacity .3s';
+    el.style.opacity = '0';
+    setTimeout(() => el.remove(), 320);
+    ludoNoticeTimer = null;
+  }, ms || 2000);
+}
+// Card banner (Sensei 2026-11-10, fixes 4+5): centre-screen banner for
+// a public card event. A use shows the card visual (SVG) + text; a
+// draw shows the category text only (the face stays private to the
+// drawing player). The banner job awaits the full 2s in the animation
+// queue, so a draw banner is always readable before the use banner
+// that follows it — and the turn timer (server-side) never stalls.
+function ludoShowCardBanner(ev) {
+  const board = $('ludo-board');
+  if (!board) return;
+  ludoHideCardBanner();
+  const old = $('ludo-board-notice');
+  if (old) old.remove();
+  if (ludoNoticeTimer) { clearTimeout(ludoNoticeTimer); ludoNoticeTimer = null; }
+  const el = document.createElement('div');
+  el.id = 'ludo-card-banner';
+  el.className = 'ludo-card-banner';
+  const img = ev.card && LUDO_CARD_INFO[ev.card]
+    ? `<img class="ludo-card-banner-img" src="/assets/ludo-cards/${ev.card}.svg" alt="">` : '';
+  el.innerHTML = `${img}<span>${escapeHtml(ev.text || '')}</span>`;
+  board.appendChild(el);
+}
+function ludoHideCardBanner() {
+  const el = $('ludo-card-banner');
+  if (el) el.remove();
+}
+// Opening animation: for each color (red->green->yellow->blue), draw a
+// line from the base following the pawn path to the finish. Then blink
+// "Game Start" 1.5s. Purely visual, no server interaction.
+async function ludoPlayIntro(board) {
+  if (ludoIntroPlaying) return;
+  ludoIntroPlaying = true;
+  ludoRefreshInputs();
+  const COLORS = ['#c43c2a', '#9cbf46', '#f3d149', '#4177b5'];
+  // SVG overlay covering the board (viewBox 0 0 100 100 = % coords).
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.id = 'ludo-intro-svg';
+  svg.setAttribute('viewBox', '0 0 100 100');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:30;';
+  board.appendChild(svg);
+  // REVISI (Sensei 2026-11-05): garis mulai dari block pertama di luar
+  // sangkar (progress 0), durasi 2 detik per warna, dan garis sebelumnya
+  // DIHAPUS sebelum garis berikutnya digambar (tidak menumpuk).
+  const drawColor = (pi) => new Promise((resolve) => {
+    // Clear previous color's path — only one line visible at a time.
+    svg.innerHTML = '';
+    // Pawn path: progress 0 (first block outside yard) .. 56 (home end).
+    const pts = [];
+    for (let pr = 0; pr <= 56; pr++) {
+      const c = ludoCellCenter(pi, pr, 0);
+      pts.push(`${c.left.toFixed(2)},${c.top.toFixed(2)}`);
+    }
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+    path.setAttribute('points', pts.join(' '));
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', COLORS[pi]);
+    path.setAttribute('stroke-width', '1.6');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(path);
+    const len = path.getTotalLength();
+    path.style.strokeDasharray = len;
+    path.style.strokeDashoffset = len;
+    // Force reflow so the transition starts from the offset.
+    void path.getBoundingClientRect();
+    const ms = 2000;
+    path.style.transition = `stroke-dashoffset ${ms}ms linear`;
+    path.style.strokeDashoffset = '0';
+    setTimeout(resolve, ms + 120);
+  });
+  for (let pi = 0; pi < 4; pi++) {
+    // eslint-disable-next-line no-await-in-loop
+    await drawColor(pi);
+  }
+  // Clear the last line before showing "Game Start".
+  svg.innerHTML = '';
+  // "Game Start" blinking text, no frame — 1.5s.
+  const label = document.createElement('div');
+  label.id = 'ludo-intro-label';
+  label.textContent = 'Game Start';
+  label.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);'
+    + 'font-family:Nunito,sans-serif;font-weight:900;font-size:clamp(28px,7vw,54px);'
+    + 'color:#fff;text-shadow:0 2px 12px rgba(0,0,0,.55),0 0 2px rgba(0,0,0,.8);'
+    + 'pointer-events:none;z-index:31;white-space:nowrap;';
+  board.appendChild(label);
+  // Blink: 3 on/off cycles over 1.5s.
+  for (let i = 0; i < 3; i++) {
+    // eslint-disable-next-line no-await-in-loop
+    await ludoWait(250);
+    label.style.opacity = '0';
+    // eslint-disable-next-line no-await-in-loop
+    await ludoWait(250);
+    label.style.opacity = '1';
+  }
+  svg.remove();
+  label.remove();
+  ludoIntroPlaying = false;
+  ludoRefreshInputs();
+}
+// AFK overlay (Sensei 2026-11-05): dim the board + "Ambil Alih" button
+// when the bot has taken over my seat. Desktop & mobile: overlay covers
+// the board only, button big enough to tap.
+function ludoRenderAfkOverlay(m, mySeat) {
+  const me = mySeat >= 0 ? ludoPlayerBySeat(m, mySeat) : null;
+  // Resolved spectating (see resolveSpectating): raw m.spectating may
+  // carry a duplicate spectator entry for a real player.
+  const imAfk = !!me && !!me.takenOver && !me.leftPermanently && !S.spectating;
+  let overlay = $('ludo-afk-overlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'ludo-afk-overlay';
+    overlay.className = 'ludo-afk-overlay hidden';
+    overlay.innerHTML = '<div class="ludo-afk-card">'
+      + '<p class="ludo-afk-text">Kamu AFK — bot mengambil alih giliranmu.</p>'
+      + '<button id="btn-ludo-reclaim" class="btn primary">Ambil Alih</button>'
+      + '</div>';
+    $('ludo-board').appendChild(overlay);
+    $('btn-ludo-reclaim').onclick = () => { send('ludo_reclaim'); };
+  }
+  overlay.classList.toggle('hidden', !imAfk);
+}
+
 function renderLudo(m) {
   ludoLastM = m;
   const st = m.state;
   const board = $('ludo-board');
-  // Board background is the ludo-clean SVG (stars, skill blocks, home
-  // columns and centre are already drawn inside it). No 225-cell grid
-  // is rendered any more; only an absolute token layer on top of it.
-  if (!board.dataset.built) {
-    board.innerHTML = '';
-    const bg = document.createElement('img');
-    bg.className = 'ludo-board-bg';
-    bg.src = '/assets/ludo-clean/board-full.svg';
-    bg.alt = 'Papan Ludo Jahat';
-    board.appendChild(bg);
-    LUDO_COLORS.forEach((color) => {
-      const pos = LUDO_BASE_NAME_POS[color];
-      const name = document.createElement('div');
-      name.className = 'ludo-base-name';
-      name.dataset.color = color;
-      name.style.left = `${pos.left}%`;
-      name.style.top = `${pos.top}%`;
-      name.style.textAlign = pos.align;
-      board.appendChild(name);
-    });
-    const ring = document.createElement('div');
-    ring.id = 'ludo-turn-ring';
-    ring.className = 'ludo-turn-ring';
-    // Square outline: white base + purple marching dashes (Sensei 2026-11-03).
-    ring.innerHTML = '<svg viewBox="0 0 100 100" preserveAspectRatio="none">'
-      + '<rect x="2.5" y="2.5" width="95" height="95" fill="none" stroke="#ffffff" stroke-width="4"/>'
-      + '<rect x="2.5" y="2.5" width="95" height="95" fill="none" stroke="#a855f7" stroke-width="4"'
-      + ' stroke-dasharray="11 9" class="ring-dashes"/></svg>';
-    board.appendChild(ring);
-    // Yard dice (Sensei 2026-11-03): one dice per player at the yard
-    // centre; each player clicks only their own dice to roll.
-    LUDO_COLORS.forEach((color, pi) => {
-      const d = document.createElement('button');
-      d.id = `ludo-dice-${pi}`;
-      d.className = `ludo-yard-dice dice-${color}`;
-      d.title = 'Kocok dadu';
-      d.dataset.pi = pi;
-      d.innerHTML = `<img src="/assets/ludo-clean/dice-blank.svg" alt="Dadu belum dikocok">`;
-      board.appendChild(d);
-      ludoDiceEls[pi] = d;
-    });
-    // Center result number (Sensei 2026-11-03): big dice result shown
-    // at the board center after the roll animation, so everyone sees it.
-    const centerNum = document.createElement('div');
-    centerNum.id = 'ludo-center-number';
-    centerNum.className = 'ludo-center-number hidden';
-    board.appendChild(centerNum);
-    board.dataset.built = '1';
+  if (!board.dataset.built) ludoBuildBoard(board);
+  // Ludo Jahat: the red tiles show only in Jahat mode; the header badge
+  // shows the room's mode (Normal / Jahat).
+  board.classList.toggle('ludo-jahat', st.mode === 'jahat');
+  const modeBadge = $('ludo-mode-badge');
+  if (modeBadge) {
+    modeBadge.textContent = st.mode === 'jahat' ? 'Jahat 😈' : 'Normal';
+    modeBadge.classList.toggle('jahat', st.mode === 'jahat');
   }
-  // Skill targets, block marks, and mine icons are transient; token nodes
-  // persist across renders so position changes can glide/step instead
-  // of teleporting (Tahap inti).
-  board.querySelectorAll('.ludo-skill-target,.ludo-block-mark,.ludo-mine-icon').forEach((el) => el.remove());
   const mySeat = ludoMySeat(m);
+  // BUG #7 (2026-11-05): the AFK overlay was only refreshed from
+  // ludoRefreshInputs, so after reclaim it stayed visible ~20s until
+  // the next input refresh. Refresh it on every game_state.
+  ludoRenderAfkOverlay(m, mySeat);
   const isMyTurn = st.turn === mySeat;
+  const myPhase = st.myPhase || (isMyTurn ? st.phase : 'waiting');
   const legal = new Set((st.legalMoves || []).map((x) => x.token));
-  // Collect token positions first so tokens sharing one spot get a
-  // small symmetric offset instead of overlapping exactly.
+  // Collect final token positions; tokens sharing a cell get a small
+  // symmetric offset instead of overlapping exactly.
   const tokenList = [];
   st.players.forEach((pl, pi) => {
+    // 2026-11-06 (Sensei): kursi tanpa pemain/bot (inactive) tidak
+    // menampilkan bidak — zonanya dibiarkan kosong supaya jelas.
+    if (pl.active === false) return;
     pl.tokens.forEach((t, ti) => {
       tokenList.push({ pl, pi, ti, pos: ludoTokenPos(pi, t.progress, ti) });
     });
@@ -2214,14 +8151,19 @@ function renderLudo(m) {
     const tkey = ludoTokenKey(item.pi, item.ti);
     seenKeys.add(tkey);
     finalPos[tkey] = { left: item.pos.left + dx, top: item.pos.top };
-    const frozen = item.pl.frozen.includes(item.ti);
+    const finished = item.pl.tokens[item.ti].progress === 56;
     let wrap = ludoTokenEls[tkey];
     if (!wrap) {
       wrap = document.createElement('span');
       const img = document.createElement('img');
       img.className = 'ludo-token-img';
       img.src = `/assets/ludo-clean/pawn-${item.pl.color}.svg`;
-      img.alt = `Pion ${item.pl.color}`;
+      img.alt = `Bidak ${item.pl.color}`;
+      // BUG #4 (2026-11-07): a native-draggable img swallows the first
+      // touch on the yard token (drag detection eats the tap) — the
+      // wrap's onclick only fires on the second tap. Same pattern as
+      // the emote images (draggable=false + pointer-events none).
+      img.draggable = false;
       wrap.appendChild(img);
       ludoTokenEls[tkey] = wrap;
       board.appendChild(wrap);
@@ -2229,46 +8171,64 @@ function renderLudo(m) {
       wrap.style.top = `${finalPos[tkey].top}%`;
     }
     // Preserve in-flight animation classes across renders.
-    const flying = ['hopping', 'captured', 'thump'].filter((c) => wrap.classList.contains(c));
-    const finished = item.pl.tokens[item.ti].progress === 57;
-    wrap.className = `ludo-token-wrap tok-${item.pl.color}` + (frozen ? ' frozen' : '')
-      + (finished ? ' finished' : '') + (flying.length ? ` ${flying.join(' ')}` : '');
-    // Stacked pawns: the turn player's pawn paints on top (Sensei
-    // 2026-11-03), so it's easy to tap and clear whose pawn is where.
+    const flying = ['hopping', 'captured', 'popping', 'homing'].filter((c) => wrap.classList.contains(c));
+    wrap.className = `ludo-token-wrap tok-${item.pl.color}`
+      + (finished ? ' finished' : '')
+      + (flying.length ? ` ${flying.join(' ')}` : '');
     wrap.style.zIndex = item.pi === st.turn ? '3' : '';
-    wrap.title = `${m.players[item.pi] ? m.players[item.pi].nickname : item.pl.color} #${item.ti + 1}` + (frozen ? ' (beku)' : '');
-    let badge = wrap.querySelector('.ludo-frozen-badge');
-    if (frozen && !badge) {
-      badge = document.createElement('span');
-      badge.className = 'ludo-frozen-badge';
-      badge.textContent = '❄️';
-      wrap.appendChild(badge);
-    } else if (!frozen && badge) badge.remove();
+    const titlePl = ludoPlayerBySeat(m, item.pi);
+    wrap.title = `${titlePl ? titlePl.nickname : item.pl.color} #${item.ti + 1}`;
     wrap.onclick = null;
-    // Strict booster gate: tokens stay unclickable while the player
-    // must still answer "mau booster tidak?" (Sensei 2026-11-03).
-    if (isMyTurn && st.phase === 'move' && !st.boosterDecisionPending && legal.has(item.ti) && item.pi === mySeat) {
+    // Input gate: clickable only on my move phase, legal token, and
+    // only when no animation is playing (impeccable sequencing).
+    if (isMyTurn && myPhase === 'move' && !ludoAnimBusy() && legal.has(item.ti) && item.pi === mySeat) {
       wrap.classList.add('clickable');
       wrap.onclick = () => send('ludo_move', { token: item.ti });
     }
-    // Attack targets: only VALID targets are marked (Sensei 2026-11-03).
-    if (st.phase === 'attack' && st.pendingAttack && ['sniper', 'seret', 'beku'].includes(st.pendingAttack.kind)) {
-      const valid = st.pendingAttack.validTargets || [];
-      const isValid = valid.some((v) => v.player === item.pi && v.token === item.ti);
-      if (isValid) {
-        wrap.classList.add('targetable', 'valid-target');
-        wrap.onclick = () => send('ludo_attack', { cardId: st.pendingAttack.cardId, targetPlayer: item.pi, targetToken: item.ti });
-      }
+    // Ludo Jahat: attack target picker (fire/ice) — the server's legal
+    // targets pulse; a tap sends the attack. The pass button lives in
+    // ludoApplyAttackClickables (also called when the queue drains).
+    if (isMyTurn && myPhase === 'attack' && st.attack
+      && (st.attack.kind === 'fire' || st.attack.kind === 'ice')
+      && (st.attack.targets || []).some((t) => t.player === item.pi && t.token === item.ti)) {
+      wrap.classList.add('clickable');
+      wrap.onclick = () => send('ludo_attack', { target: { player: item.pi, token: item.ti } });
     }
+    // Ludo Jahat: frozen-token overlay (ice block + turn counter).
+    // Sequenced like the stun overlay: a fresh freeze stays hidden
+    // while the attack animation is still playing.
+    const frozenN = (st.effects && st.effects.frozen[item.pi] && st.effects.frozen[item.pi][item.ti]) || 0;
+    const frozenPrev = (ludoShownEffects.frozen[item.pi] && ludoShownEffects.frozen[item.pi][item.ti]) || 0;
+    const frozenShow = frozenN > 0 && (frozenPrev > 0 || !ludoAnimBusy());
+    ludoShownEffects.frozen[item.pi][item.ti] = frozenShow ? frozenN : 0;
+    ludoRenderIce(wrap, frozenShow ? frozenN : 0);
+    // Burning (Sensei 2026-11-11): flames over a pawn stuck in base.
+    // Same sequencer rule as frozen — never ahead of its action.
+    const burnN = ludoTokenEffect(st, 'burning', item.pi, item.ti);
+    const burnPrev = (ludoShownEffects.burning[item.pi] && ludoShownEffects.burning[item.pi][item.ti]) || 0;
+    const burnShow = burnN > 0 && (burnPrev > 0 || !ludoAnimBusy());
+    ludoShownEffects.burning[item.pi][item.ti] = burnShow ? burnN : 0;
+    ludoRenderBurning(wrap, burnShow ? burnN : 0);
+    // Chill (Sensei 2026-11-11): pale frost + drifting snowflakes, no
+    // cracks — visibly different from the frozen ice block. The pawn
+    // itself shivers (same centring-preserving pattern as stun-shake).
+    const chillN = ludoTokenEffect(st, 'chill', item.pi, item.ti);
+    const chillPrev = (ludoShownEffects.chill[item.pi] && ludoShownEffects.chill[item.pi][item.ti]) || 0;
+    const chillShow = chillN > 0 && (chillPrev > 0 || !ludoAnimBusy());
+    ludoShownEffects.chill[item.pi][item.ti] = chillShow ? chillN : 0;
+    ludoRenderChill(wrap, chillShow ? chillN : 0);
+    wrap.classList.toggle('chill-shiver', chillShow);
+    // Ludo cards: shield bubble + moves-left counter on the pawn.
+    const shieldN = (st.effects && st.effects.shield && st.effects.shield[item.pi] && st.effects.shield[item.pi][item.ti]) || 0;
+    ludoRenderShield(wrap, shieldN);
   });
   Object.keys(ludoTokenEls).forEach((k) => {
     if (!seenKeys.has(k)) { ludoTokenEls[k].remove(); delete ludoTokenEls[k]; }
   });
-  // Diff vs previous snapshot, then enqueue animation jobs in order.
+  // ---- animation sequencing ----
   const snap = ludoSnap(st);
   const prev = ludoPrevSnap;
   ludoPrevSnap = snap;
-  // Yard dice: each player has their own dice showing their last roll.
   const setDiceFace = (pi, face) => {
     const btn = ludoDiceEls[pi];
     if (!btn) return;
@@ -2280,495 +8240,380 @@ function renderLudo(m) {
   if (!prev || ludoCountChanged(prev, snap) >= LUDO_FRESH_THRESHOLD) {
     // Fresh game / rejoin: place everything instantly, drop the queue.
     ludoAnimGen++;
-    ludoDiceGen++; // a running dice shake must not survive the reset
+    ludoDiceGen++;
+    ludoAnimTokens.clear();
+    ludoSetTurnRing(st.turn);
+    for (const ev of (st.animEvents || [])) ludoLastAnimId = Math.max(ludoLastAnimId, ev.id);
     Object.values(ludoDiceEls).forEach((b) => b.classList.remove('shaking'));
     ludoAnimChain = Promise.resolve();
+    ludoJobsPending = 0;
+    ludoQueueStuckSince = 0;
+    ludoSetBusy();
     Object.keys(finalPos).forEach((k) => {
       const el = ludoTokenEls[k];
-      el.classList.remove('hopping', 'captured', 'thump');
+      el.classList.remove('hopping', 'captured', 'popping', 'homing');
       ludoPlaceInstant(el, finalPos[k]);
     });
     for (let pi = 0; pi < 4; pi++) setDiceFace(pi, snap.playerRolls[pi]);
+    // Opening animation: brand-new game (nobody rolled, all tokens in base).
+    const isBrandNew = (st.playerRolls || []).every((r) => r == null)
+      && st.players.every((pl) => pl.tokens.every((t) => t.progress === -1));
+    if (isBrandNew && !ludoIntroPlaying) {
+      // Fire and forget — intro blocks input via ludoIntroPlaying flag.
+      ludoPlayIntro(board);
+    }
   } else {
-    // A roll resolves either into an action phase (roll -> move/...),
-    // or straight into the next turn when there was no legal move
-    // (roll -> roll with a new turn holder, e.g. all pawns in base).
-    // Both must play the dice animation on the ROLLER's yard dice,
-    // otherwise the number just pops.
-    const roller = prev.turn;
-    const rolledFace = snap.playerRolls[roller];
-    const rollResolved = rolledFace && prev.phase === 'roll'
-      && (snap.phase !== 'roll' || snap.turn !== prev.turn)
-      && rolledFace !== prev.playerRolls[roller];
-    if (rollResolved) {
-      const btn = ludoDiceEls[roller];
-      if (btn) btn.classList.remove('six');
-      const seq = (ludoDiceSeq[roller] || 0) + 1;
-      ludoDiceSeq[roller] = seq;
-      // Own roll gets the dramatic 3.5s shake; others get a quick 0.8s.
-      const ms = roller === mySeat ? LUDO_DICE_MS_MINE : LUDO_DICE_MS_OTHER;
-      ludoEnqueue(async () => {
-        // A newer roll for the same dice enqueued while we waited:
-        // skip, we're obsolete. A RUNNING shake is never killed.
-        if (ludoDiceSeq[roller] !== seq) return;
-        await ludoAnimDice(roller, rolledFace, ms);
-      });
-    } else {
-      // No new roll: keep each dice showing its player's last roll.
-      for (let pi = 0; pi < 4; pi++) {
-        if (snap.playerRolls[pi] !== prev.playerRolls[pi]) setDiceFace(pi, snap.playerRolls[pi]);
+    // Play the server's one-shot animation events strictly in order.
+    // Events already seen (re-sent state) are skipped by id.
+    const freshEvents = (st.animEvents || []).filter((ev) => ev.id > ludoLastAnimId);
+    for (const ev of freshEvents) ludoLastAnimId = Math.max(ludoLastAnimId, ev.id);
+    const movedKeys = new Set();
+    for (const ev of freshEvents) {
+      if (ev.kind === 'dice') {
+        const roller = ev.player;
+        const seq = (ludoDiceSeq[roller] || 0) + 1;
+        ludoDiceSeq[roller] = seq;
+        const ms = roller === mySeat ? LUDO_DICE_MS_MINE : LUDO_DICE_MS_OTHER;
+        ludoEnqueue(async () => {
+          if (ludoDiceSeq[roller] !== seq) return; // superseded
+          await ludoAnimDice(roller, ev.realValue || ev.value, ms);
+          // Ludo Jahat: poisoned roll — the real face shows first, then
+          // the poison icon on the number, then the halved value + the
+          // "6 → 3" notice. The yard dice settles on the effective value.
+          if (ev.realValue && ev.realValue !== ev.value) {
+            const numEl = $('ludo-center-number');
+            if (numEl) numEl.classList.add('dice-poisoned');
+            await ludoWait(500);
+            if (numEl) numEl.classList.remove('dice-poisoned');
+            ludoShowCenterNumber(ev.value);
+            setDiceFace(roller, ev.value);
+            const rollerPl = ludoPlayerBySeat(ludoLastM, roller);
+            ludoShowBoardNotice(`${rollerPl ? rollerPl.nickname : ''} mengocok ${ev.realValue} → ☠️ jadi ${ev.value}!`, 2500);
+          }
+        });
+      } else if (ev.kind === 'attack_cast') {
+        // Ludo Jahat: projectile flight (fire/ice/poison) or bolt flashes.
+        ludoEnqueue(() => ludoAnimAttackCast(ev, m));
+      } else if (ev.kind === 'attack_hit') {
+        // Ludo Jahat: the hit effect. Fire: the victim's render glide is
+        // skipped (movedKeys) — the hit job places the token home only
+        // after the explosion plays.
+        if (ev.attack === 'fire') movedKeys.add(ludoTokenKey(ev.toPlayer, ev.toToken));
+        ludoEnqueue(() => ludoAnimAttackHit(ev, m));
+      } else if (ev.kind === 'move') {
+        const key = ludoTokenKey(ev.player, ev.token);
+        movedKeys.add(key);
+        ludoTrackJob(key, () => ludoAnimMove(key, ev.player, ev.token, ev.from, ev.to, finalPos[key]));
+      } else if (ev.kind === 'capture') {
+        for (const v of (ev.victims || [])) {
+          const key = ludoTokenKey(v.player, v.token);
+          movedKeys.add(key);
+          ludoTrackJob(key, () => ludoAnimCapture(key, v.player, v.token));
+        }
+        // Board notice simple: "biru memakan kuning" (Sensei 2026-11-05)
+        // Format disiapkan untuk fitur kartu: "biru sniper kuning" -> "kuning bertahan"
+        ludoEnqueue(() => {
+          const COLOR_ID = { red: 'merah', green: 'hijau', yellow: 'kuning', blue: 'biru' };
+          const capColor = COLOR_ID[LUDO_COLORS[ev.player]] || '';
+          const vicColors = [...new Set((ev.victims || []).map((v) => COLOR_ID[LUDO_COLORS[v.player]]))].join(', ');
+          ludoShowBoardNotice(`${capColor} memakan ${vicColors}`);
+        });
+      } else if (ev.kind === 'card_announce') {
+        // Card banner (Sensei 2026-11-10, fixes 4+5): 2s centre-screen,
+        // in queue order — after the attack/capture it answers. The job
+        // awaits the full display so consecutive banners (draw, then
+        // use) never overlap or cut each other short.
+        ludoEnqueue(async () => {
+          ludoShowCardBanner(ev);
+          await ludoWait(2000);
+          ludoHideCardBanner();
+        });
+      } else if (ev.kind === 'nomove') {
+        ludoEnqueue(() => ludoWait(600)); // beat so the dice result reads
+      } else if (ev.kind === 'turn') {
+        // MANDATORY (Sensei 2026-11-04): the ring moves ONLY via the queue,
+        // AFTER all prior animations complete. Never jumps ahead.
+        // FIX (2026-11-04): server sends {kind:'turn', from, to} — NOT
+        // ev.player. Using ev.player gave undefined, ring never moved.
+        ludoEnqueue(async () => {
+          ludoSetTurnRing(ev.to);
+          const ring = $('ludo-turn-ring');
+          if (ring) {
+            ring.classList.remove('pulse');
+            void ring.offsetWidth;
+            ring.classList.add('pulse');
+            await ludoWait(450);
+            ring.classList.remove('pulse');
+          }
+        });
+      } else if (ev.kind === 'win') {
+        // Board notice simple: "biru menang!" (Sensei 2026-11-05)
+        ludoEnqueue(() => {
+          const COLOR_ID = { red: 'merah', green: 'hijau', yellow: 'kuning', blue: 'biru' };
+          ludoShowBoardNotice(`${COLOR_ID[LUDO_COLORS[ev.player]]} menang!`, 2500);
+        });
+        ludoEnqueue(async () => {
+          const el = $('ludo-center-number');
+          if (el) {
+            el.textContent = '🏆';
+            el.classList.remove('hidden');
+            await ludoWait(2000);
+          }
+        });
       }
     }
-    const jobs = ludoBuildJobs(prev, snap);
-    const movedKeys = new Set();
-    jobs.moves.forEach((j) => {
-      movedKeys.add(j.key);
-      ludoEnqueue(() => ludoAnimMove(j.key, j.pi, j.ti, j.from, j.to, finalPos[j.key], j.thump));
-    });
-    jobs.captures.forEach((c) => {
-      movedKeys.add(c.key);
-      ludoEnqueue(() => ludoAnimCapture(c.key, c.pi, c.ti));
-    });
     // Non-moving tokens glide to their final spot (stacking shuffle).
+    // Tokens with a pending/in-flight animation are NEVER touched here:
+    // their job owns the DOM position until it completes (mandatory).
     Object.keys(finalPos).forEach((k) => {
-      if (!movedKeys.has(k)) {
+      if (!movedKeys.has(k) && !ludoAnimTokens.has(k)) {
         const el = ludoTokenEls[k];
         el.style.left = `${finalPos[k].left}%`;
         el.style.top = `${finalPos[k].top}%`;
       }
     });
-  }
-  // Mine icons: show 💣 on planted Ranjau blocks (Sensei 2026-11-03).
-  for (const mine of (st.mines || [])) {
-    const [r, c] = LUDO_PATH[mine.abs];
-    const icon = document.createElement('div');
-    icon.className = 'ludo-mine-icon';
-    icon.style.left = `${(c + 0.5) / 15 * 100}%`;
-    icon.style.top = `${(r + 0.5) / 15 * 100}%`;
-    icon.textContent = '💣';
-    icon.title = 'Ranjau!';
-    board.appendChild(icon);
-  }
-  // Ranjau planting: mark valid blocks with yellow blinking (Sensei 2026-11-03).
-  if (st.phase === 'plantRanjau' && st.pendingPlant) {
-    for (const abs of st.pendingPlant.validBlocks) {
-      const [r, c] = LUDO_PATH[abs];
-      const btn = document.createElement('button');
-      btn.className = 'ludo-block-mark';
-      btn.style.left = `${(c + 0.5) / 15 * 100}%`;
-      btn.style.top = `${(r + 0.5) / 15 * 100}%`;
-      btn.title = 'Tanam Ranjau di sini';
-      btn.innerHTML = '💣';
-      btn.style.fontSize = '18px';
-      btn.onclick = () => send('ludo_ranjau_plant', { abs });
-      board.appendChild(btn);
+    // Keep each yard dice showing its player's last roll — except dice
+    // with a fresh shake animation queued; those set their face when the
+    // shake settles, otherwise the result would pop in before the drama.
+    const diceAnimated = new Set(freshEvents.filter((ev) => ev.kind === 'dice').map((ev) => ev.player));
+    for (let pi = 0; pi < 4; pi++) {
+      if (!diceAnimated.has(pi) && snap.playerRolls[pi] !== prev.playerRolls[pi]) {
+        setDiceFace(pi, snap.playerRolls[pi]);
+      }
     }
   }
-  // Teleport destination: mark valid blocks (Sensei 2026-11-03).
-  if (st.phase === 'teleportDest' && st.pendingTeleport) {
-    for (const abs of st.pendingTeleport.validDests) {
-      const [r, c] = LUDO_PATH[abs];
-      const btn = document.createElement('button');
-      btn.className = 'ludo-block-mark';
-      btn.style.left = `${(c + 0.5) / 15 * 100}%`;
-      btn.style.top = `${(r + 0.5) / 15 * 100}%`;
-      btn.title = 'Teleport ke sini';
-      btn.innerHTML = '🌀';
-      btn.style.fontSize = '18px';
-      btn.onclick = () => send('ludo_teleport_dest', { abs });
-      board.appendChild(btn);
-    }
-  }
-  // Escape destination: mark valid blocks (Sensei 2026-11-03).
-  if (st.phase === 'escapeDest' && st.pendingEscape) {
-    for (const abs of st.pendingEscape.validDests) {
-      const [r, c] = LUDO_PATH[abs];
-      const btn = document.createElement('button');
-      btn.className = 'ludo-block-mark';
-      btn.style.left = `${(c + 0.5) / 15 * 100}%`;
-      btn.style.top = `${(r + 0.5) / 15 * 100}%`;
-      btn.title = 'Escape ke sini';
-      btn.innerHTML = '💨';
-      btn.style.fontSize = '18px';
-      btn.onclick = () => send('ludo_escape_dest', { abs });
-      board.appendChild(btn);
-    }
-  }
-  // Names come from the live roster (never hardcoded): seat order is
-  // red, green, yellow, blue, so index = colour index. Re-set on every
-  // render so a renamed player is reflected without a reload.
+  // Player names in yards (live roster, never hardcoded).
+  // Sequenced effects (Sensei 2026-11-11): fresh poison/stun badges
+  // stay hidden while the attack animation is still playing.
+  const seqEff = ludoSequencedEffects(st.effects);
   board.querySelectorAll('.ludo-base-name').forEach((el) => {
     const pi = LUDO_COLORS.indexOf(el.dataset.color);
-    el.textContent = m.players[pi] ? m.players[pi].nickname : '';
+    const pl = ludoPlayerBySeat(m, pi);
+    // 2026-11-07 (Sensei): yard slot — big avatar centred on the yard's
+    // outer corner, name beside it inside the yard band.
+    // 2026-11-08 (Sensei): no title badge in the yard — name only.
+    el.innerHTML = pl ? playerSlotHTML(pl, { size: 'ludo', noTitle: true }) : '';
     el.classList.toggle('turn', pi === st.turn);
+    // Ludo Jahat: status icons on the avatar corner (fixed 18px badges
+    // — poison top-right, bolt top-left when both apply). The badges
+    // are rebuilt from state on every render, like the name itself.
+    // Fix 6 (Sensei 2026-11-10): each icon carries its remaining-turn
+    // number as an overlay (ludoStatusBadgesHTML) — the yard slot
+    // never changes size when the number ticks down.
+    if (pl && st.effects) {
+      const badgesHTML = ludoStatusBadgesHTML(pi, seqEff);
+      if (badgesHTML) {
+        const slot = el.querySelector('.player-slot');
+        if (slot) slot.insertAdjacentHTML('beforeend', badgesHTML);
+      }
+    }
+    // Ludo cards: hand count on the player chip (count only, never faces).
+    if (pl && st.mode === 'jahat' && st.cards && Array.isArray(st.cards.handCounts)) {
+      const nameEl = el.querySelector('.player-name');
+      if (nameEl) nameEl.insertAdjacentHTML('beforeend', ` <span class="ludo-hand-count">🃏×${st.cards.handCounts[pi] || 0}</span>`);
+    }
   });
-  // Turn ring: purple-white striped circle rotating around the turn
-  // player's yard (Sensei 2026-11-03). Hidden when the game is over.
+  // Stun yard overlays (Sensei 2026-11-11): kesetrum follows live stun state.
+  ludoSyncStunOverlays(st);
+  // Turn ring visibility: hidden when game over. POSITION is owned by
+  // the animation queue (see 'turn' event) — never set synchronously here,
+  // otherwise it jumps ahead of unfinished animations (Sensei 2026-11-04).
   const ring = $('ludo-turn-ring');
-  if (ring) {
-    if (st.over) {
-      ring.style.display = 'none';
-    } else {
-      ring.style.display = '';
-      ring.className = `ludo-turn-ring ring-${LUDO_COLORS[st.turn]}`;
-    }
-  }
-  const turnPlayer = m.players[st.turn];
-  const turnBadge = $('ludo-turn-badge');
-  const badgeText = turnPlayer ? `Giliran: ${turnPlayer.nickname}` : '';
-  if (turnBadge.textContent !== badgeText) {
-    turnBadge.textContent = badgeText;
-    turnBadge.classList.remove('swap');
-    void turnBadge.offsetWidth;
-    turnBadge.classList.add('swap');
-  }
-  // Foony-style turn prompt callout above the dice (own turn only).
-  const prompt = $('ludo-prompt');
-  let promptText = '';
-  if (!st.over) {
-    if (isMyTurn && st.phase === 'roll') promptText = 'LEMPAR DADUNYA! 🎲';
-    else if (isMyTurn && st.phase === 'move') promptText = 'KETUK SEBUAH PION. 👆';
-    else if (isMyTurn && st.phase === 'attack') promptText = 'PILIH TARGET! 🎯';
-    else if (st.phase === 'plantRanjau' && st.pendingPlant) promptText = '💣 KETUK PETAK KUNING UNTUK TANAM RANJAU!';
-    else if (st.phase === 'teleportDest' && st.pendingTeleport) promptText = '🌀 PILIH TUJUAN TELEPORT!';
-    else if (st.phase === 'escapeDest' && st.pendingEscape) promptText = '💨 PILIH TUJUAN ESCAPE!';
-    else if ((st.phase === 'defense' || st.phase === 'mineDefense') && st.pendingDefense && st.pendingDefense.defender === mySeat) {
-      promptText = st.phase === 'mineDefense' ? '💥 RANJAU MELEDAK!' : '🛡️ BIDAKMU DISERANG!';
-    }
-  }
-  if (prompt) {
-    if (prompt.textContent !== promptText) prompt.textContent = promptText;
-    prompt.classList.toggle('hidden', !promptText);
-  }
-  // Yard dice: only the turn holder's own dice is clickable, and only
-  // in 'roll' phase (Sensei 2026-11-03). Others are dimmed.
-  const canRoll = isMyTurn && st.phase === 'roll';
+  if (ring && st.over) ring.style.display = 'none';
+  const turnPlayer = ludoPlayerBySeat(m, st.turn);
+  $('ludo-turn-badge').textContent = turnPlayer ? `Giliran: ${turnPlayer.nickname}` : '';
+  // Yard dice interactivity: only my own dice, only in my roll phase,
+  // never while an animation is playing.
+  const canRoll = isMyTurn && myPhase === 'roll' && !ludoAnimBusy() && !st.over;
   for (let pi = 0; pi < 4; pi++) {
     const btn = ludoDiceEls[pi];
     if (!btn) continue;
     const mine = pi === mySeat;
-    const active = mine && canRoll;
-    btn.disabled = !active;
-    btn.classList.toggle('rolling', active);
-    btn.onclick = active ? () => send('ludo_roll') : null;
+    btn.classList.toggle('active', canRoll && mine);
+    btn.classList.toggle('dim', !mine || st.over);
+    btn.onclick = (mine && canRoll) ? () => send('ludo_roll') : null;
+    btn.disabled = !(mine && canRoll);
   }
-  // ---- Decision popups: attack draw, target defense (Sensei 2026-11-03).
-  // Popup deferral (Sensei 2026-11-03): while a dice animation runs,
-  // NO popup may appear. The keys stay unset so the popups show on the
-  // re-render triggered when the animation finishes.
-  const deferPopup = ludoDiceAnimating;
-  // Shown once per pending attack/defense; dismissed automatically if
-  // the phase moves on (timer, rejoin, etc.).
-  const atk = st.pendingAttack;
-  if (st.phase === 'attack' && atk && isMyTurn && !deferPopup) {
-    const key = `${atk.kind}:${atk.attacker}`;
-    if (ludoAttackModalKey !== key) {
-      ludoAttackModalKey = key;
-      showLudoAttackModal(atk, st);
-    }
-  } else {
-    if (ludoAttackModalKey && ludoModalKind === 'attack') { hideModal(); ludoModalKind = null; }
-    ludoAttackModalKey = null;
+  // Next button (Sensei 2026-11-04): enabled only when my turn actions
+  // are done (rolled + moved, or rolled with no moves). Prevents next
+  // player from rolling before I finish my turn.
+  // 2026-11-07 (Sensei): canNext + isSolo are the ground truth for the
+  // status line too — in a solo vs-computer room Next is never
+  // pressable (the turn auto-advances), so the status must never tell
+  // the player to tap Next there.
+  const canNext = isMyTurn && (myPhase === 'next' || (myPhase === 'stun' && ludoStunConfirmedSeq === st.stunSeq)) && !ludoAnimBusy() && !st.over && !ludoIntroPlaying;
+  const isSolo = m.players.every((p) => p.id === m.you || p.isBot);
+  const nextBtn = $('btn-ludo-next');
+  if (nextBtn) {
+    nextBtn.disabled = !canNext;
+    nextBtn.classList.toggle('dim', !canNext);
+    ludoNextTimerUpdate(canNext);
   }
-  const dfn = st.pendingDefense;
-  // Defense modal for both 'defense' and 'mineDefense' phases (Sensei 2026-11-03).
-  if ((st.phase === 'defense' || st.phase === 'mineDefense') && dfn && dfn.defender === mySeat && !deferPopup) {
-    const key = `${st.phase}:${dfn.defender}:${dfn.attackKind}:${dfn.targetPlayer}:${dfn.targetToken}:${dfn.targetAbs ?? ''}`;
-    if (ludoDefenseModalKey !== key) {
-      ludoDefenseModalKey = key;
-      showLudoDefenseModal(dfn, st, mySeat);
-    }
-  } else {
-    if (ludoDefenseModalKey && ludoModalKind === 'defense') { hideModal(); ludoModalKind = null; }
-    ludoDefenseModalKey = null;
+  // Board quake warning (Sensei 2026-11-11): a pawn landing on an
+  // attack block shakes the board from that block — the attack is
+  // coming. Edge-detected on st.attack.seq (one quake per attack);
+  // enqueued so it plays after the pawn's move glide, and the job
+  // resolves fast so the attack flow is never blocked.
+  if (st.attack && st.attack.seq !== ludoQuakeAttackSeq) {
+    ludoQuakeAttackSeq = st.attack.seq;
+    const [br, bc] = LUDO_PATH[st.attack.block];
+    ludoEnqueue(async () => {
+      ludoQuake([{ r: br, c: bc }]);
+      await ludoWait(120);
+    });
   }
-  // Draw ceremony popup (Sensei 2026-11-03): broadcast to ALL players,
-  // not just the turn holder. Deferred while dice animates.
-  if (st.phase === 'draw' && st.pendingDrawCeremony && !deferPopup) {
-    const c = st.pendingDrawCeremony;
-    const key = `d-${st.turn}-${c.stage}-${c.card ? c.card.id : 'x'}`;
-    if (ludoDrawModalKey !== key) {
-      ludoDrawModalKey = key;
-      showLudoDrawModal(c, st, m, mySeat);
-    }
-  } else {
-    if (ludoDrawModalKey && ludoModalKind === 'draw') { hideModal(); ludoModalKind = null; }
-    ludoDrawModalKey = null;
-  }
-  // Burn notice (Sensei 2026-11-03): attack card unusable, returned to deck.
-  if (st.drawBurned && !deferPopup) {
-    const key = `burn-${st.drawBurned.kind}-${st.drawBurned.t || ''}`;
-    if (ludoBurnModalKey !== key) {
-      ludoBurnModalKey = key;
-      ludoModalKind = 'burn';
-      showModal('🔥 Kartu Hangus',
-        `<p><strong>${escapeHtml(st.drawBurned.name)}</strong> tidak ada kondisi yang bisa dipakai — balikin kartu ke deck.</p>`,
-        [{ label: 'Confirm', cls: 'primary', onClick: () => { ludoModalKind = null; } }],
-        'ludo-modal');
-    }
-  } else if (!st.drawBurned) {
-    ludoBurnModalKey = null;
-  }
-  // Choose-capture popup (Sensei 2026-11-03): 2+ victims, pick one.
-  // Also used for stompChoose (stomp with 2+ victims).
-  // Deferred while a dice animation runs, like other popups.
-  if ((st.phase === 'chooseCapture' || st.phase === 'stompChoose') && st.pendingCaptureChoice && isMyTurn && !deferPopup) {
-    const key = `cc-${st.phase}-${st.turn}-${st.pendingCaptureChoice.victims.length}`;
-    if (ludoCaptureModalKey !== key) {
-      ludoCaptureModalKey = key;
-      showLudoChooseCaptureModal(st.pendingCaptureChoice, st, m);
-    }
-  } else {
-    if (ludoCaptureModalKey && ludoModalKind === 'chooseCapture') { hideModal(); ludoModalKind = null; }
-    ludoCaptureModalKey = null;
-  }
-  // Booster gate (Sensei 2026-11-03): server-driven. While
-  // boosterDecisionPending, the player must answer the Ya/Tidak prompt;
-  // tokens stay unclickable until the decision is sent.
-  if (st.phase === 'move' && isMyTurn && st.boosterDecisionPending && !deferPopup) {
-    const key = `b-${st.turn}-${st.dice}-${st.sixCount}`;
-    if (ludoBoosterPromptKey !== key) {
-      ludoBoosterPromptKey = key;
-      showLudoBoosterPrompt(st, mySeat);
-    }
-  } else {
-    if (ludoBoosterPromptKey && ludoModalKind === 'booster-prompt') { hideModal(); ludoModalKind = null; }
-    ludoBoosterPromptKey = null;
-  }
-  let status = '';
-  if (st.over) status = st.winner !== null ? `🏆 Pemenang: ${m.players[st.winner].nickname}` : 'Game selesai.';
-  else if (st.phase === 'end') status = `Giliran ${turnPlayer.nickname} selesai.`;
-  else if (st.phase === 'standby') status = isMyTurn ? 'Bersiap — giliranmu dimulai…' : `Bersiap — giliran ${turnPlayer.nickname} dimulai…`;
-  else if (st.phase === 'roll') status = isMyTurn ? 'Giliranmu — kocok dadumu di sangkarmu.' : `Menunggu ${turnPlayer.nickname} mengocok dadu…`;
-  else if (st.phase === 'move') status = isMyTurn ? `Dadu: ${st.dice} → langkah: ${st.steps}. Klik tokenmu yang menyala, atau pakai 1 kartu netral dulu.` : `Menunggu ${turnPlayer.nickname} jalan ${st.steps} langkah…`;
-  else if (st.phase === 'attack') status = isMyTurn ? 'Kartu attack: tentukan Pakai di popup, lalu klik bidak target.' : `${turnPlayer.nickname} sedang memakai kartu attack…`;
-  else if (st.phase === 'plantRanjau') status = st.pendingPlant ? 'Pilih petak kuning untuk menanam ranjau.' : 'Menanam ranjau…';
-  else if (st.phase === 'teleportDest') status = st.pendingTeleport ? 'Pilih tujuan teleport (petak kuning).' : 'Teleport…';
-  else if (st.phase === 'escapeDest') status = st.pendingEscape ? 'Pilih tujuan escape (petak kuning).' : 'Escape…';
-  else if (st.phase === 'mineDefense') status = st.pendingDefense && st.pendingDefense.defender === mySeat ? '💥 Ranjau meledak! Tentukan di popup: Bertahan atau Terima.' : 'Ranjau meledak — menunggu defense…';
-  else if (st.phase === 'defense') status = st.pendingDefense && st.pendingDefense.defender === mySeat ? 'Bidakmu diserang! Tentukan di popup: Bertahan atau Terima serangan.' : 'Ada serangan — menunggu defense…';
-  else if (st.phase === 'stompChoose') status = isMyTurn ? 'Pilih 1 bidak yang akan diinjak.' : `Menunggu ${turnPlayer.nickname} memilih bidak…`;
-  else if (st.phase === 'swap') status = isMyTurn ? 'Tanganmu sudah penuh (3). Pilih 1 kartu lama untuk ditukar, atau Pertahankan tanganmu.' : 'Menunggu keputusan tukar kartu…';
-  else if (st.phase === 'confirm') status = isMyTurn ? 'Giliranmu selesai — klik Confirm di popup.' : `Menunggu ${turnPlayer.nickname} konfirmasi…`;
-  $('ludo-status').textContent = status;
-  // Confirm stopper (Sensei 2026-11-03): turn holder gets a popup plus
-  // the "..." thinking bubble; everyone else gets "waiting~".
-  // Deferred while a dice animation runs (Sensei 2026-11-03).
-  const confirmKey = st.phase === 'confirm' && !st.over ? `c-${st.turn}-${st.pendingConfirm && st.pendingConfirm.noMove ? 1 : 0}` : null;
-  if (confirmKey && isMyTurn && !deferPopup) {
-    if (ludoConfirmModalKey !== confirmKey) {
-      ludoConfirmModalKey = confirmKey;
-      ludoModalKind = 'confirm';
-      const noMove = st.pendingConfirm && st.pendingConfirm.noMove;
-      showModal('⏸️ Konfirmasi Giliran',
-        `<p>${noMove ? 'Tidak ada bidak yang bisa bergerak turn ini, next turn, klik confirm.' : 'Giliranmu sudah selesai, pindahkan turn. Klik confirm.'}</p>`,
-        // Key stays set until the phase leaves 'confirm' so the popup
-        // never flickers back while the server processes the click.
-        [{ label: 'Confirm', cls: 'primary', onClick: () => { send('ludo_confirm'); } }]);
-    }
-  } else if (ludoConfirmModalKey) {
-    ludoConfirmModalKey = null;
-    if (ludoModalKind === 'confirm') { ludoModalKind = null; hideModal(); }
-  }
-  board.querySelectorAll('.ludo-base-name').forEach((el) => {
-    const pi = LUDO_COLORS.indexOf(el.dataset.color);
-    const inConfirm = st.phase === 'confirm' && !st.over;
-    el.classList.toggle('thinking', inConfirm && pi === st.turn);
-    el.classList.toggle('waiting', inConfirm && pi !== st.turn);
-  });
-  const actions = $('ludo-actions');
-  actions.innerHTML = '';
-  // Rolling is done by tapping your own yard dice (see yard dice loop below);
-  // no separate roll button, so it can never be tapped by mistake.
-  if (isMyTurn && st.phase === 'attack') {
-    const b = document.createElement('button');
-    b.className = 'btn ghost'; b.textContent = '⏭️ Lewati (kartu hangus, balik ke deck)';
-    b.onclick = () => send('ludo_pass_attack');
-    actions.appendChild(b);
-  }
-  // Defense is decided in the popup (showLudoDefenseModal); no action
-  // button here, so it can never be tapped by mistake.
-  if (isMyTurn && st.phase === 'swap' && st.pendingDraw) {
-    const b = document.createElement('button');
-    b.className = 'btn ghost'; b.textContent = 'Pertahankan tangan (kartu baru hangus)';
-    b.onclick = () => send('ludo_swap', { oldCardId: null });
-    actions.appendChild(b);
-  }
-  $('ludo-deck').textContent = `· deck: ${st.deckCount} kartu`;
-  const handBox = $('ludo-hand');
-  handBox.innerHTML = '';
-  const myHand = st.players[mySeat] ? (st.players[mySeat].hand || []) : [];
-  if (!myHand.length) handBox.innerHTML = '<p class="muted">Belum ada kartu simpanan.</p>';
-  for (const card of myHand) {
-    const info = st.cardInfo[card.kind];
-    const el = document.createElement('button');
-    el.className = `ludo-card card-${card.group}`;
-    el.title = info.name;
-    el.innerHTML = ludoCardFace(card, info);
-    // Usable booster cards open the confirm popup; everything else
-    // opens the info bubble. Defense is picked inside its own popup.
-    const usableBooster = card.group === 'neutral' && isMyTurn && st.phase === 'move' && !st.neutralUsed;
-    el.onclick = () => (usableBooster ? showLudoBoosterModal(card, st) : showLudoBubble(card, st));
-    if (isMyTurn && st.phase === 'swap') {
-      const swapBtn = document.createElement('button');
-      swapBtn.className = 'btn secondary small';
-      swapBtn.textContent = 'Tukar kartu ini';
-      swapBtn.onclick = (e) => { e.stopPropagation(); send('ludo_swap', { oldCardId: card.id }); };
-      const wrap = document.createElement('span');
-      wrap.className = 'ludo-card-wrap';
-      wrap.appendChild(el); wrap.appendChild(swapBtn);
-      handBox.appendChild(wrap);
+  // Ludo Jahat: pass-button visibility + poison picker (color buttons).
+  // The target clickables are applied in the token loop above and in
+  // ludoRefreshInputs; this call only (re)syncs the pass button.
+  ludoApplyAttackClickables(m, mySeat);
+  // Capture choice (Sensei 2026-11-10, fix 2): victim pawns pulse.
+  ludoApplyCaptureClickables(m, mySeat);
+  const picker = $('ludo-attack-picker');
+  if (picker) {
+    if (isMyTurn && myPhase === 'attack' && st.attack && st.attack.kind === 'poison') {
+      picker.classList.remove('hidden');
+      picker.innerHTML = '<span class="ludo-attack-label">Racun siapa?</span>';
+      for (const t of (st.attack.targets || [])) {
+        const tpl = ludoPlayerBySeat(m, t.player);
+        const b = document.createElement('button');
+        b.className = `ludo-poison-btn poison-${LUDO_COLORS[t.player]}`;
+        b.textContent = `☠️ ${tpl ? tpl.nickname : LUDO_COLOR_ID[LUDO_COLORS[t.player]]}`;
+        b.onclick = () => send('ludo_attack', { target: { player: t.player } });
+        picker.appendChild(b);
+      }
     } else {
-      handBox.appendChild(el);
+      picker.classList.add('hidden');
+      picker.innerHTML = '';
     }
   }
-  if (isMyTurn && st.phase === 'swap' && st.pendingDraw) {
-    const info = st.cardInfo[st.pendingDraw.kind];
-    const div = document.createElement('div');
-    div.className = 'muted';
-    div.textContent = `Kartu baru: ${info.name} (${st.pendingDraw.group === 'defense' ? 'Defense' : 'Netral'}). Tukar dengan 1 kartu di atas, atau pertahankan tanganmu.`;
-    handBox.appendChild(div);
+  // Ludo Jahat: stun Confirm (once per stun turn). A 'confirm' modal
+  // survives fresh game states (hideModalUnlessConfirm) until the
+  // player taps OK — only then does Next become enabled. Re-show it
+  // if another confirm (e.g. Keluar?) dismissed it without confirming.
+  // Stun text (Sensei 2026-11-10): the full duration comes from
+  // st.effectTurns.stun, the remaining turns live from
+  // st.effects.stunned — never hardcoded.
+  const stunTotal = (st.effectTurns && st.effectTurns.stun) || 2;
+  const stunLeft = (st.effects && st.effects.stunned && st.effects.stunned[mySeat]) || 0;
+  if (isMyTurn && myPhase === 'stun' && ludoStunConfirmedSeq !== st.stunSeq
+    && $('modal').classList.contains('hidden')) {
+    showModal('Kamu kena petir! ⚡',
+      `<p class="muted">Kamu terkena stun ${stunTotal} turn (sisa ${stunLeft} turn) — tidak bisa kocok dadu atau bergerak. Konfirmasi dulu, lalu ketuk Next.</p>`,
+      [{ label: 'OK, paham', cls: 'primary', onClick: () => {
+        ludoStunConfirmedSeq = st.stunSeq;
+        ludoRefreshInputs();
+      } }], 'confirm');
   }
-  // Action log (Sensei 2026-11-03): scrollable history; card names are
-  // clickable to show the card's effect info.
+  // Status line.
+  let status = '';
+  if (st.over) {
+    const winPl = st.winner !== null ? ludoPlayerBySeat(m, st.winner) : null;
+    status = winPl ? `🏆 Pemenang: ${winPl.nickname}` : 'Game selesai.';
+  } else if (st.pendingCapture) {
+    // Capture choice (Sensei 2026-11-10, fix 2): the mover picks one
+    // victim among the pawns sharing the landing square.
+    status = isMyTurn
+      ? 'Pilih 1 bidak musuh yang diinjak — ketuk bidak korban yang menyala.'
+      : `Menunggu ${turnPlayer ? turnPlayer.nickname : ''} memilih bidak yang diinjak…`;
+  } else if (myPhase === 'attack') {
+    // Ludo Jahat: the caster picks a target (or passes); the others wait.
+    if (isMyTurn) {
+      status = st.attack.kind === 'poison'
+        ? 'Serangan ☠️ Racun — Debuff! Pilih warna lawan di bawah — atau Lewati serangan.'
+        : `Serangan ${LUDO_ATTACK_NAMES[st.attack.kind]}! Ketuk bidak musuh yang menyala — atau Lewati serangan.`;
+    } else {
+      status = `Menunggu ${turnPlayer ? turnPlayer.nickname : ''} memilih target serangan…`;
+    }
+  } else if (myPhase === 'stun') {
+    // Ludo Jahat: Confirm first, then Next (the button stays disabled
+    // until the player confirms — see canNext above).
+    if (isMyTurn) {
+      status = (ludoStunConfirmedSeq === st.stunSeq)
+        ? 'Giliranmu selesai (stun) — ketuk Next untuk lanjut.'
+        : `Anda terkena stun ${stunTotal} turn (sisa ${stunLeft} turn) ⚡ — konfirmasi dulu, lalu ketuk Next.`;
+    } else {
+      status = `Menunggu ${turnPlayer ? turnPlayer.nickname : ''} (stun)…`;
+    }
+  } else if (myPhase === 'roll') {
+    status = isMyTurn ? 'Giliranmu — kocok dadumu di kandang.' : `Menunggu ${turnPlayer ? turnPlayer.nickname : ''} mengocok dadu…`;
+  } else if (myPhase === 'move') {
+    status = isMyTurn ? `Dadu: ${st.dice} — ketuk bidakmu yang menyala.` : `Menunggu ${turnPlayer ? turnPlayer.nickname : ''} jalan ${st.steps} langkah…`;
+  } else if (myPhase === 'next') {
+    if (isMyTurn) {
+      // Solo: the turn auto-advances, Next is never pressable — never
+      // mention it. Multiplayer: mention it only while the button is
+      // actually enabled (during the animation beat it is not yet).
+      status = (!isSolo && canNext) ? 'Giliranmu selesai — ketuk Next untuk lanjut.' : 'Giliranmu selesai.';
+    } else if (turnPlayer && (turnPlayer.isBot || turnPlayer.takenOver)) {
+      // Bots auto-click Next on the server (1.5s delay) — they never
+      // "tap" anything, so don't say "ketuk Next" for them.
+      status = `Menunggu ${turnPlayer.nickname}…`;
+    } else {
+      status = `Menunggu ${turnPlayer ? turnPlayer.nickname : ''} ketuk Next…`;
+    }
+  } else {
+    status = `Menunggu ${turnPlayer ? turnPlayer.nickname : ''}…`;
+  }
+  $('ludo-status').textContent = status;
+  // Kartu panel (Ludo Jahat): the former Info box is now the hand +
+  // deck panel; in Normal mode there are no cards at all.
+  const infoEl = $('ludo-info');
+  const infoCard = infoEl ? infoEl.closest('.ludo-info-card') : null;
+  const isJahat = st.mode === 'jahat';
+  if (infoCard) infoCard.classList.toggle('hidden', !isJahat);
+  if (infoEl && isJahat) {
+    const cards = st.cards || null;
+    const handN = cards && Array.isArray(cards.hand) ? cards.hand.length : 0;
+    const titleEl = $('ludo-cards-title');
+    if (titleEl) titleEl.textContent = `🃏 Kartu (${handN}/3)`;
+    infoEl.innerHTML = renderLudoCards(cards);
+    if (cards && typeof cards.shuffleSeq === 'number') {
+      if (ludoLastShuffleSeq >= 0 && cards.shuffleSeq > ludoLastShuffleSeq) {
+        const deck = $('ludo-deck');
+        if (deck) {
+          deck.classList.add('shuffling');
+          setTimeout(() => deck.classList.remove('shuffling'), 1000);
+        }
+      }
+      ludoLastShuffleSeq = cards.shuffleSeq;
+    }
+  }
+  // Info rows (Giliran/Mode/Waktu) moved to the turn line + header:
+  // Giliran lives in the header turn badge; Mode, Waktu and the effect
+  // status rows live in the line below the status text.
+  const effectsEl = $('ludo-effects');
+  if (effectsEl) {
+    const playMs = S.ludoMeta && S.ludoMeta.playStartedAt
+      ? Date.now() - S.ludoMeta.playStartedAt : 0;
+    effectsEl.innerHTML = ludoEffectsHTML(st, m, playMs);
+  }
+  // Purple draw-block ring: positioned from LUDO_PATH, like the
+  // attack tiles — never hardcoded pixels.
+  const drawRing = $('ludo-draw-ring');
+  if (drawRing) {
+    const cards = st.cards || null;
+    const abs = cards && cards.deckReady ? cards.drawBlock : null;
+    if (typeof abs === 'number' && LUDO_PATH[abs]) {
+      const pos = ludoTrackPos(abs);
+      drawRing.style.left = `${pos.left}%`;
+      drawRing.style.top = `${pos.top}%`;
+      drawRing.classList.remove('hidden');
+    } else {
+      drawRing.classList.add('hidden');
+    }
+  }
+  ludoSyncCardModals(st, mySeat);
+  // Action log (latest last).
   const logBox = $('ludo-log');
   if (logBox) {
     logBox.innerHTML = '';
     for (const entry of (st.log || [])) {
       const p = document.createElement('p');
       p.className = 'ludo-log-entry';
-      if (entry.cardKind && st.cardInfo[entry.cardKind]) {
-        const info = st.cardInfo[entry.cardKind];
-        // Split text on the card name to make it clickable.
-        const parts = entry.text.split(info.name);
-        parts.forEach((part, i) => {
-          p.appendChild(document.createTextNode(part));
-          if (i < parts.length - 1) {
-            const link = document.createElement('span');
-            link.className = 'ludo-log-card';
-            link.textContent = info.name;
-            link.onclick = () => showLudoBubble({ kind: entry.cardKind }, st);
-            p.appendChild(link);
-          }
-        });
-      } else {
-        p.textContent = entry.text;
-      }
+      p.textContent = entry;
       logBox.appendChild(p);
     }
     logBox.scrollTop = logBox.scrollHeight;
-  }
-  // Process one-shot animation events (Sensei 2026-11-03).
-  ludoProcessAnimEvents(st, board);
-  // Bot takeover: dark overlay + reclaim button (Sensei 2026-11-03).
-  ludoRenderTakeoverOverlay(m, board, mySeat);
-}
-// Bot takeover overlay: when my seat is driven by a bot, darken the board
-// and show "Ambil Alih Permainan" button (Sensei 2026-11-03).
-function ludoRenderTakeoverOverlay(m, board, mySeat) {
-  const st = m.state;
-  let overlay = board.querySelector('.ludo-takeover-overlay');
-  const isTakenOver = m.players[mySeat] && m.players[mySeat].takenOver;
-  if (!isTakenOver || st.over) {
-    if (overlay) overlay.remove();
-    return;
-  }
-  if (!overlay) {
-    overlay = document.createElement('div');
-    overlay.className = 'ludo-takeover-overlay';
-    overlay.innerHTML = `<p>🤖 Bot sedang memainkan bidakmu.<br>Ketuk tombol untuk mengambil alih kembali.</p>`;
-    const btn = document.createElement('button');
-    btn.className = 'btn primary';
-    btn.textContent = '🎮 Ambil Alih Permainan';
-    btn.onclick = () => send('ludo_reclaim', {});
-    overlay.appendChild(btn);
-    board.appendChild(overlay);
-  }
-}
-// One-shot animation events: mine blast, shatter, chain, teleport (Sensei 2026-11-03).
-function ludoProcessAnimEvents(st, board) {
-  const events = st.animEvents || [];
-  for (const ev of events) {
-    if (ludoSeenAnimEvents.has(ev.id)) continue;
-    ludoSeenAnimEvents.add(ev.id);
-    if (ev.type === 'mineBlast') ludoAnimMineBlast(board, ev.abs);
-    else if (ev.type === 'shatter') ludoAnimShatter(ev.player, ev.token);
-    else if (ev.type === 'chain') ludoAnimChainPull(board, ev.fromAbs, ev.toAbs, ev.player, ev.token);
-    else if (ev.type === 'teleport') ludoAnimTeleport(board, ev.fromAbs, ev.toAbs, ev.player, ev.token);
-  }
-  // Bound the seen set.
-  if (ludoSeenAnimEvents.size > 50) {
-    const arr = Array.from(ludoSeenAnimEvents).slice(-30);
-    ludoSeenAnimEvents.clear();
-    arr.forEach((id) => ludoSeenAnimEvents.add(id));
-  }
-}
-// Mine blast: explosion at block (Sensei 2026-11-03).
-function ludoAnimMineBlast(board, abs) {
-  if (abs === null || abs === undefined || !LUDO_PATH[abs]) return;
-  const [r, c] = LUDO_PATH[abs];
-  const el = document.createElement('div');
-  el.className = 'ludo-explosion';
-  el.style.left = `${(c + 0.5) / 15 * 100}%`;
-  el.style.top = `${(r + 0.5) / 15 * 100}%`;
-  el.innerHTML = '<div class="blast"></div><div class="ring"></div>';
-  board.appendChild(el);
-  setTimeout(() => el.remove(), 800);
-}
-// Shatter: pawn breaks (Sensei 2026-11-03).
-function ludoAnimShatter(player, token) {
-  const key = `${player}:${token}`;
-  const el = ludoTokenEls[key];
-  if (!el) return;
-  el.classList.add('shattered');
-  setTimeout(() => el.classList.remove('shattered'), 700);
-}
-// Chain: chain from destination to pawn, then pull (Sensei 2026-11-03).
-// fromAbs = destination (where pawn will end up), toAbs = pawn's current position.
-function ludoAnimChainPull(board, fromAbs, toAbs, player, token) {
-  if (!LUDO_PATH[fromAbs] || !LUDO_PATH[toAbs]) return;
-  const [r1, c1] = LUDO_PATH[fromAbs];
-  const [r2, c2] = LUDO_PATH[toAbs];
-  const x1 = (c1 + 0.5) / 15 * 100, y1 = (r1 + 0.5) / 15 * 100;
-  const x2 = (c2 + 0.5) / 15 * 100, y2 = (r2 + 0.5) / 15 * 100;
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.classList.add('ludo-chain-svg');
-  svg.setAttribute('viewBox', '0 0 100 100');
-  svg.setAttribute('preserveAspectRatio', 'none');
-  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  // Curved chain for visual interest.
-  const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - 8;
-  path.setAttribute('d', `M ${x1} ${y1} Q ${mx} ${my} ${x2} ${y2}`);
-  svg.appendChild(path);
-  board.appendChild(svg);
-  // Remove after animation; the pawn move itself is handled by snapshot diff.
-  setTimeout(() => svg.remove(), 1200);
-}
-// Teleport: dissolve at origin, appear at destination (Sensei 2026-11-03).
-function ludoAnimTeleport(board, fromAbs, toAbs, player, token) {
-  const key = `${player}:${token}`;
-  const el = ludoTokenEls[key];
-  if (el) {
-    el.classList.add('teleporting');
-    setTimeout(() => el.classList.remove('teleporting'), 700);
-  }
-  if (LUDO_PATH[fromAbs]) {
-    const [r1, c1] = LUDO_PATH[fromAbs];
-    const out = document.createElement('div');
-    out.className = 'ludo-teleport-out';
-    out.style.left = `${(c1 + 0.5) / 15 * 100}%`;
-    out.style.top = `${(r1 + 0.5) / 15 * 100}%`;
-    board.appendChild(out);
-    setTimeout(() => out.remove(), 600);
-  }
-  if (LUDO_PATH[toAbs]) {
-    const [r2, c2] = LUDO_PATH[toAbs];
-    const inp = document.createElement('div');
-    inp.className = 'ludo-teleport-in';
-    inp.style.left = `${(c2 + 0.5) / 15 * 100}%`;
-    inp.style.top = `${(r2 + 0.5) / 15 * 100}%`;
-    board.appendChild(inp);
-    setTimeout(() => inp.remove(), 600);
   }
 }
 
@@ -2778,9 +8623,63 @@ document.addEventListener('DOMContentLoaded', () => {
     b.onclick = () => enterGame(b.dataset.game);
   }
   $('btn-back-menu').onclick = () => showScreen('screen-landing');
-  $('btn-nick-save').onclick = saveNickFromModal;
-  $('btn-nick-cancel').onclick = closeNickModal;
-  $('nick-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveNickFromModal(); });
+  // 2026-11-09 (Sensei): manual login retry — shown when the
+  // automatic backoff gave up, so the user is never a silent guest.
+  $('login-retry').onclick = retryLogin;
+  // 2026-11-06 (Fase 4): eye icon in every chat panel head.
+  document.querySelectorAll('.chat-eye').forEach((b) => {
+    b.onclick = () => toggleSpectatorList(b.closest('.chat-panel'));
+  });
+  $('btn-ngintip').onclick = () => openNgintip();
+  // Home interaktif (Sensei 2026-11-19): See more collapse button,
+  // Arona companion tap, status-strip avatar -> Me screen.
+  $('btn-hide-more').onclick = () => toggleHomeMore();
+  $('home-arona-btn').onclick = tapHomeArona;
+  $('home-avatar').onclick = () => showScreen('screen-profile');
+  $('btn-spectate-exit').onclick = exitSpectating;
+  $('btn-back-ngintip').onclick = () => showScreen('screen-landing');
+  $('btn-watch-refresh').onclick = () => refreshWatchList();
+  // Turnamen (Sensei 2026-11-21).
+  $('btn-tournament').onclick = () => openTournamentList();
+  $('btn-back-tournament-list').onclick = () => showScreen('screen-landing');
+  $('btn-tournament-refresh').onclick = () => refreshTournamentList();
+  $('btn-tournament-create').onclick = () => openTournamentCreate();
+  $('btn-back-tournament-create').onclick = () => openTournamentList();
+  document.querySelectorAll('#tournament-game .seg-btn').forEach((b) => {
+    b.onclick = () => selectTournamentGame(b.dataset.game);
+  });
+  $('btn-tournament-submit').onclick = () => submitTournamentCreate();
+  // Turnamen v2 — pendaftaran + arsip (Fase 1, 2026-11-25).
+  $('btn-tournament-v2').onclick = () => openTournamentV2List();
+  $('btn-back-t2-list').onclick = () => openTournamentList();
+  $('btn-t2-refresh').onclick = () => refreshTournamentV2List();
+  $('btn-t2-create').onclick = () => openTournamentV2Create();
+  $('btn-t2-archive').onclick = () => openTournamentArchive();
+  $('btn-back-t2-create').onclick = () => openTournamentV2List();
+  document.querySelectorAll('#t2-game .seg-btn').forEach((b) => {
+    b.onclick = () => selectTournamentV2Game(b.dataset.game);
+  });
+  $('btn-t2-submit').onclick = () => submitTournamentV2Create();
+  $('btn-back-t2-archive').onclick = () => openTournamentV2List();
+  $('btn-t2-archive-refresh').onclick = () => refreshTournamentArchive();
+  $('btn-back-t2-detail').onclick = () => (S.t2DetailFrom === 'archive' ? openTournamentArchive() : openTournamentV2List());
+  $('btn-t2-detail-refresh').onclick = () => refreshTournamentV2Detail();
+  $('btn-destroy-tournament').onclick = () => {
+    showModal('Hancurkan room turnamen?',
+      '<p class="muted">Semua pemain dikeluarkan dan room ditutup. Tindakan ini tidak bisa dibatalkan.</p>',
+      [
+        { label: 'Ya, hancurkan', cls: 'danger', onClick: () => { if (S.roomCode) forgetRefereeRoom(S.roomCode); send('ref_destroy'); } },
+        { label: 'Batal', cls: 'ghost', onClick: null },
+      ], 'confirm');
+  };
+  // Referee bar + pause banner (in-game, referee only). Pause/resume
+  // both route through ref_pause/ref_resume — the server owns the
+  // 5-minute cap + auto-resume, so a double-tap is harmless.
+  $('btn-ref-pause').onclick = () => send(S.paused ? 'ref_resume' : 'ref_pause');
+  $('btn-pause-resume').onclick = () => send('ref_resume');
+  $('btn-ref-players').onclick = () => openRefSheet();
+  $('ref-sheet-close').onclick = () => closeRefSheet();
+  $('ref-sheet-backdrop').onclick = (e) => { if (e.target.id === 'ref-sheet-backdrop') closeRefSheet(); };
   // MABAR.io tab bar
   document.querySelectorAll('#tabbar .tab').forEach((b) => {
     b.onclick = () => showScreen(
@@ -2790,38 +8689,97 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('#set-gfx .seg-btn').forEach((b) => {
     b.onclick = () => setGfx(b.dataset.gfx);
   });
+  // Fase 6: dark mode + skin lokal (UNO back / aksen Ludo).
+  $('set-dark').onchange = (e) => setDarkMode(e.target.checked);
+  document.querySelectorAll('#set-uno-back .seg-btn').forEach((b) => {
+    b.onclick = () => setUnoBack(b.dataset.unoBack);
+  });
+  document.querySelectorAll('#set-ludo-accent .seg-btn').forEach((b) => {
+    b.onclick = () => setLudoAccent(b.dataset.ludoAccent);
+  });
   $('btn-ping').onclick = runPing;
+  // Logout (Sensei 2026-11-08): the ONLY logout button, in Settings,
+  // behind a Yes/No confirm (confirmLogout).
+  $('btn-logout-settings').onclick = confirmLogout;
+  // Release announce: re-read the current "Yang Baru" from Settings.
+  $('btn-announce').onclick = () => openAnnounce();
   $('btn-testbot').onclick = openTestBot;
   $('btn-ludo-bot').onclick = () => {
     if (!ensureHello()) return;
-    send('create_ludo_bot_room', {});
+    // Ludo Jahat (Sensei 2026-11-09, Part 4): solo mode from the picker.
+    send('create_ludo_bot_room', { mode: $('ludo-bot-mode').value });
   };
-  $('btn-leave-ludo').onclick = () => confirmExit('Keluar dari room?', () => send('leave_room'));
+
+  $('btn-leavegame-ludo').onclick = confirmLeaveGame;
+  $('btn-surrender-ludo').onclick = confirmSurrender;
+  buildLudoQuickEmotes();
+  const nextBtnInit = $('btn-ludo-next');
+  if (nextBtnInit) nextBtnInit.onclick = () => {
+    if (ludoNextTimer) { clearInterval(ludoNextTimer); ludoNextTimer = null; }
+    ludoNextWasEnabled = false;
+    ludoNextBadge(null);
+    send('ludo_next');
+  };
   document.querySelectorAll('.ai-btn').forEach((b) => {
     b.onclick = () => send('create_chess_ai_room', { persona: b.dataset.persona });
   });
-  // profile tab
-  $('profile-avatar').onclick = () => {
-    $('avatar-picker').classList.toggle('hidden');
-    renderAvatarPicker();
-  };
+  // v40: ketuk avatar di Me -> menu pilihan (Avatar / Bingkai) ->
+  // picker modal (bukan lagi picker inline). Tutup tanpa Simpan = batal.
+  $('profile-avatar').onclick = () => openAvatarMenu();
+  $('btn-picker-back').onclick = () => closePicker(false);
+  $('btn-picker-close').onclick = () => closePicker(false);
+  initProfileTabs();
+  // v39: picker choices only apply on Save (staged until then).
+  $('btn-save-avatar').onclick = saveAvatarPick;
+  $('btn-save-frame').onclick = saveFramePick;
   $('btn-profile-save-nick').onclick = saveNickFromProfile;
+  $('btn-profile-edit').onclick = openProfileEdit;
+  $('btn-profile-edit-close').onclick = closeProfileEdit;
+  // Fase 4: toko — Me -> tombol toko -> toko -> kembali ke Me.
+  // Sensei 2026-12-17: floating Toko di menu utama membuka toko yang
+  // sama dan kembali ke menu utama. Tamu yang mengetuk tombol login
+  // di toko masuk dengan Google seperti dari landing.
+  $('btn-open-shop').onclick = () => openShop('screen-profile');
+  $('btn-shop-fab').onclick = () => openShop('screen-landing');
+  $('btn-back-shop').onclick = () => showScreen(shopReturnScreen);
+  $('btn-shop-login').onclick = () => signInWithGoogle();
+  // Fase 3: daily login claim — the button is disabled at once so a
+  // double tap cannot send two claims; the server's 'account' reply
+  // re-renders the profile (or the error toast + timed re-render on
+  // failure). The server decides eligibility + reward, never the client.
+  $('btn-claim-daily').onclick = () => {
+    const b = $('btn-claim-daily');
+    b.disabled = true;
+    send('claim_daily', {});
+    setTimeout(() => renderProfile(), 1500);
+  };
+  // Same claim from home: one claim_daily flow, both buttons sync
+  // via renderDaily() when the server's 'account' reply lands.
+  $('btn-claim-daily-home').onclick = () => {
+    const b = $('btn-claim-daily-home');
+    b.disabled = true;
+    send('claim_daily', {});
+    setTimeout(() => renderProfile(), 1500);
+  };
+  // Fase 5: spin gratis + refresh leaderboard — tombol spin nonaktif
+  // seketika supaya double tap tidak mengirim dua spin; hadiah selalu
+  // dari balasan server (animasi angka hanya hiasan).
+  $('btn-spin').onclick = () => {
+    const b = $('btn-spin');
+    b.disabled = true;
+    startSpinAnim();
+    send('spin', {});
+    setTimeout(() => renderProfile(), 1500);
+  };
+  $('btn-leaderboard-refresh').onclick = () => requestLeaderboard(true);
   $('btn-bio-edit').onclick = () => {
     $('profile-bio').disabled = false;
     $('bio-actions').classList.remove('hidden');
     $('profile-bio').focus();
   };
-  $('btn-bio-save').onclick = () => {
-    try { localStorage.setItem(BIO_KEY, $('profile-bio').value.trim()); } catch { /* private mode */ }
-    $('profile-bio').disabled = true;
-    $('bio-actions').classList.add('hidden');
-    toast('Bio tersimpan ✓');
-  };
-  $('btn-leave-truth').onclick = () => confirmExit('Keluar dari room?', () => send('leave_room'));
-  $('btn-create').onclick = () => {
-    if (!ensureHello()) return;
-    send('create_room', { game: S.game });
-  };
+  $('btn-bio-save').onclick = saveBioFromProfile;
+  $('btn-surrender-truth').onclick = confirmSurrender;
+  // Opsi B: tidak ada lagi "Buat Room" — room disediakan server.
   $('btn-bot').onclick = () => {
     if (!ensureHello()) return;
     send('create_bot_room', {
@@ -2837,44 +8795,129 @@ document.addEventListener('DOMContentLoaded', () => {
     send('join_room', { code });
   };
   $('btn-refresh').onclick = refreshRooms;
-  $('btn-copy').onclick = () => {
-    navigator.clipboard && navigator.clipboard.writeText($('lobby-code').textContent);
-    toast('Kode disalin! 📋');
+  $('btn-copy').onclick = copyLobbyCode;
+  // Lobby interaktif (Sensei 2026-11-19): bot size stepper + lobby
+  // Arona companion.
+  $('bot-size-minus').onclick = () => stepBotSize(-1);
+  $('bot-size-plus').onclick = () => stepBotSize(1);
+  $('lobby-arona-btn').onclick = tapLobbyArona;
+  // Voice chat (Sensei 2026-11-19): mic buttons (lobby bar + in-game
+  // FAB), earphone hint close, mute sheet (backdrop tap + Escape close).
+  // The chess header seats are wired once here (their containers persist
+  // across renders; voiceSeatTap reads data-pid at tap time).
+  $('btn-voice').onclick = toggleVoiceMic;
+  $('voice-mic-fab').onclick = toggleVoiceMic;
+  $('chess-me').onclick = () => voiceSeatTap($('chess-me'));
+  $('chess-opponent').onclick = () => voiceSeatTap($('chess-opponent'));
+  $('voice-ear-hint-close').onclick = dismissEarHint;
+  $('voice-sheet-close').onclick = closeVoiceSheet;
+  $('voice-sheet-backdrop').onclick = (ev) => {
+    if (ev.target === $('voice-sheet-backdrop')) closeVoiceSheet();
   };
-  $('btn-start').onclick = () => send('start_game', {
-    mode: S.game === 'uno' ? $('lobby-mode').value : 'normal',
-    unlimited: S.game === 'uno' ? $('lobby-unlimited').checked : false,
+  $('voice-sheet-mute').onclick = () => {
+    if (!voiceSheetPlayerId) return;
+    const p = (S.players || []).find((x) => x.id === voiceSheetPlayerId);
+    const name = p ? (p.nickname || 'Pemain') : 'Pemain';
+    const muted = !voiceMgr.isLocalMuted(voiceSheetPlayerId);
+    voiceMgr.setLocalMuted(voiceSheetPlayerId, muted);
+    toast(muted ? `${name} dibisukan di HP kamu saja.` : `${name} bisa kamu dengar lagi.`);
+    refreshVoiceSheet();
+    refreshVoiceSeats();
+  };
+  // Opsi B: Ready toggle — dealer mulai game saat semua Ready.
+  $('btn-ready').onclick = () => {
+    // Bug #3 (Sensei 2026-11-11): a lone Ludo MP player can Ready
+    // forever without the game ever starting — say so at tap time.
+    // The Ready itself still sends: the server keeps it, and the
+    // countdown fires the moment a second human joins + readies.
+    if (S.game === 'ludo' && !S.myReady && ludoHumanCount(S.players) < 2) {
+      toast('Minimal 2 pemain untuk mulai — ajak 1 teman lagi ya.');
+    }
+    // Bug #8 hardening: ignore a second tap until the lobby snapshot
+    // answers the first (see ludoReadyPending). A lost snapshot never
+    // wedges the button — the flag clears itself after 3s.
+    if (ludoReadyPending) return;
+    ludoReadyPending = true;
+    setTimeout(() => { ludoReadyPending = false; }, 3000);
+    send('ready', { ready: !S.myReady });
+  };
+  // 2026-11-06 (Sensei, P2): invite Arona AI (leader-only; the button
+  // itself is hidden unless she is online and the room has space).
+  $('btn-invite-arona').onclick = () => { send('invite_arona', {}); toast('Mengundang Arona...'); };
+  // Opsi B: minta jadi leader — leader harus accept (auto-accept 30 detik).
+  $('btn-takeover').onclick = () => {
+    if (!ensureHello()) return;
+    send('leader_takeover');
+    $('btn-takeover').disabled = true;
+    setTimeout(() => { $('btn-takeover').disabled = false; }, 30000);
+  };
+  // Opsi B: leader mengatur mode UNO di lobby (reset Ready semua pemain).
+  const sendUnoMode = () => {
+    if (S.playerId !== S.leaderId) return;
+    send('set_uno_mode', {
+      mode: $('lobby-mode').value,
+      unlimited: $('lobby-unlimited').checked,
+    });
+  };
+  $('lobby-mode').onchange = sendUnoMode;
+  $('lobby-unlimited').onchange = sendUnoMode;
+  // 2026-11-06 (Sensei, P3): leader toggles Ludo bot fill in the lobby.
+  $('lobby-bot-fill').onchange = () => {
+    if (S.playerId !== S.leaderId) return;
+    send('set_bot_fill', { fill: $('lobby-bot-fill').checked });
+  };
+  // Ludo Jahat (Sensei 2026-11-09, Part 4; tabs 2026-11-11): leader
+  // sets the Ludo mode by tapping a tab.
+  document.querySelectorAll('#lobby-ludo-mode .seg-btn').forEach((b) => {
+    b.onclick = () => {
+      if (S.playerId !== S.leaderId) return;
+      send('set_ludo_mode', { mode: b.dataset.mode });
+    };
   });
+  // Ludo Jahat (Sensei 2026-11-09, Part 4): decline a pending attack.
+  $('btn-ludo-attack-pass').onclick = () => send('ludo_attack', { pass: true });
   const btnSound = $('btn-sound');
-  btnSound.textContent = soundOn ? '🔊' : '🔇';
+  btnSound.textContent = soundOn ? 'ON' : 'OFF';
   btnSound.onclick = () => {
     setSound(!soundOn);
     if (soundOn) sfx('draw');
   };
   // browsers unlock audio only after a user gesture; warm the context up early
   document.addEventListener('pointerdown', () => { if (soundOn) ac(); });
+  // "Keluar Room" stays ONLY in the lobby (btn-leave-lobby) — the game
+  // screens now offer "Keluar Game" + "Menyerah" instead (2026-11-11).
   $('btn-leave-lobby').onclick = () => confirmExit('Keluar dari room?', () => send('leave_room'));
-  $('btn-leave-chess').onclick = () => confirmExit('Keluar? Kamu dianggap menyerah.', () => send('leave_room'));
-  $('btn-leave-uno').onclick = () => confirmExit('Keluar dari room?', () => send('leave_room'));
-  // Misi 9: keluar GAME (ke lobby room) is a different act from keluar ROOM
+  // Misi 9: keluar GAME (ke menu utama, kursi diganti bot) is a
+  // different act from keluar ROOM.
   for (const id of ['btn-leavegame-chess', 'btn-leavegame-uno', 'btn-leavegame-truth']) {
     const b = $(id);
-    if (b) b.onclick = () => confirmExit('Keluar dari game ini? Kamu tetap di room sebagai penonton.', () => send('leave_game'));
+    if (b) b.onclick = confirmLeaveGame;
   }
-  $('btn-resign').onclick = () => { if (confirm('Menyerah?')) send('chess_resign'); };
+  $('btn-surrender-uno').onclick = confirmSurrender;
+  // Chess "Menyerah" (btn-resign) now sends the shared surrender
+  // message — the server ends a chess game at once on surrender.
+  $('btn-resign').onclick = confirmSurrender;
+  // Skakmat interstitial (Sensei, 2026-11-04): konfirmasi untuk buka hasil.
+  $('btn-mate-ok').onclick = () => {
+    $('chess-matebar').classList.add('hidden');
+    const p = S.pendingMateModal;
+    S.pendingMateModal = null;
+    if (p) showModal('Permainan Selesai', p.body, p.actions);
+  };
   $('uno-deck').onclick = () => send('uno_draw');
   $('btn-uno-pass').onclick = () => send('uno_pass');
   $('btn-uno-say').onclick = () => {
     S.saidUnoArmed = !S.saidUnoArmed;
     $('btn-uno-say').classList.toggle('armed', S.saidUnoArmed);
-    toast(S.saidUnoArmed ? '📢 UNO disiapkan!' : 'UNO dibatalkan');
+    toast(S.saidUnoArmed ? 'UNO disiapkan!' : 'UNO dibatalkan');
   };
   wireChat('chat-input', 'btn-chat', 'chat-box');
   wireChat('chat-input-chess', 'btn-chat-chess', 'chat-box-chess');
   wireChat('chat-input-uno', 'btn-chat-uno', 'chat-box-uno');
+  wireChat('chat-input-ludo', 'btn-chat-ludo', 'chat-box-ludo');
   wireChat('chat-input-truth', 'btn-chat-truth', 'chat-box-truth');
   const sendTruthRules = () => {
-    if (S.playerId !== S.hostId) return;
+    if (S.playerId !== S.leaderId) return;
     send('truth_set_rules', {
       totalQuestions: $('truth-total').value === '' ? null : Number($('truth-total').value),
       explicitMode: $('truth-explicit').checked,
@@ -2883,8 +8926,80 @@ document.addEventListener('DOMContentLoaded', () => {
   $('truth-total').onchange = sendTruthRules;
   $('truth-explicit').onchange = sendTruthRules;
   prefillLocalNick();
-  renderLocalStats();
   applyGfx();
-  showScreen('screen-landing');
+  // Fase 6: dark mode + skin lokal diterapkan sebelum layar pertama
+  // tampil, supaya tidak ada kedip tema terang saat load.
+  ensureDarkPreference();
+  applyDarkMode();
+  applyUnoBack();
+  applyLudoAccent();
+  // Login wajib (Opsi A, Sensei 2026-11-19): the gate is the only
+  // sign-in path. The header chips open Me for logged-in players —
+  // never a sign-in, never a logout. Logout lives only in Settings,
+  // behind a Yes/No confirm (Sensei 2026-11-08).
+  initFirebaseAuth();
+  renderAuthUI();
+  wireGate();
+  // Both header chips (inner header + desktop top nav) open Me —
+  // a logged-out user never leaves the gate, so they are only
+  // reachable while signed in.
+  document.querySelectorAll('.hdr-account').forEach((b) => {
+    b.onclick = () => showScreen('screen-profile');
+  });
+  // Inbox (2026-11-07, Sensei): the 📬 button in the header (mobile)
+  // and the desktop top nav both open the same panel.
+  document.querySelectorAll('.hdr-inbox').forEach((b) => { b.onclick = openInbox; });
+  renderInboxBadge();
+  // Login wajib (Opsi A): the gate is the first screen — the home
+  // only opens after the welcome brings the account (see
+  // enterHomeFromGate). The announce fires at boot too, but it
+  // waits for home (see maybeShowAnnounce).
+  showLoginGate();
+  maybeShowAnnounce();
   connect();
+  // Maintenance: one public poll at load, then every 60s; while the
+  // maintenance screen is up, poll every 30s so a lifted maintenance
+  // is noticed and the client reconnects on its own.
+  fetchMaintenance();
+  setInterval(fetchMaintenance, 60000);
+  setInterval(() => {
+    if (!$('maint-screen').classList.contains('hidden')) fetchMaintenance();
+  }, 30000);
+  const retryBtn = $('maint-retry');
+  if (retryBtn) retryBtn.onclick = () => {
+    S.maintenanceInfo = null;
+    hideMaintenanceScreen();
+    connect();
+  };
+  // Relayout strip emote saat viewport berubah (desktop: isi sampai mentok).
+  let emoteRzT = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(emoteRzT);
+    emoteRzT = setTimeout(() => {
+      if (!$('screen-uno').classList.contains('hidden')) layoutEmoteStrip();
+    }, 200);
+  });
+  // Back guard (Sensei 2026-11-19): browser back / swipe-back navigates
+  // in-app instead of leaving the page (see backGuardOnPopState). The
+  // handler ignores presses before the guard arms (gate phase).
+  window.addEventListener('popstate', backGuardOnPopState);
+  // 2026-11-19 (dark-mode self-toggle investigation): the preference
+  // lives in localStorage, shared by every tab of this origin. Until
+  // now a change made in another tab only surfaced on the next reload
+  // or Settings-open — exactly the "flipped by itself" shape seen on
+  // staging v108. Apply it live + log it; the Settings switch stays
+  // the only writer (this listener only reads).
+  window.addEventListener('storage', (e) => {
+    if (e.key !== DARK_KEY) return;
+    clientLog('theme', 'synced from another tab: ' + (e.newValue === '0' ? 'light' : 'dark'));
+    applyDarkMode();
+  });
+  // Klik di luar popup menutupnya; Escape juga.
+  document.addEventListener('click', (ev) => {
+    const pop = $('emote-popup');
+    if (pop && !pop.classList.contains('hidden') && !pop.contains(ev.target)) closeEmotePopup();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') { closeEmotePopup(); closeVoiceSheet(); }
+  });
 });

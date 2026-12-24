@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 56" width="56" height="56" role="img">
+  <!-- Ice block overlay for a frozen pawn. Crack stages: JS shows one of
+       #cracks-1 / #cracks-2 / #cracks-3 (none = intact, fresh freeze). -->
+  <polygon points="28,3 47,13 51,31 41,51 15,51 5,31 9,13" fill="#7ec8f7" fill-opacity="0.55" stroke="#e8f6ff" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="28,3 47,13 40,24 28,18 16,24 9,13" fill="#ffffff" fill-opacity="0.35"/>
+  <line x1="28" y1="18" x2="28" y2="51" stroke="#ffffff" stroke-opacity="0.4" stroke-width="1"/>
+  <line x1="16" y1="24" x2="40" y2="24" stroke="#ffffff" stroke-opacity="0.4" stroke-width="1"/>
+  <g id="cracks-1" style="display:none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" fill="none">
+    <path d="M28 10 L24 22 L30 32"/>
+  </g>
+  <g id="cracks-2" style="display:none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" fill="none">
+    <path d="M28 10 L24 22 L30 32"/>
+    <path d="M41 15 L34 25 L39 37"/>
+    <path d="M15 29 L24 33"/>
+  </g>
+  <g id="cracks-3" style="display:none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" fill="none">
+    <path d="M28 10 L24 22 L30 32"/>
+    <path d="M41 15 L34 25 L39 37"/>
+    <path d="M15 29 L24 33"/>
+    <path d="M13 17 L22 27 L18 40"/>
+    <path d="M45 27 L36 33 L42 45"/>
+    <path d="M28 44 L31 51"/>
+  </g>
+</svg>

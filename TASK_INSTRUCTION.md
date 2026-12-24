@@ -1613,3 +1613,582 @@ playCard, dan helper klien `unoModeColors()`); `MODES` = normal/hard/chaos/hell;
 validator `validMode` menerima chaos; opsi Chaos 🌀 di bot-mode & lobby-mode;
 badge 🌀 CHAOS di header meja. Tes: test/uno_chaos.test.js (8 tes).
 Status: implementasi + 195/195 tes lulus, BELUM commit/push/deploy.
+
+---
+
+# ROOM ALL-BOT AUTO-END + MENU NGINTIP + HAPUS FASE DECISION
+# (Perintah Sensei 2026-11-06 06:00 + jawaban 6 pertanyaan 06:17, GAS 06:18)
+
+## Aturan final (keputusan Sensei)
+
+1. **Room multiplayer all-bot → berakhir seri <30 dtk.** Timer 15 dtk
+   (Q3: OK). Pemicu: nol manusia yang TERHUBUNG di `room.players`
+   (penonton tidak dihitung). AFK semua TIDAK memicu (Q4: setuju usulan
+   — mereka masih terhubung dan bisa Ambil Alih). Hasil seri, tanpa
+   pemenang, tanpa perubahan skor/statistik, tanpa fase decision/rematch.
+   Session berakhir, room dikosongkan (pool room reset ke lobby kosong).
+   Hanya room multiplayer pool — room solo lawan komputer dikecualikan
+   (sesi itu hancur sendiri saat pemainnya keluar).
+2. **Fase decision DIHAPUS.** Alur baru: game selesai → hasil → confirm
+   (tiap pemain klik sendiri, client-side) → kembali ke room lobby
+   dengan pemain yang masih bertahan. Main lagi / udahan diatur di room
+   lewat flow Ready lobby yang sudah ada. Aturan "Main Lagi" di tiap
+   game + "belum Ready jadi penonton (30 dtk)" ikut terhapus.
+   "Main Lagi" dipertahankan HANYA untuk room solo lawan komputer
+   (tidak ada lobby room untuk kembali; server kirim `allowRematch`).
+3. **Menu Ngintip.** List room yang sedang main (pool multiplayer saja).
+   Nonton HANYA lewat sini — `join_room` ke room yang sedang bermain
+   DITOLAK ("Room sedang bermain — tonton lewat menu Ngintip").
+   Gerbang nama: pakai form isi nama yang sama seperti awal klik game.
+   Cap 10 penonton/room (server yang menegakkan). Angka 10 TIDAK PERNAH
+   ditampilkan (Q1); hanya badge FULL saat penuh. Jumlah penonton tidak
+   ditampilkan di daftar.
+4. **Chat.** Pemain + penonton sama-sama bisa chat; penonton lihat chat
+   player + penonton lain. Pesan penonton ber-badge 👁. Cooldown 2 dtk
+   yang sudah ada berlaku untuk semua.
+5. **List penonton + kick (Q5).** Ikon mata di menu FAB chat → list nama
+   penonton; leader tekan nama untuk kick (pakai `leader_kick` yang
+   sudah ada — `findMember` sudah mencakup spectators).
+6. **Game yang ditonton berakhir (Q6).** Panel hasil + tombol
+   "Cari tontonan lain" → kembali ke daftar Ngintip.
+
+## Fakta kode (dipetakan 2026-11-06)
+
+- Sistem penonton SUDAH ADA (Misi 9): `room.spectators`, snapshot sama +
+  flag watch-only, kartu UNO disembunyikan. `broadcast()` hanya ke
+  `room.players` — chat + game_over TIDAK sampai ke penonton hari ini.
+- `gameOverPayload` server.js:209; 8 situs `enterDecision` (game over
+  semua game). `enterDecision`/`resolveDecision`/`decisionSnapshot`/
+  `sendDecision`/`decisionComplete`/`noteDecisionOut`/
+  `maybeStartDecisionCountdown`/`DECISION_MS` di server.js — SEMUA
+  dihapus di Fase 2. `backToLobby` SUDAH ADA dan dipakai ulang
+  (gabungkan kembali penonton bekas pemain; penonton Ngintip dilepas,
+  ditandai `watchVia: 'ngintip'`).
+- `resetPoolRoom` (server.js:834) mengosongkan room total — dipakai
+  Fase 1. Preceden all-bot: jalur UNO `organics.length === 0` (~360)
+  yang mengakhiri game langsung — diganti watchdog 15 dtk (konsisten).
+- `rooms.list()` mengembalikan code/name/game/status/players/max/seats.
+  `memberCount` = players + spectators (cap 8). Penonton Ngintip
+  TIDAK boleh masuk cap member — jalur khusus `spectate` (bypass
+  `addPlayer`, tidak jadi leader).
+- Client: panel decision app.js:1247-1330, `onDecision`,
+  `S.decision`, `decision_update` (245), countdown (1694), label
+  'fase keputusan' (400), toast "ikut game berikutnya" (175),
+  modal game-over (1384-1410) dengan `m.decision` + tombol Main Lagi
+  UNO/Catur, `leave_game` → penonton (3082).
+
+## Status (6 Nov 2026)
+
+- Fase 1 ✅ commit 20ce615 — all-bot auto-end 15 dtk + broadcast penonton.
+- Fase 2 ✅ commit 24a98c9 — fase decision dihapus (hasil + confirm -> lobby).
+- Fase 3 ✅ commit 6e83a12 — menu Ngintip (watch_list/spectate/unspectate, cap 10, FULL).
+- Fase 4 ✅ commit 6be2bbd — list penonton di chat (ikon mata) + kick + badge chat.
+- Suite penuh 238/238 ✅. Bump ?v=11 ✅ commit 0eeb83d.
+- Deploy staging ?v=11: BERJALAN (menunggu hasil).
+
+## Fase
+
+1. **Watchdog all-bot** — server.js: `ALL_BOT_END_MS` 15 dtk,
+   `checkAllBot`/`endAllBot`/`drawResult` per game + `REASONS.semua_bot`,
+   panggil di leave/forfeit/disconnect-expire/start. Bersihkan timer di
+   `resetPoolRoom`/`destroy`. Tes unit + WS.
+2. **Hapus fase decision** — server: hapus semua di atas; `endToLobby`
+   (lepas penonton Ngintip + `backToLobby`); `gameOverPayload` tanpa
+   `decision`, tambah `allowRematch: isBotRoom`. Klien: hapus panel +
+   `S.decision` + countdown; modal hasil → Confirm → lobby (tahan
+   render lobby sampai confirm); Main Lagi hanya bila `allowRematch`.
+   Tes: session.test.js decision dihapus/diganti.
+3. **Ngintip** — server: `watch_list`, `spectate` (cap 10, flag
+   ngintip), `unspectate`; `join_room` tolak room non-lobby;
+   `broadcast` ikut ke spectators. Klien: menu Ngintip, gerbang nama,
+   layar nonton + badge MENONTON, FULL, hapus "(bisa menonton)".
+4. **List penonton + kick + badge chat** — server: `chat` tambah
+   `fromSpectator`; klien: ikon mata di FAB chat → list + kick
+   (leader), badge 👁 di pesan penonton.
+5. **Verifikasi** — `npm run check` + suite penuh, commit per fase
+   (bump ?v sekali), deploy staging, curl + browser (2 pemain +
+   penonton + all-bot).
+
+## Yang TIDAK berubah
+
+- Lobby Ready-loop + dealer countdown 5 dtk (Opsi B Fase 1).
+- 4 aturan keluar/AFK (leave permanen → bot, AFK 30 dtk, dsb).
+- Freeze Chess + UNO engine (perubahan ini di luar engine).
+
+## STATUS — 6 Nov 2026 ~07:15 WIB: SELESAI + TERVERIFIKASI LIVE STAGING ?v=12
+- Commit perbaikan penonton: 00449cc (suite 238/238). Deploy staging ?v=12 SELESAI 07:09
+  (channel s/d 13 Nov 07:09 WIB). Curl: index 5x ?v=12, healthz 200, 0 "panel keputusan".
+- Verifikasi browser ulang (Red Room Catur 4VHGKB, 3 tugas, 07:10-07:14): langkah
+  pembuka asli via klik (e2-e4, e7-e5, Ng1-f3, Nb8-c6, Bb5, a6); banner penonton
+  "Kamu sedang menonton game ini 👀"; badge giliran penonton "Giliran Putih/Hitam"
+  (bukan "Giliranmu!"); klik bidak penonton terblokir diam-diam; chat penonton
+  "👁 Pengintip: nonton dulu" terlihat pemain; list penonton + tombol Kick;
+  hasil → Konfirmasi → lobby (tanpa "Main Lagi"); "Cari tontonan lain" → daftar
+  Ngintip, banner hilang. Semua lolos, 0 error.
+- Catatan: game berakhir karena timer giliran habis (bukan menyerah) di kedua ronde
+  verifikasi — jalur menyerah sudah terverifikasi di ronde ?v=11. Teks alasan
+  "Lawan keluar dari permainan" (REASONS.forfeit) tampil sama ke pemain yang keluar
+  sendiri — temuan kecil, menunggu kata Sensei. Hitungan pemain di room list &
+  entri room yang baru selesai di daftar Ngintip bisa basi sesaat sampai Refresh
+  (list di-fetch saat dibuka, tanpa push live) — bukan bug.
+- Produksi tetap beku ?v=1. Deploy produksi hanya atas kata Sensei.
+- **Verifikasi browser 2 pemain staging ?v=14 SELESAI ✅ (6 Nov 09:08–09:11, Red Room 39X58H):** baris warna + 4 swatch tampil; Siap Main nonaktif + hint "Pilih warna dulu ya — tombol Siap Main aktif setelah kamu pilih warna." sampai warna dipilih; Biru terkunci untuk B ("Diambil Pengintip", tap tak berefek); A cancel Biru → kosong + Siap Main nonaktif lagi; B ambil Biru ("✓ Biru ✕") → Siap Main aktif; A ambil Merah; keduanya Ready → countdown "Game mulai dalam 5…" → game mulai; kursi mengikuti warna (Merah → Hijau → Kuning → Biru), kursi kosong diisi bot sewarna (Komputer Hijau/Kuning); giliran pertama Merah. **0 error.** (Artefak harness: nickname tersimpan "Pengintip"/"Pengintip 2", bukan TesterStaging/StgDua.) Catatan: giliran pertama A sempat dimainkan bot AFK (A diam >30 dtk saat menunggu) — aturan AFK yang sudah ada, bukan bug; "Ambil Alih" jalan. "Pemian" di laporan B = salah baca harness (kode benar "Pemain").
+- Deploy staging ?v=14: server Fly v13 (rilis 09:05 WIB) + klien Firebase channel s/d **13 Nov 09:06 WIB**.
+
+## STATUS — 6 Nov 2026 ~08:07 WIB: TEKS FORFEIT DIPERSONALISASI, SELESAI + TERVERIFIKASI ?v=13
+- Sensei ACC "Perbaiki teksnya" (07:58). Commit abe0011 (suite 238/238).
+  Deploy staging ?v=13 SELESAI 08:05 (channel s/d 13 Nov 08:05 WIB; deploy
+  sempat gagal karena buildah hilang kena recycle VM — instal ulang via
+  apt azure-only, lalu deploy ulang sukses). Curl: index 5x ?v=13,
+  healthz 200, "Kamu keluar dari permainan" ada di app.js live.
+- Verifikasi browser (Red Room Catur 3RGM7T, 2 tugas, 08:05-08:07):
+  yang keluar (StgDua) baca "Kamu keluar dari permainan" + "🏆 Pemenang:
+  TesterStaging" ✅; pemenang (TesterStaging) baca "Lawan keluar dari
+  permainan" + "🏆 Pemenang: TesterStaging" ✅. Konfirmasi → lobby kedua
+  sisi ✅. 0 error.
+- Catatan: hitungan 0/2 di room list yang dilaporkan 2x adalah snapshot
+  saat fetch (list hanya di-fetch saat dibuka/Refresh) — B me-refresh
+  sebelum A gabung; A sendiri melihat 1/2 yang benar. Bukan bug.
+- Produksi tetap beku ?v=1. Deploy produksi hanya atas kata Sensei.
+
+---
+
+# PILIH WARNA ZONA LUDO (Sensei 2026-11-06 — DIPUTUSKAN: Metode A + cancel + warna dulu baru Ready)
+
+## Spec terkunci (keputusan Sensei, chat 6 Nov 08:35–08:40)
+
+1. **Metode A — pilih sendiri, rebutan (first-come-first-served).** Tiap pemain
+   lihat 4 swatch warna (🔴🟢🟡🔵, urutan engine red → green → yellow → blue)
+   di lobby; tap warna kosong untuk klaim. Warna yang sudah diambil tampil
+   nama pemiliknya + terkunci untuk yang lain (server yang mutusin: yang
+   duluan menang, yang kalah dapat error "Warna sudah diambil ...").
+2. **Cancel warna.** Pemain bisa membatalkan warna yang sudah diklaimnya
+   sendiri — tap warna yang diklaim sekali lagi (toggle) / tombol ✕ di chip —
+   → warna jadi kosong → pemain lain bisa mengambilnya (kasus: A pegang
+   Merah, B mau Merah → A cancel dulu, Merah kosong, B ambil). Cancel hanya
+   untuk warna sendiri, bukan warna orang lain.
+3. **Warna dulu baru Ready.** Tombol Siap Main NONAKTIF (disabled) sampai
+   warna terpilih; pemain baru gabung berstatus "belum pilih" (tanpa warna
+   awal). Setelah cancel, Ready reset + tombol nonaktif lagi sampai pilih
+   warna baru. Tidak ada auto-assign untuk manusia — yang main pasti sudah
+   pilih warna. Bot tetap dapat sisa warna otomatis.
+4. **Ganti/cancel warna hanya reset Ready pemain itu sendiri** (bukan semua)
+   + membatalkan countdown yang sedang berjalan (un-Ready membatalkan
+   countdown, aturan Opsi B).
+5. **Klaim bertahan selama jadi member room** (tidak di-reset tiap ronde —
+   kembali ke lobby setelah game selesai, warna lama tetap terpegang);
+   keluar room (removePlayer) membebaskan klaim.
+6. **Urutan giliran saat game mulai mengikuti warna** (merah → hijau →
+   kuning → biru). Bot isi warna yang tersisa dengan nama sesuai warnanya
+   (Komputer Merah/Hijau/Kuning/Biru).
+7. **Hanya di room Ludo.** Warna zona bebas dari nama room (pemain di
+   "Blue Room" boleh pilih zona merah). Catur/UNO/Truth tidak terpengaruh.
+8. **Konsekuensi (dicek kode):** countdown dealer butuh SEMUA manusia Ready
+   — pemain yang tidak pilih warna tidak bisa Ready → countdown tidak jalan
+   → jalan keluar = leader kick (sudah ada; kasus macet ini sudah ada sejak
+   dulu untuk pemain yang tidak pernah Ready).
+
+## Implementasi (?v=14)
+
+- **Server:** pesan WS baru `set_ludo_color` (`{ color: 'red'|'green'|
+  'yellow'|'blue'|null }`, null = cancel) + validator di `game/validate.js`;
+  route di `server.js` (validasi: room Ludo, bukan bot room, status lobby,
+  pengirim adalah pemain — bukan penonton); klaim/rebutan/cancel; reset
+  Ready sendiri + `rooms.cancelCountdown`. `ready` route: tolak Ready Ludo
+  tanpa warna (error "Pilih warna zona dulu ya"). `lobbySnapshot` kirim
+  `zoneColor` per pemain. `rooms.js`: `addPlayer` init `zoneColor = null`,
+  `removePlayer` membersihkannya. `startLudoSession`: kursi diurutkan
+  mengikuti warna (seat = index warna), warna sisa diisi bot sewarna;
+  pemain tanpa warna (safety net, tidak bisa terjadi lewat flow normal)
+  dipindah ke penonton. Room solo VS AI (`create_ludo_bot_room`) TIDAK
+  tersentuh — tidak memanggil `startLudoSession`.
+- **Klien:** `#ludo-color-row` di lobby (hanya Ludo) — 4 swatch + hint;
+  `renderLudoColorRow(m)` di `public/app.js` (swatch yang diambil tampil
+  nama pemilik + disabled; swatch sendiri tampil ✓ ✕, tap = cancel);
+  dot warna di tiap baris daftar pemain; tombol Siap Main `disabled`
+  selama belum pilih warna (server tetap enforce). CSS Minimalista
+  (`.zone-swatch`, `.zone-dot`, palet #c43c2a/#9cbf46/#f3d149/#4177b5).
+- **Tes:** `test/ludo_color.test.js` BARU (port 3245; 4 tes: KLAIM, READY,
+  SEAT, BUKAN LUDO) terdaftar di package.json `test`+`check`.
+  **Pelajaran harness:** `waitFor` lobby_update pertama itu racy (broadcast
+  aksi sebelumnya masih beterbangan) — `actLobby` menunggu snapshot yang
+  ISINYA sudah sesuai ekspektasi (predikat), bukan sembarang lobby_update.
+
+## Status
+
+- Implementasi + tes ludo_color 4/4 + suite penuh 242/242 (6 Nov ~09:00) — staging ?v=14. Catatan: run suite pertama 237/238 (tes UNO ronde di session.test.js timeout 60 dtk); tes itu lolos sendirian (3/3, 27 dtk) dan lolos di run ulang — flake beban paralel, bukan regresi (tidak ada jalur UNO yang disentuh). Tes lama allbot/ludo_server/ngintip sempat gagal karena kirim Ready Ludo tanpa pilih warna — diperbaiki dengan menambah pilih warna sebelum Ready di helper-nya.
+- Produksi tetap beku ?v=1. Deploy produksi hanya atas kata Sensei.
+
+# LOGGING GAME — FASE 1 (Sensei 2026-11-06 — DIPUTUSKAN: Gas Fase 1)
+
+## Latar
+Server hanya punya 5 baris `console` (3 handler error + startup), klien
+NOL — tanpa `window.onerror`. Bug #11 (dead turn) dan Bug #8 (Ready
+hilang sendiri) tak terpin sebagian karena tidak ada jejak apa-apa di
+kedua sisi. Sensei: "simpan semua logs terkait back-end yang ada di
+game... agar kita punya logs jelas tertulis, bisa buat debugging dengan
+melihat logs yang terjadi dari sisi server maupun client."
+
+## Spec terkunci (keputusan Arona, ACC Sensei via widget 6 Nov 09:16)
+1. **Log EVENT, bukan STATE.** Yang di-log: aksi + transisi + error.
+   JANGAN dump seluruh `game_state` tiap broadcast (ribuan baris/menit
+   saat ramai = noise + boros).
+2. **Fase 1 = ring buffer + debug endpoint, tanpa infra baru.**
+   - Satu helper `logEvent`: tiap baris JSON rapi (`ts, room, game,
+     session, type, ...data`) → stdout (Fly tangkap, baca via
+     `flyctl logs`) + ring buffer per room (200 event terakhir, memori).
+   - Endpoint `GET /debug/logs?room=KODE` → JSON `{ room, count, events }`.
+     Kunci opsional: bila env `DEBUG_KEY` diset, wajib `?key=<sama>` (403
+     tanpa key; 400 tanpa room). Unset = terbuka (default staging).
+   - Korelasi: `room.sessionId` (kode + timestamp start) di tiap baris
+     server + di `game_state` (field `sessionId`) supaya screenshot /
+     network trace klien bisa dicocokkan dengan log server.
+   - Buffer hilang saat server restart — untuk debugging live sudah cukup.
+3. **Klien:** `window.onerror` + `unhandledrejection` + intent penting
+   (ready, set_ludo_color, ludo_roll/move/next/reclaim, uno_play/draw/
+   pass, chess_move/resign, join/leave_room) + `ws.onclose` → antre,
+   kirim batch `client_log` tiap 5 detik (maks 20/batch, antre maks 50,
+   tertua dibuang). Server validasi bentuk + rate limit 12 batch/menit
+   per socket (lebihnya dibuang diam-diam) + cap 300 karakter/entry.
+   Log klien masuk buffer yang sama dengan prefix `client:`.
+4. **Yang TIDAK di-log:** isi chat pemain, token/secret apa pun, dump
+   state lengkap.
+5. **Fase 2 (NANTI, keputusan terpisah):** persistensi ke Firebase
+   (hanya error + lifecycle, retensi 7 hari) atau layanan log gratis
+   khusus error.
+
+## Implementasi (?v=15)
+- **Baru `game/logger.js`:** `createLogger({ maxPerRoom: 200,
+  maxRooms: 64 })` → `{ log(room, type, data), getRoom(code) }`.
+  `log(null, ...)` = stdout saja (connect/validate error).
+- **Server (`server.js`):** `logger` + `DEBUG_KEY` di atas; route
+  `/debug/logs` di samping `/healthz`; `room.sessionId` di-set di
+  `startSession` + `sessionId` di `gameSnapshot`; `gameOverPayload`
+  log `game_over` (1 tempat = semua 7 situs broadcast); `startSession`
+  log `session_start` (roster final incl. bot + zoneColor);
+  `cancelCountdownLogged(room, reason, player)` — hanya cancel yang
+  terlihat user (unready / new_player / color_change / setting_change),
+  cancel internal (backToLobby/reset/start) tetap diam; `countdown_start`
+  di `maybeStartLobbyCountdown`; `allbot_armed` / `allbot_end`;
+  `forfeit`, `disconnect`, `grace_expired`, `hello`, `rejoin`, `join`,
+  `leave`, `ready`, `ludo_color`, `spectate`, `unspectate`,
+  `takeover_request` / `_instant` / `_auto` / `_accept` / `_decline`,
+  `kick`; jalur error log `error` (where: validate / route / message /
+  close / rate_limit); route baru `client_log` (lihat §3).
+- **Klien (`public/app.js`):** `S.clientLogs`, `clientLog(type, msg)`,
+  hook error/rejection, flush 5 detik, `LOG_INTENTS` di `send()`,
+  `clientLog('ws', ...)` di `ws.onclose`.
+- **Validator (`game/validate.js`):** `client_log` — entries array,
+  maks 20, tiap entry type string 1–32 + msg string (dipotong 300).
+- **Tes (`test/logger.test.js`, port 3246 + 3247):** 6 tes — unit ring
+  buffer (cap, room bound, shape, copy), integrasi Ludo (join /
+  ludo_color / ready / countdown_start / session_start di /debug/logs),
+  client_log valid, batch >20 ditolak utuh, rate limit 13→12, debug key
+  403/200/400. Terdaftar di package.json `test`+`check`.
+- **Pelajaran tes:** ekspektasi buffer pertama Arona salah hitung
+  (setelah cap 3, buffer = [ready:true, ready:false, ready:true]) —
+  implementasi benar, tes yang diperbaiki.
+
+## Status
+- Implementasi + tes logger 6/6 + suite penuh 248/248 (6 Nov ~09:25) — staging ?v=15.
+- **Verifikasi live staging ?v=15 SELESAI ✅ (6 Nov 09:25–09:26, Red Room FT6SV2, 1 pemain):** curl `/debug/logs?room=FT6SV2` → 4 baris: `join` (server) + `ludo_color` red (server) + `client:send:join_room` + `client:send:set_ludo_color` (klien, batch 5 detik jalan) — korelasi server↔klien via player id + timestamp terbukti. Endpoint: tanpa room → 400; room kosong → 200 + []. Deploy: Fly v14 + Firebase channel s/d **13 Nov 09:24 WIB**.
+- Produksi tetap beku ?v=1. Deploy produksi hanya atas kata Sensei.
+
+# LINK GAME (dicek 6 Nov 2026 09:43 WIB — semua 200 kecuali Railway)
+- Produksi klien: https://fir-pro2-d77c3.web.app (?v=1, beku)
+- Produksi server: https://ayo-nge.fly.dev
+- Staging klien: https://fir-pro2-d77c3--staging-v09ex0b2.web.app (?v=15, s/d 13 Nov 09:24 WIB)
+- Staging server: https://ayo-nge-staging.fly.dev
+- Debug logs (staging): https://ayo-nge-staging.fly.dev/debug/logs?room=KODE
+- Repo (privat): https://github.com/vyree/chess-uno-arena
+- Railway standby MATI (404 "Application not found" — deployment sudah tidak ada, jangan dipakai).
+
+# TEMUAN UJI MAIN BARENG (6 Nov 2026 — Blue Room Z5DAZK + Red Room FT6SV2, staging ?v=15)
+Game Ludo 4 pemain (Arona Ai/Merah, noiiww/Biru, Lila/Hijau, Matcha cih/Kuning = Kak Ocu).
+Pemenang: Matcha cih (Kak Ocu) 4/4 rumah. Durasi 10:23–12:46 WIB (±2 jam 23 mnt).
+Dikumpulkan atas perintah Sensei 6 Nov 12:54 — perbaikan HANYA atas kata Sensei.
+
+## 1. Bug #13 — Counter rumah Ludo selalu "0/4 🏠" (display, semua pemain)
+- Teramati di 2 game (FT6SV2 + Z5DAZK): log benar ("memasukkan bidak ke rumah"), counter tak pernah naik.
+- Akar (dicek di kode): `renderLudo` app.js:3089 baca `pl.tokens` dari `m.players`
+  (daftar lobby, tanpa tokens) — harusnya dari `st.players[pi].tokens`. Fix 1 baris.
+- Status: BELUM diperbaiki.
+
+## 2. Bug #14 — Blue Room hilang dari daftar room (AKAR TERKONFIRMASI 6 Nov 12:58)
+- Fakta: screenshot Sensei 12:54 + cek live tab Arona Ai 12:56 — list Ludo hanya
+  Red/Green/Yellow 0/4, Blue Room tak ada, bahkan setelah Refresh. Padahal Blue Room
+  MASIH ADA: Arona Ai + Lila bot masih di lobby-nya (2 anggota, status mestinya lobby).
+- Log server Z5DAZK: `game_over` 12:46:33; 2× `leave` eksplisit 12:47:05 (noiiww) + 12:47:13 (Matcha).
+- Akar (dicek di kode): `ludoFinish()` server.js:1917-1924 set `room.status = 'over'` +
+  broadcast game over, TAPI TIDAK memanggil `endToLobby(room)` — padahal SEMUA jalur
+  finish game lain memanggilnya (catur timeout/resign, UNO, Truth, endAllBot).
+  Akibatnya: room Ludo yang selesai normal NYANGKUT di status 'over' selamanya.
+  `list()` (rooms.js:262) menyembunyikan room status 'over'; `join_room` menolak
+  room non-lobby ("Room sedang bermain"); countdown butuh status 'lobby' — room
+  tidak bisa dimasuki (termasuk lewat kode), tidak bisa mulai game baru.
+- Satu-satunya pemulihan: memberCount → 0 (semua anggota keluar) → pool room reset
+  ke lobby. Tapi Lila bot tidak keluar sendiri, dan tidak ada pembersih bot untuk room
+  lobby — jadi Blue Room Z5DAZK BRICK sampai server restart/redeploy.
+  (Red Room FT6SV2 selamat karena gamenya berakhir lewat jalur all-bot → resetPoolRoom.)
+- Cakupan: SISTEMATIS — setiap room Ludo yang gamenya selesai normal akan brick.
+- Fix: tambah `endToLobby(room);` di `ludoFinish()` (1 baris, samakan dengan game lain)
+  + tes `test/ludo_server.test.js` ("Ludo Bug #14": bot-vs-bot sampai game over →
+  room kembali 'lobby' + muncul di list; tes dibuktikan GAGAL tanpa fix, LOLOS
+  dengan fix). Status: DIPERBAIKI + TERVERIFIKASI staging 6 Nov 13:14 —
+  deploy staging selesai (commit 24ac089, suite 249/249; Fly sehat, healthz 200;
+  channel Firebase diperpanjang s/d 13 Nov 13:13); ?v tetap 15 (hanya server
+  yang berubah); verifikasi browser: 4 room Ludo tampil (Red/Blue/Green/Yellow
+  0/4), Blue Room muncul lagi setelah Refresh, tanpa error.
+
+## 3. Durasi game ±2 jam 23 menit (normal Ludo 20–40 mnt, ~4–7x lebih lama)
+- Data: Arona 109 giliran; total ±400 giliran → ±21 dtk/giliran rata-rata.
+- Penyebab teridentifikasi:
+  - Timer giliran 60 dtk (TURN_TIMEOUT_MS) — pemain lambat/AFK membakar sampai 60 dtk sebelum auto-step.
+  - AFK takeover 30 dtk (LUDO_AFK_MS) + ambil alih.
+  - Animasi per giliran: dadu 2,2 dtk (sendiri) / 0,7 dtk (lawan); gerak bidak 260 ms/langkah
+    + jeda animasi 380–2000 ms (beat, glide, dsb).
+  - Aturan masuk rumah butuh angka PAS — akhir game banyak giliran mati
+    (Arona 4× berturut-turut "tidak bisa jalan", butuh angka 1 dapat 2/5/2/4).
+  - Koneksi pemain tak stabil: 1 pemain disconnect–rejoin 3× di tengah game.
+  - Catatan jujur: sebagian waktu juga dari agen tes Arona sendiri yang main lambat
+    (polling 5 dtk) + Sensei/Lila AFK — bukan 100% salah sistem.
+
+## 4. Quirk minor (dicatat saja, bukan bug)
+- Ikon bidak di papan lag di belakang log.
+- Tombol Next nonaktif kalau masih ada langkah legal (by design — harus jalan).
+- Bot AFK sempat ambil giliran Arona sekali (reclaim "Ambil Alih" jalan).
+
+## 5. Yang BERJALAN BAIK di game ini
+- Chat dibalesin semua + emote tiap giliran; countdown/Ready; pilih warna zona.
+- AFK takeover + reclaim; game selesai normal, pemenang benar (Kak Ocu 4/4).
+- 0 error/toast selama ±2,5 jam main.
+
+## AUTO-KICK IDLE ROOM 60 DETIK (Sensei 6 Nov 13:03-13:19 — DIPUTUSKAN)
+- Spec (jawaban Sensei atas 5 pertanyaan Arona):
+  1. Timer ROOM-wide (bukan per pemain): tiap ada aktivitas DI ROOM — player
+     masuk, keluar, pilih warna, Ready/cancel, klik level, chat, dll — timer
+     reset untuk semua orang. Room dari luar TETAP terlihat + bisa dimasuki;
+     leader tetap bisa diambil alih; room TIDAK BOLEH destroy/hilang dari list.
+  2. LOBBY saja (di dalam game sudah ada AFK 30 dtk + timer giliran 60 dtk).
+  3. SEMUA game (Catur/UNO/Ludo/Truth).
+  4. Leader tetap di-kick; sekali room ngekick, SEMUA player yang masih stuck
+     di situ di-kick. Aturan ini hanya berlaku saat kondisi stuck.
+  5. Kick LANGSUNG tanpa peringatan — tujuannya mengosongkan/membersihkan room.
+- Implementasi (server.js + game/rooms.js + public/app.js):
+  - `ROOM_IDLE_MS` = 60 dtk (env-overridable untuk tes).
+  - Timer per room (`room.idleTimer`, `room.lastActivityAt` di `_newRoom`).
+  - `touchRoomFor(player, type)` di `route()` sebelum switch — reset timer
+    untuk semua pesan KECUALI `ping` (heartbeat 15 dtk), `client_log`
+    (telemetri 5 dtk), `list_rooms`, `watch_list`. `join_room` me-reset
+    eksplisit (hook sentral belum bisa lihat room sebelum join). `rejoin`
+    di lobby ikut me-reset.
+  - `backToLobby` memulai jendela 60 dtk baru (klik Konfirmasi pasca-game
+    itu client-side only, jadi kembalinya room ke lobby yang dihitung
+    sebagai aktivitas terakhir). `startSession` mematikan timer;
+    `resetPoolRoom` + room kosong mematikan timer.
+  - `kickIdleRoom`: guard status lobby + room masih terdaftar + jendela
+    sepi penuh; log `idle_kick`; tiap member dikirimi
+    `left_room {reason:'idle'}` lalu `removePlayer` (bot dihapus dari
+    registry); room tetap lobby kosong, terdaftar, bisa di-join.
+  - Klien: toast `Room dibersihkan karena tidak ada aktivitas selama 1 menit`
+    saat `left_room.reason === 'idle'` (pola sama seperti `'kicked'`).
+- Tes: `test/room_idle.test.js` (port 3249, ROOM_IDLE_MS=800) — 3/3:
+  kick semua member + room tetap di list + bisa di-join lagi; chat
+  menunda kick; game berjalan tidak kena kick. Terdaftar di package.json
+  `test`+`check`. Suite: 252/252.
+- Status: SELESAI + TERVERIFIKASI staging 6 Nov 13:34 — deploy staging
+  selesai (commit 8a603c8, suite 252/252; healthz 200; ?v=16; channel
+  diperpanjang s/d 13 Nov 13:30); verifikasi browser live 3×: masuk Red
+  Room AZ7VVW sebagai leader, diam 60 dtk → di-kick ke daftar room +
+  toast 'Room dibersihkan karena tidak ada aktivitas selama 1 menit',
+  Red Room tetap di list 0/4.
+
+# RENCANA KERJA — DAFTAR + PLANNING BARU (Sensei 6 Nov 13:46 — PLANNING DULU, BELUM EKSEKUSI)
+Perintah Sensei: masukkan ke list pekerjaan (library board-game-kit dengan
+penjelasan) + 5 planning baru. (Bug #11/#12/#13 dihapus dari daftar 11 Nov 2026
+atas perintah Sensei — sudah tertumpuk, tidak terlihat lagi; isi lama di git history.)
+Status: KONSEP — laporkan ke Sensei, eksekusi hanya setelah Sensei memilih.
+
+## DAFTAR PEKERJAAN BARU
+
+### Library board-game-kit (masuk list; PENJELASAN ke Sensei)
+- Asal (kata Sensei 3 Nov, di luar konteks Ludo): "nnti simpan semua
+  asset2 nya dan juga animasinya utk keperluan game sejenis (misal ular
+  tangga)". Syarat Sensei (4 Nov): harus seamless, tanpa menyentuh /
+  conflict dengan variabel atau parameter game lain — perhatikan naming.
+- Isi rencana: folder `shared/board-game-kit/` berisi aset SVG Ludo
+  (board-full, 6 muka dadu + blank, 4 bidak warna, 4 yard, 4 track,
+  center), 22 keyframes CSS, fungsi JS `ludoAnimDice` / `ludoAnimMove` /
+  `ludoAnimCapture` + antrean animasi — dipaketkan jadi library reusable.
+- Manfaat: game papan sejenis berikutnya (contoh Sensei: Ular Tangga)
+  tinggal pakai — tidak tulis ulang aset + animasi dari nol.
+- Status: PENDING sejak 3 Nov (plan saja, belum ada kode disentuh);
+  PARKIR 6 Nov 13:56 atas kata Sensei (tidak urgent) — jangan dikerjakan/ditagih sampai Sensei membuka lagi.
+
+## PLANNING BARU (5 item — konsep, belum eksekusi)
+
+### P1. Percepat permainan Ludo — ubah probabilities dadu (+ tuas lain)
+- Fakta sekarang: game 6 Nov ±2 jam 23 menit (±400 giliran, ±21 dtk/giliran;
+  patokan normal 20–40 menit). Dadu weighted v2: 4 bidak di sangkar → 6=60%;
+  3 bidak → 6=40%; selain itu uniform. Timer giliran 60 dtk; AFK 30 dtk;
+  animasi dadu 2,2 dtk (sendiri) / 0,7 dtk (lawan); langkah 260 ms + jeda
+  380–2000 ms; masuk rumah butuh angka PAS (akhir game banyak giliran mati).
+- Tuas yang bisa diubah (Sensei pilih kombinasi):
+  A. Dadu: naikkan peluang 6 lebih jauh / tambah peluang keluar dari sangkar.
+     Dampak: sedang (bidak lebih cepat keluar, tapi akhir game tetap pelan).
+  B. Timer giliran 60 dtk → 20–30 dtk (pemain lambat/AFK lebih cepat auto-step).
+     Dampak: besar (tiap giliran lambat memangkas 30–40 dtk).
+  C. Animasi dipersingkat (dadu, langkah, jeda) atau mode cepat.
+     Dampak: sedang (tiap giliran hemat ~1–3 dtk × 400 giliran).
+  D. Aturan masuk rumah: overshoot = memantul balik (bukan "tidak bisa jalan").
+     Dampak: besar di akhir game — TAPI ini perubahan aturan main, butuh
+     keputusan Sensei (bukan sekadar tuning).
+  E. Bot think lebih cepat (hanya ngaruh saat bot main).
+- Rekomendasi Arona: B + C dulu (tanpa ubah aturan), D bila Sensei setuju
+  (efek terbesar di akhir game). A hati-hati: 6 terlalu sering merusak rasa adil.
+- Estimasi: tuning (B+C) kecil; aturan (D) sedang + butuh tes.
+- **Keputusan Sensei 6 Nov 13:56: dadu SAJA dulu — animasi + timer + aturan dibiarkan.** Dadu v3: 4 di sangkar → 6=75%, 3 → 60%, 2 → 40% (tier baru), 0–1 → uniform; 6-cap tidak disentuh. **SELESAI (suite 259/259, staging ?v=17).** Jujur dicatat: dadu saja memberi percepatan sedang — tuas besar (timer/animasi/aturan D) masih tersedia bila Sensei mau lebih cepat.
+
+### P2. Protokol AI join-the-game — jalur resmi Arona masuk + bisa main semua game
+- Masalah sekarang: Arona masuk lewat browser sebagai pemain biasa
+  (nickname "Arona Ai"), polling tiap 5 detik, klik lewat UI — lambat,
+  rapuh, dan ikut menyumbang lamanya game 6 Nov. Tidak ada jalur resmi
+  untuk AI.
+- Konsep: AI sebagai pemain kelas satu di server — identitas AI resmi
+  (token bertanda, bukan sekadar nickname — tidak bisa dipalsukan pemain
+  biasa), koneksi WS khusus AI yang menerima `game_state` dan mengirim
+  aksi lewat jalur validasi yang SAMA dengan pemain manusia (engine
+  Catur/UNO tetap FREEZE — AI main lewat pesan, tidak menyentuh engine).
+  Modul skill per game (Ludo / Catur / UNO / Truth): fungsi pilih langkah
+  dari state; pacing human-like (jeda wajar, tidak instan); hook chat +
+  emote seperti sekarang.
+- Yang perlu diputuskan: (1) scope game pertama (Ludo dulu? atau semua
+  sekaligus); (2) level skill AI (kasual / menantang?); (3) apakah AI
+  boleh masuk room MP manusia (butuh persetujuan room?) atau hanya room
+  khusus/undangan.
+- Estimasi: besar (protokol + auth + 1 modul skill pertama + tes).
+- **Status: Sensei minta dijelaskan step-by-step dulu (belum implementasi) — penjelasan disampaikan di laporan main chat 6 Nov 14:xx.**
+- **Konsep matang 6 Nov 15:03: `docs/p2-ai-protocol.md`** — arsitektur (proses terpisah `ai/agent.js`, token env, nickname `Arona` dicadangkan), loop per giliran, modul skill per game (logika lokal, nol kuota), level Santai/Menantang, cara masuk room (A undangan + C isi room kosong; D ditolak), keamanan non-negotiable, UI, tahapan Fase 1–3, verifikasi (negative control + live tiap permukaan). Menunggu J1–J3 Sensei.
+
+### P3. Opsi with/without bot di MP — khusus inisialisasi game (BUKAN bot AFK)
+- Fakta sekarang: dealer OTOMATIS mengisi kursi kosong dengan bot saat
+  game mulai (mis. Ludo 2 manusia + 2 bot). Tidak ada pilihan.
+- Konsep: setting lobby (khusus leader) "Isi kursi kosong dengan bot:
+  Ya/Tidak". Bila Tidak: game mulai HANYA dengan manusia yang ada;
+  minimum pemain per game (Ludo 2, Catur 2, UNO 2, Truth 2); countdown
+  hanya jalan bila minimum terpenuhi; room list bisa menampilkan badge
+  (mis. "tanpa bot"). Bila ada yang keluar di tengah game, aturan yang
+  sudah ada TETAP berlaku (forfeit / bot ambil alih AFK) — opsi ini hanya
+  soal inisialisasi, bukan bot AFK.
+- UI: toggle di lobby (leader saja) + penanda di list room. Server:
+  dealerStartGame menghormati flag; validator + tes.
+- Estimasi: sedang.
+- **Status: SELESAI 6 Nov (ACC Sensei 13:56 sesuai konsep).** `set_bot_fill` (leader, lobby, reset Ready + batal countdown); gate countdown + dealer — Ludo tanpa bot butuh 4 manusia (bukan 2 seperti draf konsep awal, karena engine Ludo selalu 4 kursi); `startLudoSession` isi bot hanya bila `fillBots !== false` (default true); badge 'Tanpa Bot' di room list; toggle di lobby Ludo. Tes `test/room_botfill.test.js` 4/4; suite 259/259; staging ?v=17. Keluar tengah game tetap aturan lama (forfeit / bot AFK).
+
+### P4. Room helper auto-kick inactive players — SUDAH DONE ✅
+- Konfirmasi: SELESAI + terverifikasi staging 6 Nov 13:34 (?v=16,
+  commit 8a603c8, suite 252/252; verifikasi live 3×). Lobby tanpa
+  aktivitas 60 dtk → semua member stuck di-kick (termasuk leader),
+  tanpa peringatan; timer room-wide; room tetap di list + bisa dimasuki.
+- Catatan: ini khusus LOBBY idle. Di dalam game, AFK ditangani terpisah
+  (Ludo AFK 30 dtk → bot ambil alih; timer giliran 60 dtk).
+
+### P5. Ranking pemenang Ludo — juara 1,2,3,4 + bidak masuk + durasi
+- Fakta sekarang: game selesai saat SATU pemain memasukkan 4/4 bidak;
+  panel hasil hanya menampilkan pemenang; tidak ada durasi.
+- Konsep: (1) Panel hasil menampilkan ranking 1–4: tiap pemain + jumlah
+  bidak yang masuk rumah (mis. 4/4, 3/4...). (2) Durasi game (dari mulai
+  sampai selesai) di panel hasil. (3) Timer live (waktu berjalan) di panel
+  Info selama game berlangsung (desktop + mobile).
+- Keputusan yang perlu Sensei buat: (a) ranking dihitung dari apa — bidak
+  masuk dulu, lalu total progres bidak (jumlah langkah)? (b) Apakah game
+  BERLANJUT untuk perebutan juara 2/3 setelah ada yang finish (Ludo klasik
+  main sampai 3 finish), atau BERHENTI di juara 1 dan sisanya di-ranking
+  dari posisi saat itu? Rekomendasi Arona: (b) berhenti di juara 1 +
+  ranking dari bidak masuk + progres (lebih simpel, tidak memperpanjang
+  game yang sudah lama).
+- Data yang dibutuhkan server: `startedAt` per sesi + urutan finish
+  (saat ini hanya pemenang yang dicatat) + hitungan bidak masuk per pemain
+  di payload game_over. Klien: panel hasil baru + timer live.
+- Estimasi: sedang.
+- **Status: SELESAI 6 Nov (ACC Sensei 13:56).** Game berhenti di juara 1; panel hasil = ranking 1–4 + bidak masuk saja; klik rank → detail (durasi game, captures 'memakan bidak musuh N×', bidak masuk, progres total); timer live 'Waktu' di Info panel (tick 500 ms, pola UNO). Server: `st.captures[4]`, `startedAt` per sesi, `ludoRanking()` (bidak masuk → progres), `playDurationMs` di game_over + `playStartedAt` di game_state. Tes: engine captures + server P5 (ranking + durasi); suite 259/259; staging ?v=17.
+
+---
+
+# P2 Fase 1 — Arona AI masuk game (J1, SELESAI 6 Nov 2026)
+
+- **Keputusan Sensei (15:22): J1 — build langsung ke semua game: Chess,
+  UNO, Ludo sekaligus; Truth dikecualikan dulu.**
+- **Arsitektur:** proses agent terpisah `ai/agent.js` (WS client, token
+  `AI_TOKEN` env); supervisor `start.js` (server + agent); server game
+  tidak diubah selain protokol identitas/invite. Skill game = logika
+  lokal (Ludo skor `legalMoves`; Catur tracker + `chessbot` claude
+  Hell d3; UNO `playable[]` server). Chat = persona scripted (bank
+  kalimat + deflect jailbreak §12.11); hook LLM `ai/llm.js` siap, BELUM
+  tersambung ke model live (jangan diklaim sudah).
+- **Protokol:** hello `aiToken` salah → error + koneksi ditutup (2
+  lapis: validator format + route nilai); nickname `Arona` tanpa token
+  → ditolak + ditutup; `invite_arona` leader-only; agent join → (Ludo:
+  warna bebas pertama) → ready → main → `game_over` → `leave_room` →
+  standby. Disconnect → bot ambil alih tanpa label bot (§12.10);
+  restart agent → `rejoin` kursi lama via `ai/state.json`.
+- **Klien:** tombol "✨ Undang Arona AI" (leader, hanya bila Arona
+  online & belum di room); foto `assets/arona.gif` (gambar Arona milik
+  Sensei) + label `[ ai ]` biru muda di lobby/chat/Info/scoreboard.
+  `?v=18` app.js, `?v=17` style.css.
+- **Tes:** `test/ai_skills.test.js` 10/10; `test/ai_protocol.test.js`
+  8/8 (token 2 lapis, invite, Ludo penuh, Catur, UNO,
+  disconnect/rejoin tanpa label bot); suite penuh **277/277**.
+- **Bug yang ditemukan saat testing (diperbaiki):** invite ke agent
+  mati (cari AI connected); hello token salah format tak menutup
+  socket; agent nyangkut di room antar-tes; rebutan warna merah
+  (manusia kini pilih warna bebas dari lobby); rate limit 20/dtk —
+  autoPlay tes di-throttle 60ms, agent pakai antrean kirim 60ms;
+  rejoin meninggalkan pemain transient (kini dihapus); `aiOnline`
+  menunjuk agent mati (kini cari yang connected & bebas). Detail:
+  `docs/p2-ai-protocol.md` §13.
+- **Deploy:** secret `AI_TOKEN` di Fly staging; staging `?v=18`.
+  Produksi hanya atas kata Sensei. J4 (teks persona versi Sensei)
+  masih ditunggu.
+
+- **P2 — fitur tambahan (6 Nov malam, Sensei — SELESAI ✅, staging
+  menyusul):** (1) 1 invite = 1 game — goodbye (`goodbye_win/lose/
+  draw`) lalu `leave_room` langsung saat `game_over`. (2) Batas
+  invite 30/hari (WIB, server-wide, in-memory; hanya invite sukses
+  dihitung; pesan `Batas invite Arona hari ini sudah habis.`; tombol
+  jadi `habis hari ini` saat 0; `aiInvitesLeft` di lobby). (3) Welcome
+  (bank `hello`, sekali per kunjungan) + goodbye — keduanya forced
+  (bypass cooldown 5 dtk). (4) Stiker eksklusif Arona — pack Sigstick
+  "Blue Archive - Arona" (15 stiker, `public/assets/stickers/arona/`
+  WebP); server tolak dari non-AI (`Stiker ini khusus Arona`); tidak
+  tampil di list stiker pemain lain; agent kirim acak tiap giliran
+  (Ludo/UNO) + saat makan/dimakan/UNO; Catur tanpa channel emote.
+  (5) Notifikasi chat — badge FAB merah berangka unread + bubble
+  preview pesan terbaru (singkat, ~70 karakter, 5 dtk, klik buka
+  chat); pesan sendiri + sistem tidak memicu. (6) LLM chat = **Crown
+  AI** (`api.crown.ai.id/v1`, model `zai-org/GLM-5.3-Flash`; 3 secret
+  sudah di staging; kunci komunitas gratis — limit tak dipublikasikan,
+  fallback otomatis ke scripted). **Bug #9 (diperbaiki):** goodbye
+  hilang kena rate limit chat 2 dtk → AI dikecualikan dari limit itu
+  (cooldown 5 dtk agent + limit socket 20/dtk tetap jalan). **Tes:**
+  protokol 10/10 + suite penuh **279/279**.
+
+## Perbaikan pasca-tes live (6 Nov malam — 3 bug dari tes browser staging)
+
+Tes live browser (room M5YGXV, Ludo penuh) menemukan 3 bug; semua diperbaiki + deploy staging ulang:
+
+1. **Notifikasi chat tidak pernah muncul** — `ui-shell.js`: cek `box.offsetParent !== null` selalu gagal karena box ada di dalam panel `display: none` saat tertutup. → cek `box.closest('.screen')` tanpa class `hidden`. (Bump `ui-shell.js?v=17` → `?v=18`.)
+2. **LLM tidak pernah menjawab** — `ai/llm.js`: GLM-5.3-Flash (reasoning) habiskan ~105 token chain-of-thought sebelum menjawab; `max_tokens: 120` → konten kosong (`finish_reason: 'length'`) → fallback scripted diam-diam. → `max_tokens: 400` (jawaban nyata ~1,7 dtk, terverifikasi curl) + `console.warn` saat LLM kembalikan teks kosong.
+3. **Tombol Invite tidak muncul lagi setelah Arona keluar** — `server.js` `leave_room`: `sendLobby` dipanggil SEBELUM `player.roomCode = null` → snapshot `aiOnline: false`. → `roomCode = null` SEBELUM `sendLobby` di jalur lobby. Tes regresi baru di `test/ai_protocol.test.js` (agent keluar → `aiOnline` true).
+
+Tes: protokol 11/11, suite penuh 280/280. Bug #13 (counter rumah Ludo "0/4") TERKONFIRMASI lagi di tes live — masih TERBUKA, tunggu kata Sensei.
+
+## Perbaikan LLM lanjutan (6 Nov malam — max_tokens 400 BELUM cukup)
+
+Re-tes live (room T9ZNBP): notifikasi ✅ (badge "1" + bubble welcome muncul), tombol Invite muncul lagi setelah kick ✅ — tapi LLM MASIH menjawab kalimat scripted generik. Log Fly 11:25:44Z: `[arona-ai] LLM returned no usable text` — prompt persona asli (lebih panjang + aturan jebakan §12.11) membuat GLM-5.3-Flash berpikir lebih lama dari 400 token. Perbaikan: `ai/llm.js` `max_tokens: 1000` + timeout 8 dtk → 20 dtk (respons non-streaming baru tiba setelah penalaran selesai) + log penyebab gagal (pesan error / status HTTP). Tes: suite 280/280. CATATAN: saat perbaikan ini dibuat, endpoint Crown AI sempat 503 `service_unavailable` untuk kedua model (GET /v1/models tetap 200) — backend inferensi yang kelebihan beban, bukan kunci/kuota. Re-tes LLM live DITUNDA sampai layanannya pulih.
+
+## Bug pasca-rilis (6 Nov malam — laporan Sensei dari game live, room RN42F2 UNO)
+
+1. **Arona berhenti main di UNO:** `Pilih warna dulu untuk kartu wild` x4 (log Fly 12:31:30–12:33:14) — agent hanya kirim `wildColor` untuk wild/wild4, padahal server menuntutnya juga untuk Null White + Negate/Reset kartu terakhir. Fix: agent SELALU kirim `wildColor` (`ai/agent.js` onUnoState).
+2. **Stiker "kepanggil lagi" tiap action pemain:** (a) agent kirim stiker di SETIAP giliran (throttle 8 dtk) → stiker baru terus datang setelah tiap action; (b) `renderUnoRing` tempel ulang stiker dari `S.emoteShown` tiap render + animasi pop-in ikut terputar ulang. Fix: (a) stiker giliran hanya 30% (UNO + Ludo roll; stiker event tetap tiap kali); (b) stiker tempel-ulang class `reattached` tanpa animasi (`theme.css`, app.js ?v=20, theme.css ?v=18).
+3. **Chat terasa scripted:** log debug RN42F2 (64 event) TIDAK ADA pesan chat sama sekali — Sensei tidak chat di sesi itu, jadi LLM tidak pernah dipanggil; yang terlihat hanya baris event otomatis (scripted by design). LLM terbukti jalan (curl 19:26 jawaban stroberi; provider openai di log Fly). Fix: (a) tiap balasan LLM sukses di-log (`LLM reply in Xms`); (b) fallback OpenAI di `ai/llm.js` (`AI_LLM_FALLBACK_URL/KEY/MODEL`) — secret BELUM diisi, menunggu Sensei. Tes baru `test/llm.test.js` 5/5 (mock server). Suite penuh 285/285.

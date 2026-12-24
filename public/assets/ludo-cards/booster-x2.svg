@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 420" width="300" height="420">
+  <rect x="4" y="4" width="292" height="412" rx="20" fill="#23232e" stroke="#ff2e93" stroke-width="2.5"/>
+  <text x="150" y="44" text-anchor="middle" font-family="Nunito, 'Segoe UI', sans-serif" font-size="13" font-weight="800" letter-spacing="4" fill="#ff2e93">BOOSTER</text>
+  <circle cx="150" cy="148" r="62" fill="#ff2e93" fill-opacity="0.15"/>
+  <rect x="110" y="116" width="46" height="46" rx="10" fill="#ff2e93"/>
+  <g fill="#ffffff"><circle cx="124" cy="128" r="4.5"/><circle cx="142" cy="128" r="4.5"/><circle cx="124" cy="139" r="4.5"/><circle cx="142" cy="139" r="4.5"/><circle cx="124" cy="150" r="4.5"/><circle cx="142" cy="150" r="4.5"/></g>
+  <rect x="144" y="142" width="46" height="46" rx="10" fill="#ff2e93"/>
+  <g fill="#ffffff"><circle cx="158" cy="154" r="4.5"/><circle cx="176" cy="154" r="4.5"/><circle cx="158" cy="165" r="4.5"/><circle cx="176" cy="165" r="4.5"/><circle cx="158" cy="176" r="4.5"/><circle cx="176" cy="176" r="4.5"/></g>
+  <text x="150" y="250" text-anchor="middle" font-family="Nunito, 'Segoe UI', sans-serif" font-size="29" font-weight="900" fill="#ffffff">BOOSTER ×2</text>
+  <line x1="78" y1="266" x2="222" y2="266" stroke="#ff2e93" stroke-width="2" stroke-linecap="round"/>
+  <text x="150" y="292" text-anchor="middle" font-family="Nunito, 'Segoe UI', sans-serif" font-size="15.5" fill="#c9c9d4">Kocok dadu lagi,</text><text x="150" y="316" text-anchor="middle" font-family="Nunito, 'Segoe UI', sans-serif" font-size="15.5" fill="#c9c9d4">hasil ×2 di putaran</text><text x="150" y="340" text-anchor="middle" font-family="Nunito, 'Segoe UI', sans-serif" font-size="15.5" fill="#c9c9d4">berikut.</text>
+  <text x="150" y="366" text-anchor="middle" font-family="Nunito, 'Segoe UI', sans-serif" font-size="12" fill="#c9c9d4" opacity="0.75">Dapat 6 tidak trigger bonus roll.</text>
+  <rect x="46" y="378" width="122" height="26" rx="13" fill="#ff2e93"/>
+  <text x="107" y="396" text-anchor="middle" font-family="Nunito, 'Segoe UI', sans-serif" font-size="11.5" font-weight="800" letter-spacing="1" fill="#ffffff">SEKALI PAKAI</text>
+  <text x="256" y="396" text-anchor="end" font-family="Nunito, 'Segoe UI', sans-serif" font-size="13" font-weight="800" fill="#ff2e93">×8 DI DECK</text>
+</svg>

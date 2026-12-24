@@ -1,98 +1,152 @@
 'use strict';
 /**
- * Ludo Jahat engine — pure server-side state, no DOM.
+ * Ludo engine — classic rules, pure server-side state, no DOM.
+ * Rebuilt from scratch 2026-11-04 (Sensei): kartu dihapus, Ludo reguler
+ * + phase machine eksplisit + one-shot animation events.
+ *
  * Board model: progress per token:
  *   -1 = base, 0..50 = main track steps from own start,
- *   51..56 = home column, 57 = home (finished).
+ *   51..55 = home column, 56 = home (finished).
  * Absolute main-track square = (startOffset + progress) % 52.
- * Locked rules live in docs/ludo-skill-rules.md; assumptions for
- * unlocked points live in TASK_INSTRUCTION.md (Ludo Jahat Fase 1).
  * Hidden rule (never sent to clients in text): the 6-cap below.
+ *
+ * Phase machine: 'roll' -> 'move' -> 'roll' (next turn or extra roll).
+ * Every state carries myPhase per seat: the turn holder's phase,
+ * everyone else is 'waiting'. Animation events (animEvents) are
+ * one-shot, ordered, and id-sequenced; the client plays them strictly
+ * one-by-one (no overlap) via its animation queue.
+ *
+ * Ludo Jahat (Sensei 2026-11-09, mode 'jahat'): 4 red attack blocks on
+ * the main track (track 4 = fire, 17 = poison, 30 = bolt, 43 = ice).
+ * Landing exactly on a block triggers an attack (fire/ice/poison need
+ * a target choice in phase 'attack'; bolt strikes at once). Archetypes
+ * (Sensei 2026-11-10, shown in game as "Name — Archetype"): Api =
+ * knockback (victim token sent home), Es = petrified (frozen token,
+ * 4 owner-turns), Racun = debuff (3 turns: every seat except the
+ * caster -20% six; the picked target ALSO rolls halved dice),
+ * Petir = disabler (stun 2 turns + caster +10% six on top of their
+ * tier for 2 of their own turns). Mode 'normal' behaves exactly
+ * like the classic game — every attack rule is gated on mode 'jahat'.
  */
-// Clockwise seat order matching the design image: red top-left,
-// green top-right, yellow bottom-right, blue bottom-left.
+// Clockwise seat order: red top-left, green top-right,
+// yellow bottom-right, blue bottom-left.
 const PLAYER_COLORS = ['red', 'green', 'yellow', 'blue'];
 const START_OFFSETS = [0, 13, 26, 39];
 const SAFE_SQUARES = [0, 8, 13, 21, 26, 34, 39, 47];
-const SKILL_BLOCKS = [5, 18, 31, 44];
-const MAX_HAND = 3;
 const MAX_SIXES_PER_TURN = 3;
+const PHASE_ROLL = 'roll';
+const PHASE_MOVE = 'move';
+const PHASE_OVER = 'over';
+const PHASE_WAITING = 'waiting';
+// Manual turn pass (Sensei 2026-11-04): player clicks Next to pass the turn.
+// Prevents next player from rolling before current player finishes.
+const PHASE_NEXT = 'next';
+// Ludo Jahat (Sensei 2026-11-09): attack target choice + stunned turn.
+const PHASE_ATTACK = 'attack';
+const PHASE_STUN = 'stun';
+const MODE_NORMAL = 'normal';
+const MODE_JAHAT = 'jahat';
+// Attack blocks: main-track progress -> attack kind. Fixed per block
+// (Sensei 2026-11-09: tematik warna, tetap — merah=api, hijau=racun,
+// kuning=petir, biru=es). None of these is a safe square.
+const ATTACK_BLOCKS = { 4: 'fire', 17: 'poison', 30: 'bolt', 43: 'ice' };
+const POISON_TURNS = 3;
+const FREEZE_TURNS = 4;
+// Burning + Chill (Sensei 2026-11-11, Opsi A): fire sends the victim
+// home AND burns it for 2 of its own turns (it cannot leave base);
+// ice freezes the target for 4 AND chills the pawns on the two
+// adjacent track squares for 2 (all colors, safe squares ignored).
+const BURNING_TURNS = 2;
+const CHILL_TURNS = 2;
+// Ludo Jahat balancing (Sensei 2026-11-10): bolt stuns 2 turns and
+// charges the caster with +10% six on top of their own tier for 2 of
+// their own turns (was a flat 80% — too strong, Sensei 2026-11-10).
+// Poison debuffs every other seat -20% six for 3 turns (see below).
+// The 3-six cap per turn still applies (see rollDice).
+const STUN_TURNS = 2;
+const BOLT_LUCK_TURNS = 2;
+const BOLT_LUCK_BONUS = 0.10; // +10 points on the caster's tier
+const POISON_SIX_DEBUFF = 0.20; // -20 points on the six chance
+const LOG_KEEP = 50;
 
-const CARD_DEFS = {
-  sniper: { group: 'attack', name: 'Sniper', desc: 'Tembak 1 bidak musuh di jalur utama sampai pulang ke base. Dipakai langsung saat didapat; tidak bisa menyerang bidak di petak aman, base, jalur home, atau rumah.' },
-  ranjau: { group: 'attack', name: 'Ranjau', desc: 'Tanam ranjau di 1 petak jalur utama (kecuali petak aman). Meledak saat diinjak bidak siapapun, termasuk bidakmu sendiri — bidak yang menginjak hancur dan pulang ke base. Ranjau hangus setelah 1 ledakan.' },
-  seret: { group: 'attack', name: 'Rantai Seret', desc: 'Tarik 1 bidak musuh mundur 10 petak di jalur utama. Dipakai langsung saat didapat.' },
-  beku: { group: 'attack', name: 'Es Beku', desc: 'Bekukan 1 bidak musuh selama 2 giliran: bidak itu tidak bisa digerakkan. Dipakai langsung saat didapat.' },
-  perisai: { group: 'defense', name: 'Perisai Baja', desc: 'Batalkan 1 serangan terhadap 1 bidakmu. Dipakai hanya saat bidakmu diserang; habis sekali pakai.' },
-  antistep: { group: 'defense', name: 'Anti-Step', desc: 'Cegah 1x injakan: bidakmu tidak pulang ke base saat diinjak bidak lain. Kedua bidak menumpuk di petak itu. Habis sekali pakai.' },
-  teleport: { group: 'defense', name: 'Teleport', desc: 'Saat diserang (semua jenis serangan termasuk injak), teleport bidakmu maks 3 petak ke depan atau ke belakang. Pendaratan teleport tidak menginjak bidak lain.' },
-  escape: { group: 'defense', name: 'Escape', desc: 'Saat diserang, mundurkan bidakmu maks 3 petak (kamu pilih). Jika mendarat di bidak musuh, injak tetap berlaku.' },
-  x2: { group: 'neutral', name: 'Langkah x2', desc: 'Langkah = 2 x dadu. Hanya mengubah langkah; tidak bisa dipakai untuk keluar base atau kocok lagi. Dipakai setelah kocok, sebelum jalan, maks 1 per kocokan.' },
-  plus1: { group: 'neutral', name: '+1 Langkah', desc: 'Tambah 1 langkah. Hanya menambah langkah; tidak bisa dipakai untuk keluar base atau kocok lagi.' },
-  plus2: { group: 'neutral', name: '+2 Langkah', desc: 'Tambah 2 langkah. Hanya menambah langkah; tidak bisa dipakai untuk keluar base atau kocok lagi.' },
-  plus3: { group: 'neutral', name: '+3 Langkah', desc: 'Tambah 3 langkah. Hanya menambah langkah; tidak bisa dipakai untuk keluar base atau kocok lagi.' },
-  bebas: { group: 'neutral', name: 'Bebas Pilih Langkah', desc: 'Pilih jumlah langkah 1-6. Ini langkah, bukan angka dadu: pilih 6 langkah pun tidak keluar base dan tidak kocok lagi. Injak tetap bisa terpicu. Hanya untuk diri sendiri.' },
-};
-const CARD_KINDS = Object.keys(CARD_DEFS);
-
-function shuffle(arr, rand) {
-  const r = rand || Math.random;
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(r() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
-function buildDeck(rand) {
-  const deck = [];
-  let n = 0;
-  // Deck composition (Sensei 2026-11-03): attack 4x4=16, defense 4x4=16,
-  // neutral 32 (x2/+1/+2/+3 @6 each, bebas @8). Total 64.
-  const NEUTRAL_COUNTS = { x2: 6, plus1: 6, plus2: 6, plus3: 6, bebas: 8 };
-  for (const kind of CARD_KINDS) {
-    const count = CARD_DEFS[kind].group === 'neutral' ? (NEUTRAL_COUNTS[kind] || 4) : 4;
-    for (let c = 0; c < count; c++) deck.push({ id: `c${n++}`, kind, group: CARD_DEFS[kind].group });
-  }
-  return shuffle(deck, rand);
-}
-
-function newGame(rand) {
+function newGame(activeColors, mode) {
+  // 2026-11-06 (Sensei, bug: Ludo tanpa bot 2 pemain tidak start):
+  // activeColors = warna yang main (mis. ['red','blue']). Tanpa argumen
+  // = semua 4 warna aktif (perilaku lama, dipakai solo vs bot + tes).
+  // Kursi yang tidak aktif tetap ada di state (seat = color index,
+  // supaya klien + server tetap konsisten) tapi tidak pernah dapat
+  // giliran dan tidak bisa menang — nextPlayer + checkWinner skip.
+  const colors = activeColors && activeColors.length ? activeColors : PLAYER_COLORS;
   return {
     players: [0, 1, 2, 3].map((p) => ({
       color: PLAYER_COLORS[p],
+      active: colors.includes(PLAYER_COLORS[p]),
       tokens: [0, 1, 2, 3].map(() => ({ progress: -1 })),
-      hand: [],
     })),
     turn: 0,
-    phase: 'roll',
+    phase: PHASE_ROLL,
     dice: null,
-    lastRoll: null, // last dice value, preserved across endTurn so the
-    steps: null,    // client can animate no-move rolls (Sensei 2026-11-03)
-    playerRolls: [null, null, null, null], // last roll per player, for yard dice (Sensei 2026-11-03)
-    neutralUsed: false,
-    boosterDecisionPending: false, // strict gate: must answer "mau booster?" before moving (Sensei 2026-11-03)
-    log: [], // persistent action log: {text, cardKind, t} (Sensei 2026-11-03)
-    pendingCaptureChoice: null, // {victims:[{player,token}], moveResult} when 2+ victims (Sensei 2026-11-03)
-    pendingDrawCeremony: null, // {stage:'prompt'|'reveal', card, moveResult, abs} (Sensei 2026-11-03)
-    drawBurned: null, // {kind, name} one-shot burn notice (Sensei 2026-11-03)
+    lastRoll: null, // preserved roll for the no-move animation beat
+    steps: null,
     sixCount: 0,
-    pendingAttack: null,
-    pendingDefense: null,
-    pendingDraw: null,
-    pendingPlant: null, // {player} while choosing a block for Ranjau (Sensei 2026-11-03)
-    pendingTeleport: null, // {defender, token} while choosing teleport destination (Sensei 2026-11-03)
-    pendingEscape: null, // {defender, token} while choosing escape destination (Sensei 2026-11-03)
-    pendingStomp: null, // {attacker, victims:[{player,token}]} for stomp defense (Sensei 2026-11-03)
-    pendingMineBlast: null, // {mineId, victim:{player,token}} when a mine explodes (Sensei 2026-11-03)
-    mines: [], // planted Ranjau: [{id, abs, owner}] (Sensei 2026-11-03)
-    animEvents: [], // one-shot client animation events: [{id, type, ...}] (Sensei 2026-11-03)
-    blockCooldown: {},
-    frozen: [],
+    playerRolls: [null, null, null, null], // each player's last roll (yard dice)
+    animSeq: 0, // monotonic id for animation events
+    animEvents: [], // one-shot events from the last transition only
     winner: null,
     over: false,
-    deck: buildDeck(rand),
-    lastEvent: null,
+    // 2026-11-06 (Sensei, P5): pawns eaten per player — drives the
+    // per-rank detail (berapa kali memakan bidak musuh) in the results.
+    captures: [0, 0, 0, 0],
+    log: [],
+    // Ludo Jahat (Sensei 2026-11-09): 'normal' = classic Ludo, 'jahat'
+    // = 4 attack blocks + effects. Default 'normal' — old callers pass
+    // nothing and get the classic game, untouched.
+    mode: mode === MODE_JAHAT ? MODE_JAHAT : MODE_NORMAL,
+    // Effect state (Jahat only, all server-side):
+    // frozen[seat][token] = remaining OWNER turns (4 when frozen).
+    frozen: [0, 1, 2, 3].map(() => [0, 0, 0, 0]),
+    // Burning + Chill (Sensei 2026-11-11): burning[seat][token] =
+    // remaining OWNER turns a base token cannot leave (2 when burned
+    // by fire); chill[seat][token] = remaining OWNER turns a track
+    // token cannot move (2 when splashed by ice). Both tick down at
+    // the end of the owner's turn, like freeze.
+    burning: [0, 1, 2, 3].map(() => [0, 0, 0, 0]),
+    chill: [0, 1, 2, 3].map(() => [0, 0, 0, 0]),
+    // poisoned[seat] = remaining turns of the -20% six debuff (3 when
+    // poisoned; every seat except the caster). The picked target ALSO
+    // rolls halved dice — see poisonHalved below.
+    poisoned: [0, 0, 0, 0],
+    // poisonHalved[seat] = remaining turns of halved dice (3 when
+    // picked as the poison target). Ticks down with the debuff, at the
+    // end of the owner's turn. Only the target ever has this set.
+    poisonHalved: [0, 0, 0, 0],
+    // stunned[seat] = remaining turns (2 when bolted; cannot roll/move).
+    stunned: [0, 0, 0, 0],
+    // boltLuck[seat] = remaining turns with +10% six on top of the
+    // seat's tier (2 when the seat casts bolt). Ticks down at the end
+    // of the owner's turn.
+    boltLuck: [0, 0, 0, 0],
+    // Ludo cards (Sensei 2026-11-10): shield[seat][token] = remaining
+    // moves (3 when granted by drawing a shield card, 0 = none).
+    // Tick: -1 after each move OF THAT TOKEN (applyMove); cleared
+    // silently when the token is captured or enters home.
+    shield: [0, 1, 2, 3].map(() => [0, 0, 0, 0]),
+    // Monotonic counter: +1 every time a stun turn begins, so the
+    // client can show the stun Confirm modal exactly once per stunned turn.
+    stunSeq: 0,
+    // Pending attack (Jahat only): { kind, caster, block, targets }.
+    attack: null,
+    attackSeq: 0, // +1 per attack, so the client dedupes its modals
+    // The move result that triggered the attack — resumed after the
+    // attack resolves or is passed (extra roll / Next decision).
+    pendingMove: null,
+    // Ludo cards (Sensei 2026-11-10): a parked capture choice — the
+    // mover landed on several enemy pawns and must pick exactly one
+    // victim before the move applies. { seat, token, victims, spare }.
+    pendingCapture: null,
+    // Real roll before poison halving (display only; st.dice is the
+    // effective value the rules use).
+    realDice: null,
   };
 }
 
@@ -101,19 +155,6 @@ function absOf(player, progress) {
   return (START_OFFSETS[player] + progress) % 52;
 }
 function isSafeAbs(abs) { return abs !== null && SAFE_SQUARES.includes(abs); }
-function isFrozen(st, player, token) {
-  return st.frozen.some((f) => f.player === player && f.token === token);
-}
-function clearFrozenForTurn(st, player) {
-  // Frozen pawns thaw after missing 2 of their owner's turns
-  // (Sensei 2026-11-03; was: thawed after 1 turn).
-  st.frozen = st.frozen
-    .map((f) => (f.player === player ? { ...f, turns: (f.turns ?? 1) - 1 } : f))
-    .filter((f) => (f.turns ?? 1) > 0);
-}
-function clearFrozenToken(st, player, token) {
-  st.frozen = st.frozen.filter((f) => !(f.player === player && f.token === token));
-}
 function tokensAtAbs(st, abs) {
   const out = [];
   st.players.forEach((pl, pi) => pl.tokens.forEach((t, ti) => {
@@ -122,535 +163,529 @@ function tokensAtAbs(st, abs) {
   return out;
 }
 function homeCount(st, player) {
-  return st.players[player].tokens.filter((t) => t.progress === 57).length;
+  return st.players[player].tokens.filter((t) => t.progress === 56).length;
 }
-function nextPlayer(st) { return (st.turn + 1) % 4; }
+function nextPlayer(st) {
+  // Skip kursi yang tidak aktif (game 2-3 pemain tanpa bot).
+  for (let i = 1; i <= 4; i++) {
+    const n = (st.turn + i) % 4;
+    if (st.players[n].active) return n;
+  }
+  return (st.turn + 1) % 4;
+}
+
+function pushLog(st, text) {
+  st.log.push(text);
+  if (st.log.length > LOG_KEEP) st.log.splice(0, st.log.length - LOG_KEEP);
+}
+// One-shot animation event. Only the latest transition's events are
+// kept; the client dedups by id so re-sends are harmless.
+function pushAnim(st, ev) {
+  st.animSeq += 1;
+  st.animEvents.push({ id: st.animSeq, ...ev });
+}
+function clearAnim(st, keepKinds) {
+  // Card announcements are notifications, not transition animation —
+  // they survive a roll so a booster re-roll never eats the draw/use
+  // banners pushed just before it (the client dedups by id, so a
+  // re-sent banner never replays).
+  if (!keepKinds) { st.animEvents = []; return; }
+  st.animEvents = st.animEvents.filter((ev) => keepKinds.includes(ev.kind));
+}
+
+// Base six chance (Sensei 2026-11-06, hoki v3): the more pawns in the
+// yard, the likelier a 6 — 4:75%, 3:60%, 2:40%, 1/0: fair (1/6).
+// Endgame boost (Sensei 2026-11-10): exactly 1 pawn left in the yard
+// AND exactly 3 finished (home) → 75%, so the last pawn comes out
+// fast. Only this exact position; 1 in the yard without 3 finished
+// stays fair.
+function baseSixChance(st) {
+  const tokens = st.players[st.turn].tokens;
+  const inBase = tokens.filter((t) => t.progress === -1).length;
+  const finished = tokens.filter((t) => t.progress === 56).length;
+  if (inBase === 1 && finished === 3) return 0.75;
+  if (inBase === 4) return 0.75;
+  if (inBase === 3) return 0.60;
+  if (inBase === 2) return 0.40;
+  return 1 / 6;
+}
 
 function rollDice(st, rand) {
   const r = rand || Math.random;
+  // 6-cap first (unchanged): after 3 sixes in a turn, no more sixes.
   if (st.sixCount >= MAX_SIXES_PER_TURN) return Math.floor(r() * 5) + 1;
-  return Math.floor(r() * 6) + 1;
+  // Stacking order (Sensei 2026-11-10, MENGIKAT): base tier (endgame
+  // boost included), then bolt-luck boost (+10 points), then poison
+  // debuff (-20 points); clamped to [0, 1]. The remainder is split
+  // evenly over faces 1-5 (explicit thresholds, like the old tiers —
+  // the tier boundaries are unchanged, only the uniform case maps
+  // 6 first, then 1-5 in order).
+  let sixPct = baseSixChance(st);
+  if (st.boltLuck && st.boltLuck[st.turn] > 0) sixPct += BOLT_LUCK_BONUS;
+  if (st.poisoned && st.poisoned[st.turn] > 0) sixPct -= POISON_SIX_DEBUFF;
+  sixPct = Math.max(0, Math.min(1, sixPct));
+  // Round to 4 decimals: the tier/modifier math (1/6 base, +0.10,
+  // -0.20) can land 1 ulp off a decimal boundary (e.g. 3 * 0.2 =
+  // 0.6000000000000001), which would mis-bucket a roll landing exactly
+  // on that boundary. 4 decimals keep every decimal tier exact
+  // (0.2667 for the fair tier) and shift no probability by more than
+  // 0.004 points.
+  sixPct = Math.round(sixPct * 10000) / 10000;
+  const roll = r();
+  if (roll < sixPct) return 6;
+  const step = (1 - sixPct) / 5;
+  const th = (k) => Math.round((sixPct + k * step) * 10000) / 10000;
+  if (roll < th(1)) return 1;
+  if (roll < th(2)) return 2;
+  if (roll < th(3)) return 3;
+  if (roll < th(4)) return 4;
+  return 5;
 }
 
 // Legal moves for a rolled step count. originalDice decides base exit.
+// Ludo Jahat: a frozen or chilled token (counter > 0) cannot move —
+// it is simply absent from the list. A burning token cannot leave
+// base (a 6 gives it no exit step); other tokens move as usual.
+// Base tokens are never frozen/chilled, so a 6 can still bring a
+// fresh token out while another token is frozen.
 function legalMoves(st, player, steps, originalDice) {
   const moves = [];
   const pl = st.players[player];
   pl.tokens.forEach((t, ti) => {
-    if (isFrozen(st, player, ti)) return;
-    if (t.progress === 57) return;
+    if (t.progress === 56) return;
+    if (st.frozen && st.frozen[player][ti] > 0) return;
+    if (st.chill && st.chill[player][ti] > 0) return;
     if (t.progress === -1) {
-      if (originalDice === 6) moves.push({ token: ti, from: -1, to: 0, kind: 'exit' });
+      if (originalDice === 6 && !(st.burning && st.burning[player][ti] > 0)) {
+        moves.push({ token: ti, from: -1, to: 0, kind: 'exit' });
+      }
       return;
     }
     const to = t.progress + steps;
-    if (to > 57) return;
-    const kind = to === 57 ? 'home' : 'move';
+    if (to > 56) return;
+    const kind = to === 56 ? 'home' : 'move';
     moves.push({ token: ti, from: t.progress, to, kind });
   });
   return moves;
 }
 
-function applyMove(st, player, tokenIdx, steps, originalDice) {
+function applyMove(st, player, tokenIdx, steps, originalDice, spare, captureOnly) {
   const moves = legalMoves(st, player, steps, originalDice);
   const mv = moves.find((m) => m.token === tokenIdx);
   if (!mv) return { ok: false, error: 'langkah tidak valid' };
-  const tok = st.players[player].tokens[tokenIdx];
-  const wasProgress = tok.progress;
-  tok.progress = mv.to;
-  const result = { ok: true, move: mv, captured: [], landedSkill: false, enteredHome: mv.kind === 'home' };
+  // Capture choice (Sensei 2026-11-10): landing on several enemy
+  // pawns eats exactly ONE — the attacker picks which. Decide BEFORE
+  // mutating anything, so a choice request leaves the board untouched.
+  let cands = null;
   if (mv.kind === 'move' && mv.to <= 50) {
-    const abs = absOf(player, mv.to);
-    // Ranjau check FIRST: mine explodes when stepped on (Sensei 2026-11-03).
-    // Stomp is deferred until the blast resolves.
-    const mine = mineAt(st, abs);
-    if (mine) {
-      result.mineBlast = { mineId: mine.id, mineOwner: mine.owner, victim: { player, token: tokenIdx }, abs };
-      return result;
+    cands = captureCandidates(st, player, mv.to, spare);
+    if (!captureOnly && cands.victims.length > 1) {
+      return { ok: false, error: 'pilih korban', needsChoice: true, victims: cands.victims };
     }
-    if (!isSafeAbs(abs)) {
-      const victims = tokensAtAbs(st, abs).filter((v) => v.player !== player);
-      if (victims.length > 0) {
-        // Stomp now requires defense (Sensei 2026-11-03): victims get
-        // a chance to use Perisai / Teleport / Escape / Anti-Step.
-        // The mover is placed; victims stay until defense resolves.
-        result.needsStompDefense = true;
-        result.victims = victims;
-        result.stompAbs = abs;
-        return result;
-      }
+    if (captureOnly) {
+      const found = cands.victims.find((v) => v.player === captureOnly.player
+        && v.token === captureOnly.token);
+      if (!found) return { ok: false, error: 'korban tidak valid' };
     }
-    if (SKILL_BLOCKS.includes(abs)) result.landedSkill = true;
   }
-  if (wasProgress === -1 && mv.kind === 'exit') result.exited = true;
+  const tok = st.players[player].tokens[tokenIdx];
+  tok.progress = mv.to;
+  const result = {
+    ok: true, move: mv, captured: [], shieldBlocked: [],
+    enteredHome: mv.kind === 'home', exited: mv.kind === 'exit',
+  };
+  // Ludo cards (Sensei 2026-11-10): a home-entering shielded token
+  // loses its shield silently (no card return); any other move of a
+  // shielded token ticks it down, and hitting 0 expires the shield —
+  // the server recycles the card when it sees shieldExpired.
+  if (st.shield) {
+    if (mv.kind === 'home') {
+      st.shield[player][tokenIdx] = 0;
+    } else if (st.shield[player][tokenIdx] > 0) {
+      st.shield[player][tokenIdx] -= 1;
+      if (st.shield[player][tokenIdx] === 0) result.shieldExpired = true;
+    }
+  }
+  if (mv.kind === 'move' && mv.to <= 50) {
+    // A shielded victim blocks the capture outright: its shield is
+    // consumed here (the server recycles the card) and the pawn stays
+    // put — it is never sent home (Sensei 2026-11-10, fix 3).
+    for (const v of cands.shielded) {
+      st.shield[v.player][v.token] = 0;
+      result.shieldBlocked.push(v);
+    }
+    // Exactly one victim is eaten: the chosen one, or the only one.
+    const toEat = captureOnly
+      ? cands.victims.filter((v) => v.player === captureOnly.player && v.token === captureOnly.token)
+      : cands.victims.slice(0, 1);
+    for (const v of toEat) {
+      st.players[v.player].tokens[v.token].progress = -1;
+      // Ludo Jahat: a eaten token goes home clean — its freeze ends.
+      if (st.frozen) st.frozen[v.player][v.token] = 0;
+      // Burning + Chill (Sensei 2026-11-11): same — a token sent
+      // home by a capture loses its chill (a track effect), and a
+      // burning counter never survives the trip either.
+      if (st.chill) st.chill[v.player][v.token] = 0;
+      if (st.burning) st.burning[v.player][v.token] = 0;
+      result.captured.push(v);
+    }
+    // 2026-11-06 (Sensei, P5): count the meal for the eater.
+    st.captures[player] += result.captured.length;
+  }
   return result;
 }
 
-// Check if an attack card has any valid target right now (Sensei 2026-11-03).
-// Used by the draw ceremony to decide use-vs-burn.
-function isAttackUsable(st, attacker, card) {
-  if (card.kind === 'ranjau') {
-    return validRanjauBlocks(st).length > 0;
+// Capture candidates at a landing square: enemy tokens on a non-safe
+// square, excluding spared (defended) victims. Shielded victims are
+// NOT candidates — their shield blocks the capture instead (fix 3);
+// they are reported separately so the server can consume + recycle
+// the shield card. `spare` = [{player, token}] defended this move.
+function captureCandidates(st, player, to, spare) {
+  if (to === null || to === undefined || to > 50) return { victims: [], shielded: [] };
+  const abs = absOf(player, to);
+  if (abs === null || isSafeAbs(abs)) return { victims: [], shielded: [] };
+  const spared = new Set((spare || []).map((v) => `${v.player}:${v.token}`));
+  const victims = [];
+  const shielded = [];
+  for (const v of tokensAtAbs(st, abs)) {
+    if (v.player === player) continue;
+    if (spared.has(`${v.player}:${v.token}`)) continue;
+    if (st.shield && st.shield[v.player][v.token] > 0) shielded.push(v);
+    else victims.push(v);
   }
-  if (card.kind === 'sniper') {
-    const onTrack = st.players[attacker].tokens.some((x) => x.progress >= 0 && x.progress <= 50);
-    if (!onTrack) return false;
-  }
-  return attackTargets(st, attacker, card.kind).length > 0;
+  return { victims, shielded };
 }
-// Resolve a deferred multi-victim capture choice (Sensei 2026-11-03).
-// Captures ONLY the chosen victim; others stay on the square.
-function resolveCaptureChoice(st, player, targetPlayer, targetToken) {
-  const pending = st.pendingCaptureChoice;
-  if (!pending) return { ok: false, error: 'tidak ada pilihan makan yang menunggu' };
-  if (st.turn !== player) return { ok: false, error: 'bukan giliranmu' };
-  const victim = pending.victims.find((v) => v.player === targetPlayer && v.token === targetToken);
-  if (!victim) return { ok: false, error: 'target tidak valid' };
-  st.players[targetPlayer].tokens[targetToken].progress = -1;
-  clearFrozenToken(st, targetPlayer, targetToken);
-  const moveResult = pending.moveResult;
-  moveResult.captured = [{ player: targetPlayer, token: targetToken }];
-  st.pendingCaptureChoice = null;
-  return { ok: true, moveResult };
-}
-function drawCard(st) {
-  if (!st.deck.length) return null;
-  return st.deck.shift();
-}
-function returnHangus(st, card) {
-  if (!card) return;
-  st.deck.push(card);
-  shuffle(st.deck, Math.random);
-}
+
 function checkWinner(st) {
   for (let p = 0; p < 4; p++) {
-    if (homeCount(st, p) === 4) { st.winner = p; st.over = true; st.phase = 'over'; return p; }
+    if (!st.players[p].active) continue;
+    if (homeCount(st, p) === 4) {
+      st.winner = p; st.over = true; st.phase = PHASE_OVER;
+      return p;
+    }
   }
   return null;
 }
+
 function endTurn(st) {
-  clearFrozenForTurn(st, st.turn);
+  const from = st.turn;
+  // Ludo Jahat: every effect ticks down at the END of its owner's turn.
+  // Freeze: 4 owner-turns, then the token moves again on the 5th turn.
+  // Burning / chill (Sensei 2026-11-11): 2 owner-turns each, same rule.
+  // Poison: 3 turns of -20% six (all but caster); the picked target's
+  // halved dice ticks down alongside it. Stun: 2 turns, spent one per
+  // turn — a stunned turn also consumes one poison turn (refresh rule,
+  // Sensei). Bolt luck ticks down the same way, on the caster's own turns.
+  if (st.frozen) {
+    for (let ti = 0; ti < 4; ti++) {
+      if (st.frozen[from][ti] > 0) st.frozen[from][ti] -= 1;
+    }
+  }
+  if (st.burning) {
+    for (let ti = 0; ti < 4; ti++) {
+      if (st.burning[from][ti] > 0) st.burning[from][ti] -= 1;
+    }
+  }
+  if (st.chill) {
+    for (let ti = 0; ti < 4; ti++) {
+      if (st.chill[from][ti] > 0) st.chill[from][ti] -= 1;
+    }
+  }
+  if (st.poisoned && st.poisoned[from] > 0) st.poisoned[from] -= 1;
+  if (st.poisonHalved && st.poisonHalved[from] > 0) st.poisonHalved[from] -= 1;
+  if (st.stunned && st.stunned[from] > 0) st.stunned[from] -= 1;
+  if (st.boltLuck && st.boltLuck[from] > 0) st.boltLuck[from] -= 1;
   st.turn = nextPlayer(st);
-  st.phase = 'roll';
+  // A stunned player starts their turn in phase 'stun' (Confirm, then
+  // Next) instead of 'roll' — they never get to roll that turn.
+  if (st.stunned && st.stunned[st.turn] > 0) {
+    st.phase = PHASE_STUN;
+    st.stunSeq += 1;
+  } else {
+    st.phase = PHASE_ROLL;
+  }
   st.dice = null;
+  st.realDice = null;
   st.steps = null;
-  st.neutralUsed = false;
-  st.boosterDecisionPending = false;
   st.sixCount = 0;
-  st.pendingAttack = null;
-  st.pendingDefense = null;
-  st.pendingDraw = null;
-  st.pendingCaptureChoice = null;
-  st.pendingDrawCeremony = null;
+  pushAnim(st, { kind: 'turn', from, to: st.turn });
 }
+
+// Manual turn pass via Next button (Sensei 2026-11-04).
+// Returns false if not in NEXT phase (button should be disabled).
+// Ludo Jahat: a stunned turn is also passed with Next (after Confirm).
+function passTurn(st) {
+  if ((st.phase !== PHASE_NEXT && st.phase !== PHASE_STUN) || st.over) return false;
+  endTurn(st);
+  return true;
+}
+
 // Advance after a completed move: extra roll on 6/capture/home,
-// otherwise the turn should end. The CALLER drives the end-of-turn
-// ceremony (ludoTurnTransition); the engine no longer ends the turn
-// itself, so the 'end' -> 'standby' -> 'roll' beats stay visible.
+// otherwise pass the turn.
 function afterMoveFlow(st, moveResult) {
-  if (checkWinner(st) !== null) return { extra: false, over: true };
+  if (checkWinner(st) !== null) {
+    pushAnim(st, { kind: 'win', player: st.winner });
+    return { extra: false, over: true };
+  }
   const extra = st.dice === 6 || moveResult.captured.length > 0 || moveResult.enteredHome;
   if (extra) {
-    st.phase = 'roll';
+    st.phase = PHASE_ROLL;
     st.dice = null;
     st.steps = null;
-    st.neutralUsed = false;
-    st.boosterDecisionPending = false;
-    st.pendingCaptureChoice = null;
-    st.pendingDrawCeremony = null;
-    st.pendingAttack = null;
-    st.pendingDefense = null;
-    st.pendingDraw = null;
     return { extra: true, over: false };
   }
-  return { endTurn: true, extra: false, over: false };
-}
-function startBlockCooldown(st, abs) {
-  st.blockCooldown[abs] = 4; // sleeps while all 4 seats take a turn
-}
-function tickBlockCooldown(st) {
-  for (const k of Object.keys(st.blockCooldown)) {
-    st.blockCooldown[k] -= 1;
-    if (st.blockCooldown[k] <= 0) delete st.blockCooldown[k];
-  }
-}
-function onTurnStart(st) { tickBlockCooldown(st); }
-
-// Neutral step modifiers: returns {steps} or {error}. Original dice
-// is never rewritten, so base exit / extra roll still read it.
-function neutralSteps(kind, dice, choice) {
-  if (kind === 'x2') return { steps: dice * 2 };
-  if (kind === 'plus1') return { steps: dice + 1 };
-  if (kind === 'plus2') return { steps: dice + 2 };
-  if (kind === 'plus3') return { steps: dice + 3 };
-  if (kind === 'bebas') {
-    if (!Number.isInteger(choice) || choice < 1 || choice > 6) {
-      return { error: 'bebas pilih harus 1-6' };
-    }
-    return { steps: choice };
-  }
-  return { error: 'kartu netral tidak dikenal' };
-}
-function useNeutral(st, player, cardId, choice) {
-  if (st.phase !== 'move' || st.turn !== player) return { ok: false, error: 'bukan waktunya pakai kartu netral' };
-  if (st.neutralUsed) return { ok: false, error: 'sudah pakai 1 kartu netral di kocokan ini' };
-  const hand = st.players[player].hand;
-  const idx = hand.findIndex((c) => c.id === cardId);
-  if (idx < 0) return { ok: false, error: 'kartu tidak ada di tangan' };
-  const card = hand[idx];
-  if (card.group !== 'neutral') return { ok: false, error: 'hanya kartu netral ungu yang bisa dipakai di sini' };
-  const r = neutralSteps(card.kind, st.dice, choice);
-  if (r.error) return { ok: false, error: r.error };
-  hand.splice(idx, 1);
-  st.steps = r.steps;
-  st.neutralUsed = true;
-  return { ok: true, card, steps: r.steps };
+  // Manual Next (Sensei 2026-11-04): do NOT auto endTurn.
+  // Player clicks Next button when ready.
+  st.phase = PHASE_NEXT;
+  return { extra: false, over: false };
 }
 
-// Attack targeting: only main-track tokens, never safe/base/home/home-column.
-function attackTargets(st, attacker, kind) {
-  const targets = [];
-  st.players.forEach((pl, pi) => pl.tokens.forEach((t, ti) => {
-    if (t.progress < 0 || t.progress > 50) return;
-    if (kind === 'sniper' || kind === 'seret' || kind === 'beku') {
-      if (pi === attacker) return;
+// ---- Ludo Jahat: attack blocks (Sensei 2026-11-09) ----
+// Blocks are keyed by ABSOLUTE main-track square (0..51), not by a
+// player's progress: every pawn walks the full loop, so every player
+// can land on all four blocks (red progress 4 == green progress 43
+// == abs 4 == the fire block).
+function isJahat(st) { return st.mode === MODE_JAHAT; }
+function attackKindAtAbs(abs) {
+  if (abs === null || abs === undefined) return null;
+  return ATTACK_BLOCKS[abs] || null;
+}
+// Legal targets for a pending attack. Fire/ice: one enemy token on the
+// main track, never on a safe square / base / home column / home —
+// frozen tokens ARE legal (fire sends them home, ice refreshes them).
+// Poison: one enemy seat (color). Bolt: no choice, strikes at once.
+function attackTargets(st, kind, caster) {
+  if (!isJahat(st)) return [];
+  if (kind === 'fire' || kind === 'ice') {
+    const out = [];
+    st.players.forEach((pl, pi) => {
+      if (pi === caster || !pl.active) return;
+      pl.tokens.forEach((t, ti) => {
+        if (t.progress < 0 || t.progress > 50) return;
+        if (isSafeAbs(absOf(pi, t.progress))) return;
+        out.push({ player: pi, token: ti, progress: t.progress });
+      });
+    });
+    return out;
+  }
+  if (kind === 'poison') {
+    return st.players
+      .map((pl, pi) => ({ player: pi }))
+      .filter((t) => t.player !== caster && st.players[t.player].active);
+  }
+  return [];
+}
+function enterAttack(st, kind, caster, block, moveResult) {
+  st.attackSeq += 1;
+  st.attack = {
+    seq: st.attackSeq, kind, caster, block,
+    targets: attackTargets(st, kind, caster),
+  };
+  st.phase = PHASE_ATTACK;
+  st.pendingMove = moveResult;
+}
+function clearAttack(st) {
+  st.attack = null;
+  st.pendingMove = null;
+}
+// Chill splash (Sensei 2026-11-11, Opsi A): pawns standing on the two
+// absolute track squares next to a token at `progress` — all colors,
+// including the caster's own. Only track pawns (progress 0..50) can
+// ever be there; base / home-column / home pawns have no absolute
+// square and are never returned. Safe squares do NOT protect them.
+function chillNeighbors(st, player, progress) {
+  const abs = absOf(player, progress);
+  if (abs === null) return [];
+  const out = [];
+  for (const d of [-1, 1]) {
+    const nAbs = (abs + d + 52) % 52;
+    for (const t of tokensAtAbs(st, nAbs)) out.push({ player: t.player, token: t.token });
+  }
+  return out;
+}
+// Apply a chosen attack (fire/ice/poison) + its animation events.
+// The caller must have validated the target against st.attack.targets.
+// Events carry track/token data; the client converts them to board
+// cells (block cell = LUDO_PATH[block], token cell = its progress).
+function resolveAttack(st, target) {
+  const atk = st.attack;
+  if (!atk) return { ok: false, error: 'tidak ada serangan aktif' };
+  // Never trust the client's target: re-check it against the server's
+  // own target list (which also carries the victim's progress for the
+  // animation event).
+  const canon = atk.targets.find((t) => t.player === target.player
+    && (atk.kind === 'poison' || t.token === target.token));
+  if (!canon) return { ok: false, error: 'target tidak valid' };
+  const caster = atk.caster;
+  if (atk.kind === 'fire' || atk.kind === 'ice') {
+    const victim = st.players[canon.player].tokens[canon.token];
+    if (atk.kind === 'fire') {
+      victim.progress = -1;
+      st.frozen[canon.player][canon.token] = 0;
+      // Burning (Sensei 2026-11-11): the victim goes home burning —
+      // it cannot leave base for BURNING_TURNS of its own turns.
+      // A fresh burn refreshes the counter to 2, never stacks. The
+      // token goes home clean otherwise: its chill ends too.
+      if (st.chill) st.chill[canon.player][canon.token] = 0;
+      if (st.burning) st.burning[canon.player][canon.token] = BURNING_TURNS;
+      pushAnim(st, {
+        kind: 'attack_cast', attack: 'fire', fromTrack: atk.block,
+        toPlayer: canon.player, toToken: canon.token, toProgress: canon.progress,
+      });
+      pushAnim(st, {
+        kind: 'attack_hit', attack: 'fire',
+        toPlayer: canon.player, toToken: canon.token, toProgress: canon.progress,
+      });
+      // The log line (with nicknames) is the server's job — the engine
+      // only knows colors. Return the victim so the server can log it.
+      return { ok: true, victim: { player: canon.player, token: canon.token } };
+    } else {
+      // Ice refreshes (never stacks): a frozen token goes back to 4.
+      st.frozen[canon.player][canon.token] = FREEZE_TURNS;
+      // Chill (Sensei 2026-11-11, Opsi A): every pawn on the two
+      // track squares next to the target is chilled for CHILL_TURNS.
+      // Refreshes, never stacks; a chilled pawn gets NO defense
+      // prompt of its own (only the target's defense can cancel the
+      // whole attack — that already happened before this resolve).
+      const chilled = chillNeighbors(st, canon.player, victim.progress);
+      for (const c of chilled) st.chill[c.player][c.token] = CHILL_TURNS;
+      pushAnim(st, {
+        kind: 'attack_cast', attack: 'ice', fromTrack: atk.block,
+        toPlayer: canon.player, toToken: canon.token, toProgress: canon.progress,
+      });
+      pushAnim(st, {
+        kind: 'attack_hit', attack: 'ice',
+        toPlayer: canon.player, toToken: canon.token, toProgress: canon.progress,
+      });
+      return { ok: true, victim: { player: canon.player, token: canon.token }, chilled };
     }
-    const abs = absOf(pi, t.progress);
-    if (isSafeAbs(abs)) return;
-    targets.push({ player: pi, token: ti, progress: t.progress, abs });
-  }));
-  return targets;
-}
-function mineAt(st, abs) {
-  return st.mines.find((m) => m.abs === abs) || null;
-}
-// Valid blocks for planting Ranjau: main track, non-safe, no existing mine (Sensei 2026-11-03).
-function validRanjauBlocks(st) {
-  const blocks = [];
-  for (let abs = 0; abs < 52; abs++) {
-    if (isSafeAbs(abs)) continue;
-    if (st.mines.some((m) => m.abs === abs)) continue;
-    blocks.push(abs);
   }
-  return blocks;
-}
-function applyAttackEffect(st, attack) {
-  const { kind, attacker, targetPlayer, targetToken, targetAbs } = attack;
-  if (kind === 'sniper') {
-    st.players[targetPlayer].tokens[targetToken].progress = -1;
-    clearFrozenToken(st, targetPlayer, targetToken);
-    return { killed: [{ player: targetPlayer, token: targetToken }] };
-  }
-  // 'ranjau' is planted, not instant — no applyAttackEffect branch.
-  // Mine blast is resolved via pendingMineBlast + defense.
-  if (kind === 'seret') {
-    const tok = st.players[targetPlayer].tokens[targetToken];
-    const fromProgress = tok.progress;
-    const fromAbs = absOf(targetPlayer, fromProgress);
-    tok.progress = Math.max(0, tok.progress - 10);
-    const toAbs = absOf(targetPlayer, tok.progress);
-    // Chain animation: from destination back to origin, then pull (Sensei 2026-11-03).
-    if (fromAbs !== null && toAbs !== null) {
-      pushAnimEvent(st, 'chain', { player: targetPlayer, token: targetToken, fromAbs, toAbs });
+  if (atk.kind === 'poison') {
+    // Poison rework (Sensei 2026-11-10, Racun = debuff): the picked
+    // color keeps the halved dice AND the -20% six debuff, and EVERY
+    // other active seat except the caster gets the -20% debuff too.
+    // All counters refresh to 3 (never stack); the caster is exempt.
+    st.poisonHalved[canon.player] = POISON_TURNS;
+    for (let pi = 0; pi < 4; pi++) {
+      if (pi === atk.caster || !st.players[pi].active) continue;
+      st.poisoned[pi] = POISON_TURNS;
     }
-    return { moved: [{ player: targetPlayer, token: targetToken, progress: tok.progress }] };
+    pushAnim(st, {
+      kind: 'attack_cast', attack: 'poison', fromTrack: atk.block, toSeat: canon.player,
+    });
+    pushAnim(st, { kind: 'attack_hit', attack: 'poison', toSeat: canon.player });
+    return { ok: true, victimSeat: canon.player };
   }
-  if (kind === 'beku') {
-    if (!isFrozen(st, targetPlayer, targetToken)) {
-      st.frozen.push({ player: targetPlayer, token: targetToken, turns: 2 });
-    }
-    return { frozen: [{ player: targetPlayer, token: targetToken }] };
-  }
-  return {};
+  return { ok: false, error: 'serangan tidak dikenal' };
 }
-// Defense resolution (Sensei 2026-11-03). Returns {defended, ...}.
-// The attack card itself is always consumed (terpakai) once resolved,
-// even if the defense cancels it — the defender's card is also consumed.
-// Teleport/Escape need a destination choice: they return
-// {needsDest: 'teleport'|'escape'} and the card is consumed when the
-// destination is confirmed (doTeleportDest / doEscapeDest).
-// Validity matrix:
-//   perisai: all attacks. teleport: all attacks incl. stomp & ranjau.
-//   escape: killing attacks only (sniper, ranjau, stomp).
-//   antistep: stomp only.
-function resolveDefense(st, pending, defenseCardId) {
-  const { attack, defender } = pending;
-  const hand = st.players[defender].hand;
-  const idx = defenseCardId ? hand.findIndex((c) => c.id === defenseCardId) : -1;
-  if (defenseCardId && idx < 0) return { ok: false, error: 'kartu defense tidak ada di tangan' };
-  const card = idx >= 0 ? hand[idx] : null;
-  if (card && card.group !== 'defense') return { ok: false, error: 'hanya kartu defense yang bisa dipakai saat diserang' };
-  if (card && card.kind === 'antistep' && attack.kind !== 'stomp') {
-    return { ok: false, error: 'Anti-Step hanya berlaku untuk injakan' };
-  }
-  if (card && card.kind === 'escape' && (attack.kind === 'seret' || attack.kind === 'beku')) {
-    return { ok: false, error: 'Escape hanya untuk serangan yang membunuh' };
-  }
-  // No card: accept the attack.
-  if (!card) return { ok: true, defended: false, effect: applyAttackEffect(st, attack) };
-  if (card.kind === 'perisai') {
-    hand.splice(idx, 1);
-    return { ok: true, defended: true, card };
-  }
-  if (card.kind === 'antistep') {
-    // Stomp negated: both pawns stack on the square (Sensei 2026-11-03).
-    hand.splice(idx, 1);
-    return { ok: true, defended: true, card, antistep: true };
-  }
-  if (card.kind === 'teleport') {
-    return { ok: true, needsDest: 'teleport', cardId: card.id, card };
-  }
-  if (card.kind === 'escape') {
-    return { ok: true, needsDest: 'escape', cardId: card.id, card };
-  }
-  return { ok: true, defended: false };
+// Bolt strikes at once (no target choice, no attack phase): every other
+// ACTIVE seat is stunned for STUN_TURNS turns. The caster is immune to
+// their own bolt — and gains bolt luck: +10% six on top of their tier
+// for BOLT_LUCK_TURNS of their own turns (Sensei 2026-11-10; the 3-six
+// cap still applies). Luck refreshes, never stacks. Returns the stunned seats.
+function applyBolt(st, caster) {
+  const victims = [];
+  st.players.forEach((pl, pi) => {
+    if (pi === caster || !pl.active) return;
+    st.stunned[pi] = STUN_TURNS;
+    victims.push(pi);
+  });
+  if (st.boltLuck) st.boltLuck[caster] = BOLT_LUCK_TURNS;
+  pushAnim(st, {
+    kind: 'attack_cast', attack: 'bolt', fromTrack: 30, victims: victims.slice(),
+  });
+  pushAnim(st, { kind: 'attack_hit', attack: 'bolt', victims: victims.slice() });
+  return victims;
 }
-// Valid teleport destinations: up to 3 forward or backward on the main
-// track (Sensei 2026-11-03). Returns [{progress, abs}].
-function validTeleportDests(st, player, token) {
-  const cur = st.players[player].tokens[token].progress;
-  if (cur < 0 || cur > 50) return [];
-  const dests = [];
-  for (let d = -3; d <= 3; d++) {
-    if (d === 0) continue;
-    const dest = cur + d;
-    if (dest < 0 || dest > 50) continue;
-    dests.push({ progress: dest, abs: absOf(player, dest) });
+// Poison dice: the real roll is halved, rounded UP (6->3, 5->3, 4->2,
+// 3->2, 2->1, 1->1). The effective value rules EVERYTHING (no base
+// exit on a poisoned 6, no extra roll, sixCount never rises).
+function poisonedRoll(real) { return Math.ceil(real / 2); }
+// Bot / Arona AI attack choice (Sensei, §9): fire/ice pick the enemy
+// token furthest along; poison picks the enemy color with the highest
+// total progress. Returns a target from the list, or null to pass.
+function botChooseAttack(st, kind, caster, targets) {
+  if (!targets || !targets.length) return null;
+  if (kind === 'fire' || kind === 'ice') {
+    return targets.slice().sort((a, b) => b.progress - a.progress)[0];
   }
-  return dests;
-}
-// Valid escape destinations: 1-3 backward on the main track (Sensei 2026-11-03).
-function validEscapeDests(st, player, token) {
-  const cur = st.players[player].tokens[token].progress;
-  if (cur < 0 || cur > 50) return [];
-  const dests = [];
-  for (let d = 1; d <= 3; d++) {
-    const dest = cur - d;
-    if (dest < 0) break;
-    dests.push({ progress: dest, abs: absOf(player, dest) });
+  if (kind === 'poison') {
+    const total = (pi) => st.players[pi].tokens
+      .reduce((s, t) => s + Math.max(0, t.progress), 0);
+    return targets.slice().sort((a, b) => total(b.player) - total(a.player))[0];
   }
-  return dests;
-}
-// Confirm a teleport destination. Consumes the teleport card.
-function doTeleportDest(st, player, token, cardId, abs) {
-  if (st.phase !== 'teleportDest' || !st.pendingTeleport) return { ok: false, error: 'bukan waktunya teleport' };
-  const pt = st.pendingTeleport;
-  if (pt.defender !== player || pt.token !== token) return { ok: false, error: 'bukan bidakmu yang teleport' };
-  const valid = validTeleportDests(st, player, token);
-  if (!valid.some((d) => d.abs === abs)) return { ok: false, error: 'tujuan teleport tidak valid' };
-  const hand = st.players[player].hand;
-  const idx = hand.findIndex((c) => c.id === cardId);
-  if (idx < 0 || hand[idx].kind !== 'teleport') return { ok: false, error: 'kartu teleport tidak ada' };
-  const [card] = hand.splice(idx, 1);
-  const dest = valid.find((d) => d.abs === abs);
-  const fromAbs = absOf(player, st.players[player].tokens[token].progress);
-  st.players[player].tokens[token].progress = dest.progress;
-  clearFrozenToken(st, player, token);
-  st.pendingTeleport = null;
-  // Teleport landing never stomps (Sensei 2026-11-03).
-  return { ok: true, card, fromAbs, toAbs: abs, progress: dest.progress };
-}
-// Confirm an escape destination. Consumes the escape card.
-// If the pawn lands on enemies (non-safe), stomp applies (Sensei 2026-11-03).
-function doEscapeDest(st, player, token, cardId, abs) {
-  if (st.phase !== 'escapeDest' || !st.pendingEscape) return { ok: false, error: 'bukan waktunya escape' };
-  const pe = st.pendingEscape;
-  if (pe.defender !== player || pe.token !== token) return { ok: false, error: 'bukan bidakmu yang escape' };
-  const valid = validEscapeDests(st, player, token);
-  if (!valid.some((d) => d.abs === abs)) return { ok: false, error: 'tujuan escape tidak valid' };
-  const hand = st.players[player].hand;
-  const idx = hand.findIndex((c) => c.id === cardId);
-  if (idx < 0 || hand[idx].kind !== 'escape') return { ok: false, error: 'kartu escape tidak ada' };
-  const [card] = hand.splice(idx, 1);
-  const dest = valid.find((d) => d.abs === abs);
-  const fromAbs = absOf(player, st.players[player].tokens[token].progress);
-  st.players[player].tokens[token].progress = dest.progress;
-  clearFrozenToken(st, player, token);
-  st.pendingEscape = null;
-  // Escape landing CAN stomp (Sensei 2026-11-03).
-  const victims = !isSafeAbs(abs) ? tokensAtAbs(st, abs).filter((v) => v.player !== player) : [];
-  return { ok: true, card, fromAbs, toAbs: abs, progress: dest.progress, victims };
-}
-// Plant a Ranjau on a block. Consumes the ranjau card (Sensei 2026-11-03).
-function plantRanjau(st, player, cardId, abs) {
-  if (st.phase !== 'plantRanjau' || !st.pendingPlant || st.pendingPlant.player !== player) {
-    return { ok: false, error: 'bukan waktunya menanam ranjau' };
-  }
-  if (!validRanjauBlocks(st).includes(abs)) return { ok: false, error: 'petak tidak valid untuk ranjau' };
-  const hand = st.players[player].hand;
-  const idx = hand.findIndex((c) => c.id === (cardId || st.pendingPlant.cardId));
-  if (idx < 0 || hand[idx].kind !== 'ranjau') return { ok: false, error: 'kartu ranjau tidak ada' };
-  const [card] = hand.splice(idx, 1);
-  const mine = { id: `m${st.mines.length + 1}`, abs, owner: player };
-  st.mines.push(mine);
-  st.pendingPlant = null;
-  return { ok: true, card, mine };
+  return null;
 }
 
-// ---- attack / defense flow (server drives these steps) ----
-// Begin an attack card. Returns {ok, needsDefense, attack, defender}
-// when a defender must choose, {ok, needsPlant} for Ranjau (planting
-// is a separate phase), otherwise applies immediately.
-function beginAttack(st, attacker, card, target) {
-  const kind = card.kind;
-  if (kind === 'ranjau') {
-    // Planting happens in the 'plantRanjau' phase; card consumed on plant.
-    if (!validRanjauBlocks(st).length) return { ok: false, error: 'tidak ada petak valid untuk ranjau' };
-    st.pendingPlant = { player: attacker, cardId: card.id };
-    st.phase = 'plantRanjau';
-    return { ok: true, needsPlant: true, attack: { kind, attacker } };
-  }
-  const targets = attackTargets(st, attacker, kind);
-  const t = targets.find((x) => x.player === target.player && x.token === target.token);
-  if (!t) return { ok: false, error: 'target serangan tidak valid' };
-  if (kind === 'sniper') {
-    const pl = st.players[attacker];
-    const onTrack = pl.tokens.some((x) => x.progress >= 0 && x.progress <= 50);
-    if (!onTrack) return { ok: false, error: 'Sniper butuh minimal 1 bidak di jalur utama' };
-  }
-  const attack = { kind, attacker, targetPlayer: t.player, targetToken: t.token };
-  // Every target is notified and may choose to defend, even with an
-  // empty defense hand (Sensei 2026-11-03); bots auto-decline.
-  return { ok: true, needsDefense: true, attack, defender: t.player, victim: t };
-}
-// Resolve one defense step. Single victim per step (Sensei 2026-11-03);
-// the caller advances the queue.
-function resolveDefenseStep(st, pending, defenseCardId) {
-  const attack = pending.attack;
-  const victim = pending.victim || { player: pending.defender, token: attack.targetToken };
-  const r = resolveDefense(st, { attack, defender: victim.player }, defenseCardId);
-  if (!r.ok) return r;
-  if (r.needsDest) {
-    // Teleport/Escape: destination choice comes next; card not yet consumed.
-    return { ok: true, done: false, needsDest: r.needsDest, cardId: r.cardId, card: r.card };
-  }
-  if (!r.defended) {
-    // Accepted (or no card): apply the attack effect.
-    if (attack.kind === 'stomp') {
-      st.players[victim.player].tokens[victim.token].progress = -1;
-      clearFrozenToken(st, victim.player, victim.token);
-      return { ok: true, done: true, card: null, killed: [victim] };
-    }
-    if (attack.kind === 'ranjau') {
-      // Mine blast: victim shattered to base, mine consumed (Sensei 2026-11-03).
-      st.players[victim.player].tokens[victim.token].progress = -1;
-      clearFrozenToken(st, victim.player, victim.token);
-      consumeMine(st, attack.mineId);
-      return { ok: true, done: true, card: null, killed: [victim], mineBlast: true };
-    }
-    // r.effect already applied by resolveDefense for non-defended.
-    return { ok: true, done: true, card: null, defended: false, effect: r.effect || null };
-  }
-  // Defended.
-  if (attack.kind === 'ranjau') {
-    // Mine consumed even when defended (it exploded) (Sensei 2026-11-03).
-    consumeMine(st, attack.mineId);
-  }
-  if (attack.kind === 'stomp') {
-    // perisai/antistep: victim stays, attacker stacks (Sensei 2026-11-03).
-    return { ok: true, done: true, card: r.card, defended: true };
-  }
-  return { ok: true, done: true, card: r.card || null, defended: r.defended, effect: r.effect || null };
-}
-// Push a one-shot animation event for the client (Sensei 2026-11-03).
-function pushAnimEvent(st, type, data) {
-  st.animEvents.push({ id: `ae${st.animEvents.length + 1}_${Date.now()}`, type, ...data });
-  // Bound the list; client tracks seen IDs.
-  if (st.animEvents.length > 20) st.animEvents = st.animEvents.slice(-20);
-}
-// Remove a mine by id (consumed after explosion).
-function consumeMine(st, mineId) {
-  st.mines = st.mines.filter((m) => m.id !== mineId);
-}
-
-// ---- client snapshot (never leaks other hands or the deck order) ----
+// ---- client snapshot (pure render data, no secrets) ----
 function toClient(st, seat) {
   return {
-    players: st.players.map((pl, pi) => ({
+    players: st.players.map((pl) => ({
       color: pl.color,
+      active: pl.active !== false,
       tokens: pl.tokens.map((t) => ({ progress: t.progress })),
-      handCount: pl.hand.length,
-      hand: pi === seat ? pl.hand.slice() : undefined,
-      frozen: st.frozen.filter((f) => f.player === pi).map((f) => f.token),
     })),
     turn: st.turn,
     phase: st.phase,
-    // TURN phase machine (Sensei 2026-11-03): every player always has
-    // an explicit phase. The turn holder's phase is st.phase; anyone
-    // else is 'waiting', except the defender who is 'defense'.
-    myPhase: seat === st.turn ? st.phase
-      : (st.pendingDefense && st.pendingDefense.defender === seat ? 'defense' : 'waiting'),
+    // Explicit per-seat phase: turn holder's phase, others 'waiting'.
+    myPhase: st.over ? PHASE_OVER : (seat === st.turn ? st.phase : PHASE_WAITING),
     dice: st.dice,
+    realDice: st.realDice,
     lastRoll: st.lastRoll,
-    playerRolls: st.playerRolls.slice(),
     steps: st.steps,
-    neutralUsed: st.neutralUsed,
-    boosterDecisionPending: st.boosterDecisionPending,
-    log: st.log.slice(-50), // last 50 entries only, to bound payload
-    pendingCaptureChoice: st.pendingCaptureChoice ? {
-      victims: st.pendingCaptureChoice.victims.map((v) => ({ player: v.player, token: v.token })),
-    } : null,
-    pendingDrawCeremony: st.pendingDrawCeremony ? {
-      stage: st.pendingDrawCeremony.stage,
-      card: st.pendingDrawCeremony.card || null,
-    } : null,
-    drawBurned: st.drawBurned || null,
+    playerRolls: st.playerRolls.slice(),
     sixCount: st.sixCount,
     winner: st.winner,
     over: st.over,
-    deckCount: st.deck.length,
-    blockCooldown: { ...st.blockCooldown },
-    skillBlocks: SKILL_BLOCKS.slice(),
     safeSquares: SAFE_SQUARES.slice(),
-    pendingAttack: st.pendingAttack ? {
-      kind: st.pendingAttack.kind, attacker: st.pendingAttack.attacker,
-      targetPlayer: st.pendingAttack.targetPlayer, targetToken: st.pendingAttack.targetToken,
-      targetAbs: st.pendingAttack.targetAbs,
-      // Valid targets/blocks for client marking (Sensei 2026-11-03).
-      validTargets: st.pendingAttack.card && ['sniper', 'seret', 'beku'].includes(st.pendingAttack.kind)
-        ? attackTargets(st, st.pendingAttack.attacker, st.pendingAttack.kind).map((t) => ({ player: t.player, token: t.token }))
-        : [],
-      validBlocks: st.pendingAttack.kind === 'ranjau' ? validRanjauBlocks(st) : [],
+    animEvents: st.animEvents.slice(),
+    log: st.log.slice(),
+    // Ludo Jahat: the mode + the pending attack (targets included) +
+    // live effect state, so the client can render overlays, status
+    // icons and the target picker. Mode 'normal' sends mode + empty
+    // effects — the client hides everything attack-related.
+    mode: st.mode,
+    attack: st.attack ? {
+      seq: st.attack.seq, kind: st.attack.kind, caster: st.attack.caster,
+      block: st.attack.block, targets: st.attack.targets.map((t) => ({ ...t })),
     } : null,
-    pendingDefense: st.pendingDefense ? {
-      defender: st.pendingDefense.defender,
-      attackKind: st.pendingDefense.attack.kind,
-      targetPlayer: st.pendingDefense.attack.targetPlayer,
-      targetToken: st.pendingDefense.attack.targetToken,
-      targetAbs: st.pendingDefense.attack.targetAbs,
+    effects: {
+      frozen: st.frozen.map((row) => row.slice()),
+      burning: st.burning.map((row) => row.slice()),
+      chill: st.chill.map((row) => row.slice()),
+      poisoned: st.poisoned.slice(),
+      // Halved-dice target (Sensei 2026-11-10): only the picked color
+      // ever has this set; the client shows the ÷2 next to the debuff.
+      poisonHalved: st.poisonHalved.slice(),
+      stunned: st.stunned.slice(),
+      boltLuck: st.boltLuck.slice(),
+      shield: st.shield.map((row) => row.slice()),
+    },
+    stunSeq: st.stunSeq,
+    // Pending capture choice (Sensei 2026-11-10, fix 2): the mover
+    // must pick exactly one victim before the move applies.
+    pendingCapture: st.pendingCapture ? {
+      seat: st.pendingCapture.seat, token: st.pendingCapture.token,
+      victims: st.pendingCapture.victims.map((v) => ({ player: v.player, token: v.token })),
     } : null,
-    // Ranjau planting (Sensei 2026-11-03).
-    mines: st.mines.map((m) => ({ abs: m.abs, owner: m.owner })),
-    pendingPlant: st.pendingPlant && st.pendingPlant.player === seat ? {
-      validBlocks: validRanjauBlocks(st),
-    } : null,
-    // Teleport/Escape destination choice (Sensei 2026-11-03).
-    pendingTeleport: st.pendingTeleport && st.pendingTeleport.defender === seat ? {
-      token: st.pendingTeleport.token,
-      validDests: validTeleportDests(st, seat, st.pendingTeleport.token).map((d) => d.abs),
-    } : null,
-    pendingEscape: st.pendingEscape && st.pendingEscape.defender === seat ? {
-      token: st.pendingEscape.token,
-      validDests: validEscapeDests(st, seat, st.pendingEscape.token).map((d) => d.abs),
-    } : null,
-    // Stomp defense (Sensei 2026-11-03).
-    pendingStomp: st.pendingStomp ? {
-      attacker: st.pendingStomp.attacker,
-      victims: st.pendingStomp.victims.map((v) => ({ player: v.player, token: v.token })),
-    } : null,
-    // One-shot animation events (Sensei 2026-11-03).
-    animEvents: st.animEvents.slice(-20),
-    pendingDraw: (st.pendingDraw && st.pendingDraw.player === seat) ? st.pendingDraw.card : null,
-    pendingConfirm: st.pendingConfirm ? { noMove: !!st.pendingConfirm.noMove } : null,
+    // Effect durations (Sensei 2026-11-10): the client renders stun /
+    // poison / freeze / bolt-luck texts from these, never hardcoded
+    // numbers — the remaining counts in effects above are the live
+    // values, these are the full durations.
+    effectTurns: {
+      poison: POISON_TURNS, freeze: FREEZE_TURNS, stun: STUN_TURNS,
+      boltLuck: BOLT_LUCK_TURNS,
+      burning: BURNING_TURNS, chill: CHILL_TURNS,
+      boltLuckBonusPct: Math.round(BOLT_LUCK_BONUS * 100),
+    },
     // Legal moves are server-computed for the current player only;
     // the client never derives rules, it only renders this list.
-    legalMoves: (st.phase === 'move' && st.turn === seat && st.steps !== null)
+    legalMoves: (st.phase === PHASE_MOVE && st.turn === seat && st.steps !== null)
       ? legalMoves(st, seat, st.steps, st.dice) : [],
-    cardInfo: CARD_DEFS,
   };
 }
 
-// ---- simple, honest bot helpers (no peeking at hands or deck) ----
+// ---- simple, honest bot: no hidden information, scores visible moves ----
 function botChooseMove(st, player, moves) {
   function score(m) {
     let s = 0;
@@ -663,7 +698,6 @@ function botChooseMove(st, player, moves) {
         const victims = tokensAtAbs(st, abs).filter((v) => v.player !== player);
         if (victims.length) s += 60;
       }
-      if (abs !== null && SKILL_BLOCKS.includes(abs)) s += 30;
       if (abs !== null && isSafeAbs(abs)) s += 20;
     }
     s += m.to;
@@ -671,101 +705,19 @@ function botChooseMove(st, player, moves) {
   }
   return moves.slice().sort((a, b) => score(b) - score(a))[0] || null;
 }
-function botChooseAttack(st, attacker, card) {
-  if (card.kind === 'ranjau') {
-    // Plant near enemies: prefer blocks close to enemy pawns (Sensei 2026-11-03).
-    const blocks = validRanjauBlocks(st);
-    if (!blocks.length) return null;
-    let best = null;
-    for (const abs of blocks) {
-      let score = 0;
-      st.players.forEach((pl, pi) => {
-        if (pi === attacker) return;
-        pl.tokens.forEach((t) => {
-          if (t.progress < 0 || t.progress > 50) return;
-          const tAbs = absOf(pi, t.progress);
-          const dist = (tAbs - abs + 52) % 52;
-          if (dist > 0 && dist <= 6) score += (7 - dist);
-        });
-      });
-      if (!best || score > best.score) best = { abs, score };
-    }
-    return best ? { abs: best.abs } : null;
-  }
-  const targets = attackTargets(st, attacker, card.kind);
-  if (!targets.length) return null;
-  const nearHome = targets.slice().sort((a, b) => b.progress - a.progress)[0];
-  return { player: nearHome.player, token: nearHome.token };
-}
-function botChooseDefense(st, defender, pending) {
-  const hand = st.players[defender].hand.filter((c) => c.group === 'defense');
-  if (!hand.length) return null;
-  const kind = pending.attack.kind;
-  const byKind = (k) => hand.find((c) => c.kind === k);
-  // Priority: perisai > teleport > escape > antistep (Sensei 2026-11-03).
-  if (kind === 'ranjau') return (byKind('perisai') || byKind('teleport') || byKind('escape') || hand[0]).id;
-  if (kind === 'sniper') return (byKind('perisai') || byKind('teleport') || byKind('escape') || hand[0]).id;
-  if (kind === 'stomp') return (byKind('perisai') || byKind('antistep') || byKind('teleport') || byKind('escape') || hand[0]).id;
-  return (byKind('perisai') || byKind('teleport') || hand[0]).id;
-}
-// Bot destination choice for teleport/escape (Sensei 2026-11-03).
-function botChooseDest(st, player, token, dests, kind) {
-  if (!dests.length) return null;
-  if (kind === 'escape') {
-    // Escape: go as far back as possible.
-    return dests[dests.length - 1];
-  }
-  // Teleport: prefer backward if enemies nearby, else forward.
-  const cur = st.players[player].tokens[token].progress;
-  const curAbs = absOf(player, cur);
-  let threat = false;
-  st.players.forEach((pl, pi) => {
-    if (pi === player) return;
-    pl.tokens.forEach((t) => {
-      if (t.progress < 0 || t.progress > 50) return;
-      const tAbs = absOf(pi, t.progress);
-      const dist = (curAbs - tAbs + 52) % 52;
-      if (dist > 0 && dist <= 6) threat = true;
-    });
-  });
-  const sorted = dests.slice().sort((a, b) => threat ? a.progress - b.progress : b.progress - a.progress);
-  return sorted[0];
-}
-function botChooseNeutral(st, player) {
-  const hand = st.players[player].hand.filter((c) => c.group === 'neutral');
-  if (!hand.length || st.dice === null) return null;
-  const needHome = st.players[player].tokens.some((t) => t.progress >= 51 && t.progress < 57);
-  const distHome = st.players[player].tokens
-    .filter((t) => t.progress >= 0 && t.progress < 57)
-    .map((t) => 57 - t.progress);
-  const smallest = distHome.length ? Math.min(...distHome) : 99;
-  for (const c of hand) {
-    const r = neutralSteps(c.kind, st.dice, smallest >= 1 && smallest <= 6 ? smallest : 1);
-    if (!r.error && r.steps === smallest) return { cardId: c.id, choice: c.kind === 'bebas' ? smallest : undefined };
-  }
-  if (needHome) {
-    const plus = hand.find((c) => c.kind === 'plus3' || c.kind === 'plus2' || c.kind === 'plus1');
-    if (plus) return { cardId: plus.id };
-  }
-  return null;
-}
-function botSwapChoice(st, player, newCard) {
-  const hand = st.players[player].hand;
-  if (hand.length < MAX_HAND) return null;
-  const defIdx = hand.findIndex((c) => c.group === 'neutral');
-  const old = hand[defIdx >= 0 ? defIdx : 0];
-  return old ? old.id : null;
-}
 
 module.exports = {
-  PLAYER_COLORS, START_OFFSETS, SAFE_SQUARES, SKILL_BLOCKS, MAX_HAND, CARD_DEFS,
-  newGame, buildDeck, shuffle, absOf, isSafeAbs, isFrozen, clearFrozenForTurn, clearFrozenToken, tokensAtAbs,
-  homeCount, rollDice, legalMoves, applyMove, drawCard, returnHangus,
-  checkWinner, endTurn, afterMoveFlow, startBlockCooldown, tickBlockCooldown,
-  onTurnStart, neutralSteps, useNeutral, attackTargets, mineAt, validRanjauBlocks,
-  applyAttackEffect, resolveDefense, beginAttack,
-  resolveDefenseStep, resolveCaptureChoice, isAttackUsable,
-  validTeleportDests, validEscapeDests, doTeleportDest, doEscapeDest, plantRanjau, consumeMine, pushAnimEvent,
-  toClient, botChooseMove, botChooseAttack,
-  botChooseDefense, botChooseDest, botChooseNeutral, botSwapChoice,
+  PLAYER_COLORS, START_OFFSETS, SAFE_SQUARES,
+  PHASE_ROLL, PHASE_MOVE, PHASE_OVER, PHASE_WAITING,
+  PHASE_ATTACK, PHASE_STUN, PHASE_NEXT, MODE_NORMAL, MODE_JAHAT,
+  ATTACK_BLOCKS, POISON_TURNS, FREEZE_TURNS, STUN_TURNS, BOLT_LUCK_TURNS, BOLT_LUCK_BONUS, POISON_SIX_DEBUFF,
+  BURNING_TURNS, CHILL_TURNS,
+  newGame, absOf, isSafeAbs, tokensAtAbs, homeCount, captureCandidates,
+  pushLog, pushAnim, clearAnim,
+  rollDice, legalMoves, applyMove,
+  checkWinner, endTurn, afterMoveFlow,
+  isJahat, attackKindAtAbs, attackTargets, enterAttack, clearAttack,
+  resolveAttack, applyBolt, poisonedRoll, botChooseAttack, chillNeighbors,
+  toClient, botChooseMove,
+  passTurn,
 };

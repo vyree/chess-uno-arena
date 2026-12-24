@@ -307,8 +307,13 @@ test('validator pesan WS truth: rute truth_* terdaftar dan ketat', () => {
   assert.equal(vm('truth_pass', {}).ok, true);
   assert.equal(vm('truth_kurang_greget', {}).ok, true);
   assert.equal(vm('truth_next', {}).ok, true);
+  // Opsi B: create_room dihapus — validator menolaknya sebagai perintah
+  // tak dikenal; mode UNO diatur leader via set_uno_mode.
   const cr = vm('create_room', { game: 'truth' });
-  assert.equal(cr.ok, true);
+  assert.equal(cr.ok, false);
+  const sm = vm('set_uno_mode', { mode: 'hell', unlimited: true });
+  assert.equal(sm.ok, true);
+  assert.deepEqual(sm.data, { mode: 'hell', unlimited: true });
   const br = vm('create_truth_bot_room', { size: 4 });
   assert.equal(br.ok, true);
   assert.equal(br.data.size, 4);

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 56" width="56" height="56" role="img">
+  <!-- Burning overlay for a pawn stuck in base (fire aftermath). Flames rise from the pawn; CSS animates .flame (flicker, transform-origin bottom). -->
+  <defs>
+    <linearGradient id="burnGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd54a"/><stop offset="0.45" stop-color="#ff6b1a"/><stop offset="1" stop-color="#ff2e2e"/>
+    </linearGradient>
+    <radialGradient id="burnGlow" cx="0.5" cy="0.85" r="0.55">
+      <stop offset="0" stop-color="#ff6b1a" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ff6b1a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="28" cy="47" rx="24" ry="8" fill="url(#burnGlow)"/>
+  <g class="flame f1">
+    <path d="M28 5 C32 13 38 17 38 27 A10 10 0 1 1 18 27 C18 19 24 14 28 5 Z" fill="url(#burnGrad)"/>
+    <path d="M28 22 C30 26 33 28 33 33 A5 5 0 1 1 23 33 C23 28 26 26 28 22 Z" fill="#ffe082"/>
+  </g>
+  <g class="flame f2">
+    <path d="M13 26 C15 31 18 33 18 38 A5 5 0 1 1 8 38 C8 33 11 31 13 26 Z" fill="url(#burnGrad)" fill-opacity="0.9"/>
+  </g>
+  <g class="flame f3">
+    <path d="M43 26 C45 31 48 33 48 38 A5 5 0 1 1 38 38 C38 33 41 31 43 26 Z" fill="url(#burnGrad)" fill-opacity="0.9"/>
+  </g>
+  <circle class="ember e1" cx="20" cy="14" r="1.8" fill="#ffd54a"/>
+  <circle class="ember e2" cx="38" cy="10" r="1.4" fill="#ff8a65"/>
+</svg>

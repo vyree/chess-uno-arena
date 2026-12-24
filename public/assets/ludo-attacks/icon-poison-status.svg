@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img">
+  <!-- Poison status badge: pinned on avatar corner + over dice number. Fixed size, number inside never resizes it. -->
+  <circle cx="24" cy="24" r="21" fill="#a855f7" stroke="#ffffff" stroke-width="2.5"/>
+  <g>
+    <circle cx="24" cy="20" r="8.5" fill="#ffffff"/>
+    <rect x="18.5" y="26" width="11" height="5.5" rx="1.5" fill="#ffffff"/>
+    <circle cx="20.5" cy="20" r="1.9" fill="#4c1d95"/>
+    <circle cx="27.5" cy="20" r="1.9" fill="#4c1d95"/>
+    <path d="M24 24 L22.6 26.8 L25.4 26.8 Z" fill="#4c1d95"/>
+  </g>
+</svg>

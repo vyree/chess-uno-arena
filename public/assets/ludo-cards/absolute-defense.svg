@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 420" width="300" height="420">
+  <rect x="4" y="4" width="292" height="412" rx="20" fill="#ffffff" stroke="#f59e0b" stroke-width="2.5"/>
+  <text x="150" y="44" text-anchor="middle" font-family="Nunito, 'Segoe UI', sans-serif" font-size="13" font-weight="800" letter-spacing="4" fill="#f59e0b">DEFENSE</text>
+  <circle cx="150" cy="148" r="62" fill="#f59e0b" fill-opacity="0.15"/>
+  <path d="M150 90 L184 102 V138 C184 168 170 186 150 196 C130 186 116 168 116 138 V102 Z" fill="#f59e0b"/>
+  <path d="M136 140 L147 151 L166 128" stroke="#ffffff" stroke-width="8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="150" y="250" text-anchor="middle" font-family="Nunito, 'Segoe UI', sans-serif" font-size="23" font-weight="900" fill="#2b2b33">ABSOLUTE DEFENSE</text>
+  <line x1="78" y1="266" x2="222" y2="266" stroke="#f59e0b" stroke-width="2" stroke-linecap="round"/>
+  <text x="150" y="304" text-anchor="middle" font-family="Nunito, 'Segoe UI', sans-serif" font-size="15.5" fill="#55555f">Batalkan SEMUA</text><text x="150" y="328" text-anchor="middle" font-family="Nunito, 'Segoe UI', sans-serif" font-size="15.5" fill="#55555f">efek serangan.</text>
+  
+  <rect x="46" y="378" width="122" height="26" rx="13" fill="#f59e0b"/>
+  <text x="107" y="396" text-anchor="middle" font-family="Nunito, 'Segoe UI', sans-serif" font-size="11.5" font-weight="800" letter-spacing="1" fill="#ffffff">SEKALI PAKAI</text>
+  <text x="256" y="396" text-anchor="end" font-family="Nunito, 'Segoe UI', sans-serif" font-size="13" font-weight="800" fill="#f59e0b">×4 DI DECK</text>
+</svg>

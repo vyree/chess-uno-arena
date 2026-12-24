@@ -8,6 +8,9 @@
  * - normal: only +2 stacks; a pending +4 can never be answered.
  * - hard (formerly "ekstrim"): escalation — +2 may be answered by +2 or
  *   +4; +4 only by +4. Once +4 enters, the chain is locked to +4.
+ *   Opening deal (2026-11-21, Sensei): numbers + action cards only —
+ *   no wild / wild4 in starting hands; wilds stay in the deck and can
+ *   be drawn later (slower start, longer matches).
  * - hell: hard stacking + a fatter deck (+2 x4/color, wild4 x8) and two
  *   hell-only specials (4 each): Reverse Black (bounce a pending pile to
  *   the other direction) and Null White (erase the pile, uncounterable;
@@ -123,15 +126,33 @@ function shuffle(arr, rand) {
 const MODES = ['normal', 'hard', 'chaos', 'hell'];
 
 function newGame(numPlayers, opts) {
-  // opts: { rand, mode, unlimited } — a bare function is treated as rand
-  // (legacy calls); the Misi 2 boolean `extreme` maps to 'hard' (legacy).
+  // opts: { rand, mode, unlimited, luckySeat } — a bare function is
+  // treated as rand (legacy calls); the Misi 2 boolean `extreme`
+  // maps to 'hard' (legacy). luckySeat (Sensei 2026-12-11): the seat
+  // whose single-card draws cherry-pick a good card from the deck
+  // instead of taking the blind top (-1 = nobody).
   if (typeof opts === 'function') opts = { rand: opts };
   opts = opts || {};
   if (numPlayers < 2 || numPlayers > 8) throw new Error('pemain harus 2-8');
   const mode = MODES.includes(opts.mode) ? opts.mode : (opts.extreme ? 'hard' : 'normal');
   const deck = shuffle(buildDeck(mode), opts.rand);
+  // Hard mode (2026-11-21, Sensei): opening hands are numbers + action
+  // cards only — no wild / wild4 at the start. The wilds are held back
+  // during the deal, then shuffled back into the remaining deck so they
+  // can still be drawn later. Other modes deal straight from the deck.
+  let heldWilds = null;
+  if (mode === 'hard') {
+    heldWilds = [];
+    for (let i = deck.length - 1; i >= 0; i--) {
+      if (deck[i].kind === 'wild' || deck[i].kind === 'wild4') heldWilds.push(deck.splice(i, 1)[0]);
+    }
+  }
   const hands = [];
   for (let p = 0; p < numPlayers; p++) hands.push(deck.splice(0, 7));
+  if (heldWilds) {
+    deck.push(...heldWilds);
+    shuffle(deck, opts.rand);
+  }
   // flip starter: must be a number card (bury action cards back into deck)
   let starter;
   for (;;) {
@@ -156,6 +177,7 @@ function newGame(numPlayers, opts) {
     giftPhase: null,      // Misi 10: { victim, caster, pending, given }
     drawnCard: null,      // card drawn this turn (may be played or passed)
     drewThisTurn: false,
+    luckySeat: typeof opts.luckySeat === 'number' ? opts.luckySeat : -1,
     over: null,
     round: 1,
     // Playing time + turn marker (2026-10-27, Sensei): turnCount counts
@@ -414,13 +436,57 @@ function playCard(st, playerIdx, cardId, opts) {
   return { ok: true, penalty, events, finished: finishedInfo };
 }
 
+// Lucky draw (Sensei 2026-12-11; priority revised 2026-12-15): the
+// lucky seat draws a good card instead of the blind deck top.
+// Tier 1 (highest): wild, wild4 and draw2 — picked at random among
+// whichever of them are in the deck. Tier 2: the black & white
+// specials (Reverse Black / Null White — chaos & hell only, so in
+// normal/hard they are simply absent from the deck) — also random
+// among those present. Skip, reverse and merely-playable cards are
+// NOT picked any more; with no tier-1 or tier-2 card in the deck
+// the draw is blind like everyone else's. The picked card is
+// swapped with the deck top and then popped, so the deck keeps its
+// size and order apart from that swap. Penalty draws (pendingDraw)
+// never use this — a +2/+4 pile is drawn as-is.
+function luckyTier(card) {
+  if (card.kind === 'wild' || card.kind === 'wild4' || card.kind === 'draw2') return 1;
+  if (card.kind === 'reverseBlack' || card.kind === 'nullWhite') return 2;
+  return 0;
+}
+
+function drawLuckyCard(st) {
+  let tier = 0;
+  let candidates = [];
+  for (let i = 0; i < st.deck.length; i++) {
+    const t = luckyTier(st.deck[i]);
+    if (t === 0) continue;
+    if (tier === 0 || t < tier) { tier = t; candidates = [i]; }
+    else if (t === tier) candidates.push(i);
+  }
+  if (candidates.length === 0) return st.deck.pop();
+  const best = candidates[Math.floor(Math.random() * candidates.length)];
+  const top = st.deck.length - 1;
+  const picked = st.deck[best];
+  st.deck[best] = st.deck[top];
+  st.deck[top] = picked;
+  return st.deck.pop();
+}
+
 // Draw 1 card. If pendingDraw > 0, draws the penalty pile and loses turn.
 function drawCard(st, playerIdx) {
   if (st.over) return { ok: false, error: 'ronde sudah selesai' };
   if (st.turn !== playerIdx) return { ok: false, error: 'bukan giliranmu' };
   if (st.drewThisTurn) return { ok: false, error: 'sudah ambil kartu giliran ini' };
   replenish(st);
-  if (st.deck.length === 0) return { ok: false, error: 'deck habis' };
+  if (st.deck.length === 0) {
+    // 2026-11-06 (Sensei): deck truly exhausted — replenish found
+    // nothing (discard holds only the top card; every other card is
+    // in a hand). Nobody can draw, so the game cannot continue:
+    // end it as a DRAW, scored by fewest cards (scoreRound ranks
+    // fewest-cards first when winner is null).
+    st.over = { winner: null, reason: 'deck_habis', draw: true };
+    return { ok: true, gameOver: true, draw: true, events: [{ type: 'deckDraw', player: playerIdx }] };
+  }
 
   if (st.pendingDraw > 0) {
     const n = st.pendingDraw;
@@ -433,7 +499,7 @@ function drawCard(st, playerIdx) {
     st.turnCount++;
     return { ok: true, drew: n, lostTurn: true, events: [{ type: 'drawPenalty', player: playerIdx, n }] };
   }
-  const card = st.deck.pop();
+  const card = st.luckySeat === playerIdx ? drawLuckyCard(st) : st.deck.pop();
   st.hands[playerIdx].push(card);
   st.drewThisTurn = true;
   st.drawnCard = card.id;
@@ -657,16 +723,28 @@ function scoreRound(st) {
     }
   } else {
     const winner = st.over.winner;
-    scores[winner] = vmax + rankBonus(1);
-    ranking.push({ player: winner, rank: 1, score: scores[winner], finished: true });
-    const rest = [];
-    for (let i = 0; i < n; i++) if (i !== winner) rest.push(i);
-    rest.sort((a, b) => handValue[a] - handValue[b]);
-    rest.forEach((seat, idx) => {
-      const s = vmax - handValue[seat];
-      scores[seat] = s;
-      ranking.push({ player: seat, rank: idx + 2, score: s, finished: false });
-    });
+    if (winner == null) {
+      // 2026-11-06 (Sensei): deck-exhausted draw — nobody emptied
+      // their hand. Rank by FEWEST CARDS, tie-break fewest points.
+      const order = [...Array(n).keys()].sort((a, b) =>
+        st.hands[a].length - st.hands[b].length || handValue[a] - handValue[b]);
+      order.forEach((seat, idx) => {
+        const s = idx === 0 ? vmax + rankBonus(1) : vmax - handValue[seat];
+        scores[seat] = s;
+        ranking.push({ player: seat, rank: idx + 1, score: s, finished: false });
+      });
+    } else {
+      scores[winner] = vmax + rankBonus(1);
+      ranking.push({ player: winner, rank: 1, score: scores[winner], finished: true });
+      const rest = [];
+      for (let i = 0; i < n; i++) if (i !== winner) rest.push(i);
+      rest.sort((a, b) => handValue[a] - handValue[b]);
+      rest.forEach((seat, idx) => {
+        const s = vmax - handValue[seat];
+        scores[seat] = s;
+        ranking.push({ player: seat, rank: idx + 2, score: s, finished: false });
+      });
+    }
   }
   ranking.sort((a, b) => a.rank - b.rank);
   st.scores = scores;

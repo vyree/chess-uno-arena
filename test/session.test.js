@@ -1,14 +1,15 @@
 'use strict';
 /**
- * Misi 9 integration tests: the room/session model.
+ * Misi 9 integration tests: the room/session model (Opsi B).
+ * - multiplayer rooms come from the server pool (Red/Blue/Green/Yellow
+ *   per game); players pick one from the list, no create_room
  * - a room can be joined mid-game: the newcomer spectates (read-only)
- * - after the game, the DECISION PHASE opens: the next session starts
- *   only when every session player has decided
- * - voting out = leaving the game, NOT the room (they watch; the room
- *   falls back to its lobby when too few continue)
- * - a spectator can opt in and joins the next session
- * - the 60s decision timer (shrunk via DECISION_MS) counts silence as
- *   "not continuing"
+ * - after the game (Sensei 2026-11-06): NO decision phase anymore.
+ *   Game over -> results -> each player confirms -> the room returns
+ *   to its lobby with the surviving players. A rematch is decided in
+ *   the lobby via the normal Ready flow (dealer countdown 5s).
+ * - un-Ready / leaving the game keeps the player a room member; the
+ *   room falls back to its lobby when too few continue
  * Chess carries the flow tests (scholar's mate ends a game fast and
  * deterministically); one UNO smoke test covers the round flow.
  */
@@ -19,14 +20,17 @@ const path = require('path');
 const WebSocket = require('ws');
 
 const PORT = 3219;
-const TIMER_PORT = 3220;
+// BUG #8 (2026-11-07): a unique run id — the health check only
+// accepts a /healthz that echoes it, so a stale server from an
+// earlier run (or another agent's run on the same port) can never
+// poison this run.
+const RUN_ID = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 let server = null;
-let timerServer = null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function startServer(port, extraEnv) {
   const proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, PORT: String(port), ...extraEnv },
+    env: { ...process.env, PORT: String(port), TEST_RUN_ID: RUN_ID, COUNTDOWN_MS: '300', ...extraEnv },
     stdio: 'ignore',
   });
   return proc;
@@ -36,24 +40,24 @@ async function waitHealthy(port) {
   const start = Date.now();
   for (;;) {
     try {
-      const r = await fetch(`http://127.0.0.1:${port}/healthz`);
-      if (r.ok) return;
+            // BUG #8 (2026-11-07): the fetch MUST time out (a wedged server
+      // used to hang the suite for ~11 min) and the body must echo
+      // this run's id (a stale server on the port answers too).
+const r = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(1500) });
+      if (r.ok && (await r.text()).trim() === `ok ${RUN_ID}`) return;
     } catch { /* not up yet */ }
-    if (Date.now() - start > 8000) throw new Error('server tidak mau naik');
+    if (Date.now() - start > 8000) throw new Error(`server tidak mau naik di port ${port} (mungkin dipakai server lain)`);
     await sleep(100);
   }
 }
 
 before(async () => {
-  server = startServer(PORT, { DECISION_MS: '30000' });
-  timerServer = startServer(TIMER_PORT, { DECISION_MS: '1200' });
+  server = startServer(PORT, {});
   await waitHealthy(PORT);
-  await waitHealthy(TIMER_PORT);
 });
 
 after(() => {
   if (server) server.kill('SIGKILL');
-  if (timerServer) timerServer.kill('SIGKILL');
 });
 
 let seq = 0;
@@ -98,16 +102,24 @@ class TClient {
     }
     return null;
   }
-  async createRoom(game) {
-    this.send('create_room', { game });
-    const l = await this.waitFor((m) => m.type === 'lobby_update');
-    this.code = l.code;
-    return l.code;
+  // Opsi B: pick an EMPTY pool room for the game from the list and join
+  // it. Tests share one server, so each test takes a fresh room.
+  async joinPoolRoom(game) {
+    this.inbox.length = 0;
+    this.send('list_rooms');
+    const list = await this.waitFor((m) => m.type === 'room_list');
+    const room = list.rooms.find((r) => r.game === game
+      && r.status === 'lobby' && r.players.length === 0);
+    assert.ok(room, `tidak ada pool room ${game} yang kosong`);
+    await this.joinRoom(room.code);
+    return room.code;
   }
   async joinRoom(code) {
     this.code = code;
     this.send('join_room', { code });
   }
+  // Opsi B: the dealer starts the game once everyone is Ready.
+  async readyUp() { this.send('ready', { ready: true }); }
   close() { try { this.ws.close(); } catch { /* already gone */ } }
 }
 
@@ -131,18 +143,22 @@ async function playMate(a, b) {
   }
 }
 
-test('SESI: gabung tengah game = penonton, keputusan bersama, penonton ikut sesi baru', { timeout: 40000 }, async () => {
-  const a = await new TClient(PORT, 'HostSesi').connect();
-  const b = await new TClient(PORT, 'TamuSesi').connect();
+test('SESI: gabung tengah game = penonton; selesai -> lobby; main lagi dari lobby', { timeout: 40000 }, async () => {
+  const a = await new TClient(PORT, 'HostSe').connect();
+  const b = await new TClient(PORT, 'TamuSe').connect();
   const c = await new TClient(PORT, 'Nyusul').connect();
-  const code = await a.createRoom('chess');
+  const code = await a.joinPoolRoom('chess');
   await b.joinRoom(code);
   await b.waitFor((m) => m.type === 'lobby_update');
-  a.send('start_game');
+  await a.readyUp();
+  await b.readyUp();
   await a.waitFor((m) => m.type === 'game_state' && m.status === 'playing');
+  // From here no lobby_update arrives until the game ends, so the inbox
+  // is clean for the post-game lobby snapshot.
+  a.inbox.length = 0; b.inbox.length = 0;
 
-  // C joins mid-game: spectator snapshot, read-only
-  await c.joinRoom(code);
+  // C watches mid-game via Ngintip: spectator snapshot, read-only
+  c.send('spectate', { code });
   const specSnap = await c.waitFor((m) => m.type === 'game_state');
   assert.equal(specSnap.spectating, true, 'penyusul harus berstatus penonton');
   assert.equal(specSnap.status, 'playing');
@@ -152,88 +168,92 @@ test('SESI: gabung tengah game = penonton, keputusan bersama, penonton ikut sesi
 
   await playMate(a, b);
   const over = await a.waitFor((m) => m.type === 'game_over');
-  assert.equal(over.decision, true, 'room multiplayer harus masuk fase keputusan');
-  const dec = await c.waitFor((m) => m.type === 'decision_update');
-  assert.equal(dec.roster.length, 2, 'roster = 2 pemain sesi');
-  assert.ok(dec.spectators.some((s) => s.id === c.playerId), 'penonton tampil di panel');
+  assert.equal(over.decision, undefined, 'tidak ada lagi fase keputusan');
+  assert.equal(over.allowRematch, false, 'room multiplayer tidak boleh Main Lagi');
+  // No decision_update must ever arrive.
+  await sleep(500);
+  assert.ok(!a.inbox.some((m) => m.type === 'decision_update'), 'decision_update tidak boleh ada');
 
-  // A says yes — the session must NOT start while B is undecided
-  a.inbox.length = 0; b.inbox.length = 0;
-  a.send('decide', { play: true });
-  await a.waitFor((m) => m.type === 'decision_update'
-    && m.roster.some((r) => r.id === a.playerId && r.state === 'in'));
-  await sleep(400);
-  assert.ok(!a.inbox.some((m) => m.type === 'game_state' && m.status === 'playing'),
-    'game TIDAK boleh mulai sebelum semua memutuskan');
+  // Everyone returns to the room lobby with the surviving players.
+  // (The lobby_update was sent right after game_over and is already in
+  // the inbox — it must NOT be cleared away first.)
+  const lobby = await a.waitFor((m) => m.type === 'lobby_update');
+  assert.equal(lobby.status, 'lobby');
+  const ids = lobby.players.map((p) => p.id).sort();
+  assert.deepEqual(ids, [a.playerId, b.playerId].sort(),
+    'lobby berisi pemain yang bertahan — penonton Ngintip bukan anggota');
+  await b.waitFor((m) => m.type === 'lobby_update');
+  // The Ngintip watcher is released at game over — no lobby for them.
+  await sleep(500);
+  assert.ok(!c.inbox.some((m) => m.type === 'lobby_update'), 'penonton Ngintip tidak dapat lobby_update');
 
-  // C opts in, B opts out -> new session is A + C; B watches
-  c.send('decide', { play: true });
-  b.send('decide', { play: false });
+  // Rematch is decided in the lobby: both Ready -> dealer starts.
+  // Clear first: the new game_state must be the fresh one, not a stale
+  // snapshot from the finished game.
+  a.inbox.length = 0; b.inbox.length = 0; c.inbox.length = 0;
+  await a.readyUp();
+  await b.readyUp();
   const newState = await a.waitFor((m) => m.type === 'game_state' && m.status === 'playing');
-  const ids = newState.players.map((p) => p.id).sort();
-  assert.deepEqual(ids, [a.playerId, c.playerId].sort(), 'sesi baru = yang lanjut + penonton yang ikut');
-  const bSnap = await b.waitFor((m) => m.type === 'game_state' && m.spectating === true);
-  assert.ok(bSnap, 'yang tidak lanjut menonton sesi baru dari dalam room');
+  assert.equal(newState.players.length, 2, 'catur selalu 2 kursi');
+  // The watcher can watch the new game too — through Ngintip again.
+  c.send('spectate', { code });
+  const cSnap = await c.waitFor((m) => m.type === 'game_state' && m.status === 'playing');
+  assert.equal(cSnap.spectating, true, 'penonton Ngintip menonton game baru');
   a.close(); b.close(); c.close();
 });
 
-test('KEPUTUSAN: yang keluar tetap anggota room; sesi kurang orang -> balik lobby', { timeout: 40000 }, async () => {
-  const a = await new TClient(PORT, 'HostDua').connect();
-  const b = await new TClient(PORT, 'TamuDua').connect();
-  const code = await a.createRoom('chess');
+test('KELUAR GAME: kursi jadi bot (takeover), Rejoin merebut kursi kembali', { timeout: 40000 }, async () => {
+  const a = await new TClient(PORT, 'HostDu').connect();
+  const b = await new TClient(PORT, 'TamuDu').connect();
+  const code = await a.joinPoolRoom('chess');
   await b.joinRoom(code);
   await b.waitFor((m) => m.type === 'lobby_update');
-  a.send('start_game');
+  await a.readyUp();
+  await b.readyUp();
   await a.waitFor((m) => m.type === 'game_state' && m.status === 'playing');
-  await playMate(a, b);
-  await a.waitFor((m) => m.type === 'game_over');
-  await a.waitFor((m) => m.type === 'decision_update');
+  a.inbox.length = 0; b.inbox.length = 0;
 
-  a.inbox.length = 0; b.inbox.length = 0; // ignore pre-game lobby snapshots
-  a.send('decide', { play: true });
-  b.send('leave_game'); // out of the GAME, still in the room
-  const lobby = await a.waitFor((m) => m.type === 'lobby_update');
-  assert.ok(lobby.players.some((p) => p.id === b.playerId),
-    'pemain yang keluar game tetap anggota room di lobby');
-  assert.equal(lobby.status, 'lobby');
+  // B quits the GAME (not the room): voluntary takeover (Sensei
+  // 2026-11-11) — the SAME player object stays in its seat, now
+  // bot-held, and the game goes on against the bot. No game_over:
+  // only "Menyerah" ends a chess game at once.
+  b.send('leave_game');
+  const left = await b.waitFor((m) => m.type === 'left_game');
+  assert.equal(left.reason, 'exit', 'leave_game membalas reason exit');
+  const taken = await a.waitFor((m) => m.type === 'game_state' && m.status === 'playing'
+    && m.players.some((p) => p.id === b.playerId && p.takenOver === true));
+  const seat = taken.players.find((p) => p.id === b.playerId);
+  assert.equal(seat.id, b.playerId, 'kursi tetap objek pemain yang sama');
+  assert.equal(seat.isBot, false, 'kursi bukan objek bot baru');
+  assert.equal(a.inbox.filter((m) => m.type === 'game_over').length, 0,
+    'game lanjut vs bot — tidak ada game_over');
+  assert.equal(taken.status, 'playing', 'game tetap berjalan');
 
-  // and the member can play the next lobby-started session again
+  // B takes the seat back with Rejoin: same seat, organic again,
+  // and the game is still running.
   b.inbox.length = 0;
-  a.send('start_game');
-  const st = await b.waitFor((m) => m.type === 'game_state' && m.status === 'playing');
-  assert.ok(st.players.some((p) => p.id === b.playerId), 'anggota lobby ikut sesi berikutnya');
-  assert.notEqual(st.spectating, true);
+  b.send('rejoin_game', { code });
+  const back = await b.waitFor((m) => m.type === 'game_state' && m.status === 'playing');
+  const reseat = back.players.find((p) => p.id === b.playerId);
+  assert.ok(reseat, 'kursi pemain ada di game state');
+  assert.equal(reseat.takenOver, false, 'kursi kembali organik');
+  assert.deepEqual(b.inbox.filter((m) => m.type === 'error'), [], 'rejoin tidak boleh error');
+  await sleep(500);
+  assert.equal(a.inbox.filter((m) => m.type === 'game_over').length, 0,
+    'setelah rejoin pun tidak ada game_over');
+  assert.equal(b.inbox.filter((m) => m.type === 'game_over').length, 0);
   a.close(); b.close();
 });
 
-test('TIMER: diam 60 detik (versi tes 1,2 detik) = tidak lanjut', { timeout: 30000 }, async () => {
-  const a = await new TClient(TIMER_PORT, 'HostTimer').connect();
-  const b = await new TClient(TIMER_PORT, 'TamuTimer').connect();
-  const code = await a.createRoom('chess');
-  await b.joinRoom(code);
-  await b.waitFor((m) => m.type === 'lobby_update');
-  a.send('start_game');
-  await a.waitFor((m) => m.type === 'game_state' && m.status === 'playing');
-  await playMate(a, b);
-  await a.waitFor((m) => m.type === 'decision_update');
-  a.inbox.length = 0; // ignore pre-game lobby snapshots
-  a.send('decide', { play: true });
-  // B stays silent: the timer must resolve without B, and with only
-  // one "yes" the room falls back to its lobby.
-  const lobby = await a.waitFor((m) => m.type === 'lobby_update', 6000);
-  assert.equal(lobby.status, 'lobby');
-  assert.ok(lobby.players.some((p) => p.id === b.playerId), 'yang diam tetap anggota room');
-  a.close(); b.close();
-});
-
-test('UNO: ronde selesai -> panel keputusan -> ronde baru untuk yang lanjut', { timeout: 90000 }, async () => {
-  const a = await new TClient(PORT, 'UnoSatu').connect();
+test('UNO: ronde selesai -> lobby -> game baru dari lobby (ronde 1, skor reset)', { timeout: 90000 }, async () => {
+  const a = await new TClient(PORT, 'UnoSat').connect();
   const b = await new TClient(PORT, 'UnoDua').connect();
-  const code = await a.createRoom('uno');
+  const code = await a.joinPoolRoom('uno');
   await b.joinRoom(code);
   await b.waitFor((m) => m.type === 'lobby_update');
-  a.send('start_game', { mode: 'normal' });
-  // dumb autoplay on both sides until the round ends
+  // dumb autoplay on both sides until the round ends — attach BEFORE the
+  // game starts: the opening game_state is what triggers the first move,
+  // and a handler attached later never sees it (deadlock).
   const auto = (client) => {
     client.ws.on('message', (raw) => {
       let m;
@@ -260,13 +280,24 @@ test('UNO: ronde selesai -> panel keputusan -> ronde baru untuk yang lanjut', { 
     });
   };
   auto(a); auto(b);
+  await a.readyUp();
+  await b.readyUp();
+  await a.waitFor((m) => m.type === 'game_state' && m.game === 'uno' && m.status === 'playing');
+  a.inbox.length = 0; b.inbox.length = 0;
   const over = await a.waitFor((m) => m.type === 'game_over' && m.game === 'uno', 60000);
-  assert.equal(over.decision, true);
-  await a.waitFor((m) => m.type === 'decision_update');
-  a.send('decide', { play: true });
-  b.send('decide', { play: true });
-  const round2 = await a.waitFor((m) => m.type === 'game_state' && m.game === 'uno'
-    && m.status === 'playing' && m.round === 2, 10000);
-  assert.equal(round2.round, 2, 'ronde kedua harus berjalan untuk yang lanjut');
+  assert.equal(over.decision, undefined, 'tidak ada lagi fase keputusan');
+  assert.equal(over.allowRematch, false, 'room multiplayer tidak boleh Main Lagi');
+  const lobby = await a.waitFor((m) => m.type === 'lobby_update');
+  assert.equal(lobby.status, 'lobby');
+  assert.equal(lobby.players.length, 2, 'kedua pemain kembali ke lobby');
+  await b.waitFor((m) => m.type === 'lobby_update');
+  // A fresh lobby start: round 1 again, scores reset (no prevRound).
+  // Clear first: round-1 game_states from the finished round are stale.
+  a.inbox.length = 0; b.inbox.length = 0;
+  await a.readyUp();
+  await b.readyUp();
+  const round1 = await a.waitFor((m) => m.type === 'game_state' && m.game === 'uno'
+    && m.status === 'playing' && m.round === 1, 10000);
+  assert.equal(round1.round, 1, 'game baru dari lobby selalu ronde 1');
   a.close(); b.close();
 });

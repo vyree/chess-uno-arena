@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60" width="60" height="60" role="img">
+  <defs>
+    <linearGradient id="tileBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7f1d1d"/><stop offset="1" stop-color="#b91c1c"/>
+    </linearGradient>
+  </defs>
+  <!-- Attack block tile: dark red, clearly distinct from cream star and normal dark cells -->
+  <rect x="1" y="1" width="58" height="58" rx="6" fill="url(#tileBg)" stroke="#ff5a5a" stroke-width="2.5"/>
+  <rect x="5.5" y="5.5" width="49" height="49" rx="4" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1"/>
+<g stroke="#e8f6ff" stroke-width="2.5" stroke-linecap="round"><line x1="30.0" y1="15.0" x2="30.0" y2="45.0"/><line x1="30.0" y1="20.2" x2="27.7" y2="18.0"/><line x1="30.0" y1="20.2" x2="32.3" y2="18.0"/><line x1="30.0" y1="39.8" x2="32.3" y2="42.0"/><line x1="30.0" y1="39.8" x2="27.7" y2="42.0"/><line x1="43.0" y1="22.5" x2="17.0" y2="37.5"/><line x1="38.4" y1="25.1" x2="39.3" y2="22.0"/><line x1="38.4" y1="25.1" x2="41.5" y2="26.0"/><line x1="21.6" y1="34.9" x2="20.7" y2="38.0"/><line x1="21.6" y1="34.9" x2="18.5" y2="34.0"/><line x1="17.0" y1="22.5" x2="43.0" y2="37.5"/><line x1="21.6" y1="25.1" x2="18.5" y2="26.0"/><line x1="21.6" y1="25.1" x2="20.7" y2="22.0"/><line x1="38.4" y1="34.9" x2="41.5" y2="34.0"/><line x1="38.4" y1="34.9" x2="39.3" y2="38.0"/></g>
+  <circle cx="30" cy="30" r="3.2" fill="#7ec8f7" stroke="#ffffff" stroke-width="1.5"/>
+</svg>

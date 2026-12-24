@@ -4,6 +4,48 @@
 > The rules here are binding. If they conflict with chat instructions,
 > this file wins unless the user explicitly overrides it.
 
+## 0. Cache-busting (Sensei 2026-11-05 — WAJIB)
+
+- Semua script/style lokal di `public/index.html` memakai `?v=N`
+  (saat ini `?v=15`: style.css, theme.css, firebase-config.js, app.js,
+  ui-shell.js) — ?v=15 = ?v=14 + logging game Fase 1 (ring buffer +
+  endpoint /debug/logs + client_log).
+- **Bump +1 tiap deploy yang menyentuh klien.** Tanpa ini, Android
+  Chrome (bfcache + HTTP cache) menempelkan app.js lama meski hard
+  restart — game tidak bisa start padahal file live sudah baru
+  (kejadian 5 Nov 2026: fir-pro macet, ayo-nge jalan, padahal file
+  identik).
+- Jangan pakai hash commit sebagai versi (chicken-and-egg: commit baru
+  = hash baru). Pakai counter sederhana.
+- **Pelajaran 5 Nov 2026 (?v=7):** `?v=N` melindungi script/style, TAPI
+  `index.html` sendiri bisa nempel di cache profil browser — dua cek
+  browser (termasuk hard refresh Ctrl+Shift+R 2x) tetap menampilkan
+  label lama padahal file live sudah baru (curl membuktikan).
+  Verifikasi deploy yang menyentuh `index.html`: (1) curl file mentah
+  dan grep, (2) buka URL dengan parameter anti-cache (`?cb=<tanggal>`)
+  supaya browser terpaksa ambil file baru. Jangan percaya cek browser
+  biasa untuk perubahan HTML.
+
+## 0b. Staging (Sensei 2026-11-05 — WAJIB dipakai sebelum produksi)
+
+- **Staging server:** Fly app `ayo-nge-staging` (https://ayo-nge-staging.fly.dev),
+  config `fly.staging.toml` (shared-cpu-1x, 256MB, sin — sama seperti produksi).
+- **Staging client:** Firebase preview channel `staging` —
+  https://fir-pro2-d77c3--staging-v09ex0b2.web.app (kedaluwarsa 7 hari,
+  diperpanjang tiap deploy ulang channel).
+- **Routing WS otomatis:** `public/firebase-config.js` — hostname mengandung
+  "staging" -> `wss://ayo-nge-staging.fly.dev`, sisanya -> produksi.
+  Manual override: `?server=staging`.
+- **Alur deploy:** `scripts/deploy-staging.sh` (tes di staging) ->
+  `scripts/deploy-production.sh` (hanya atas perintah eksplisit Sensei,
+  ada konfirmasi YES). Deploy produksi me-restart server live (room hilang).
+- **Registry terpisah:** staging pakai `registry.fly.io/ayo-nge-staging:latest`
+  (deploy token staging TIDAK bisa push ke repo `ayo-nge` — "app repository
+  not found" bila salah tag). Produksi pakai `registry.fly.io/ayo-nge:latest`.
+- **Verifikasi live staging:** Node `ws` dari sandbox TIDAK bisa menembus
+  proksi TLS (EPROTO) — verifikasi WSS live pakai browser task, bukan
+  script Node. Test suite lokal tetap pakai server lokal (ws://127.0.0.1).
+
 ## 1. General Principles
 
 - Don't guess: if a requirement is ambiguous, ASK first or write down

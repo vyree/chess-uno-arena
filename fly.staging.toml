@@ -1,0 +1,25 @@
+# MABAR.io game server on Fly.io — STAGING (Sensei, 2026-11-05).
+# Same code as production (ayo-nge), separate app + URL so deploys can
+# be tested here first without touching live players. Deploy with:
+#   flyctl deploy --image registry.fly.io/ayo-nge:latest --config fly.staging.toml -a ayo-nge-staging --ha=false
+# NOTE: the image is shared with production (same registry tag); the app
+# name lives only in this file, never in the image.
+app = "ayo-nge-staging"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

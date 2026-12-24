@@ -14,21 +14,29 @@ const net = require('net');
 const WebSocket = require('ws');
 
 const PORT = 3218;
+// BUG #8 (2026-11-07): a unique run id — the health check only
+// accepts a /healthz that echoes it, so a stale server from an
+// earlier run (or another agent's run on the same port) can never
+// poison this run.
+const RUN_ID = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 let server = null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 before(async () => {
   server = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), WS_HEARTBEAT_MS: '1000' },
+    env: { ...process.env, PORT: String(PORT), TEST_RUN_ID: RUN_ID, WS_HEARTBEAT_MS: '1000' },
     stdio: 'ignore',
   });
   const start = Date.now();
   for (;;) {
     try {
-      const r = await fetch(`http://127.0.0.1:${PORT}/healthz`);
-      if (r.ok) break;
+            // BUG #8 (2026-11-07): the fetch MUST time out (a wedged server
+      // used to hang the suite for ~11 min) and the body must echo
+      // this run's id (a stale server on the port answers too).
+const r = await fetch(`http://127.0.0.1:${PORT}/healthz`, { signal: AbortSignal.timeout(1500) });
+      if (r.ok && (await r.text()).trim() === `ok ${RUN_ID}`) break;
     } catch { /* not up yet */ }
-    if (Date.now() - start > 8000) throw new Error('server tidak mau naik');
+    if (Date.now() - start > 8000) throw new Error(`server tidak mau naik di port ${PORT} (mungkin dipakai server lain)`);
     await sleep(100);
   }
 });

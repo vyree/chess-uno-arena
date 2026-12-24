@@ -42,6 +42,17 @@ test('token valid diterima, uid terbaca, sertifikat di-cache', async () => {
   assert.equal(fetchCount, 1); // second verify hits the cert cache
 });
 
+test('token membawa klaim Google name/email yang terverifikasi', async () => {
+  const v = createVerifier(PROJECT, { fetchCerts });
+  const out = await v.verify(makeToken({ name: 'Noir Aldika', email: 'noir@gmail.com' }));
+  assert.equal(out.uid, 'uid-abc-123');
+  assert.equal(out.name, 'Noir Aldika');
+  assert.equal(out.email, 'noir@gmail.com');
+  const bare = await v.verify(makeToken());
+  assert.equal(bare.name, null, 'tanpa klaim nama -> null');
+  assert.equal(bare.email, null, 'tanpa klaim email -> null');
+});
+
 test('token kedaluwarsa ditolak', async () => {
   const v = createVerifier(PROJECT, { fetchCerts });
   const now = Math.floor(Date.now() / 1000);
@@ -68,4 +79,18 @@ test('format token rusak ditolak', async () => {
   await assert.rejects(() => v.verify('bukan-jwt'), /tidak valid/);
   await assert.rejects(() => v.verify(null), /tidak valid/);
   await assert.rejects(() => v.verify(makeToken({}, { kid: 'tidak-ada' })), /tidak valid/);
+});
+
+test('token lebih dari 8192 karakter ditolak (batas panjang, anti-DoS)', async () => {
+  const v = createVerifier(PROJECT, { fetchCerts });
+  const long = makeToken() + 'A'.repeat(9000);
+  assert.ok(long.length > 8192);
+  await assert.rejects(() => v.verify(long), /tidak valid/);
+});
+
+test('token tanpa sub / sub kosong / sub bukan string ditolak', async () => {
+  const v = createVerifier(PROJECT, { fetchCerts });
+  await assert.rejects(() => v.verify(makeToken({ sub: undefined })), /tidak valid/);
+  await assert.rejects(() => v.verify(makeToken({ sub: '' })), /tidak valid/);
+  await assert.rejects(() => v.verify(makeToken({ sub: 123 })), /tidak valid/);
 });

@@ -1,0 +1,330 @@
+{
+ "frames": [
+  {
+   "desc": "Ring 4 warna Google (biru, merah, kuning, hijau) dengan motif floral",
+   "file": "frame-free-1-google.png",
+   "id": "free-1",
+   "name": "Google",
+   "price": 0,
+   "scale": 1.34,
+   "tier": "free",
+   "unlock": "Hadiah tautkan akun Google"
+  },
+  {
+   "desc": "Ring biru royal + lencana centang putih di atas",
+   "file": "frame-free-2-verified.png",
+   "id": "free-2",
+   "name": "Terverifikasi",
+   "price": 0,
+   "scale": 1.22,
+   "tier": "free",
+   "unlock": "Hadiah tautkan akun Google"
+  },
+  {
+   "desc": "Ring biru cerah + titik-titik putih",
+   "file": "frame-basic-1-blue.png",
+   "id": "basic-1",
+   "name": "Biru",
+   "price": 999,
+   "scale": 1.6,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Ring pink lembut + hati-hati putih",
+   "file": "frame-basic-2-pink.png",
+   "id": "basic-2",
+   "name": "Pink",
+   "price": 999,
+   "scale": 1.14,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Ring emas elegan + garis ganda",
+   "file": "frame-basic-3-gold.png",
+   "id": "basic-3",
+   "name": "Emas",
+   "price": 999,
+   "scale": 1.29,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Ring hijau segar + ranting daun putih",
+   "file": "frame-basic-4-green.png",
+   "id": "basic-4",
+   "name": "Hijau",
+   "price": 999,
+   "scale": 1.38,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Ring permata kristal ungu-biru berkilau",
+   "file": "frame-premium-1-crystal.png",
+   "id": "premium-1",
+   "name": "Kristal",
+   "price": 4999,
+   "scale": 1.28,
+   "tier": "premium",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Karangan laurel emas + mahkota + beludru ungu",
+   "dy": 2.5,
+   "file": "frame-premium-2-crown.png",
+   "id": "premium-2",
+   "name": "Mahkota",
+   "price": 4999,
+   "scale": 1.49,
+   "tier": "premium",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Ring api phoenix merah-oranye-emas + bara",
+   "dy": -1.6,
+   "file": "frame-glory-1-phoenix.png",
+   "id": "glory-1",
+   "name": "Phoenix",
+   "price": 6999,
+   "scale": 1.41,
+   "tier": "glory",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Ring kosmik biru + bintang emas + planet + nebula",
+   "file": "frame-glory-2-celestial.png",
+   "id": "glory-2",
+   "name": "Celestial",
+   "price": 6999,
+   "scale": 1.36,
+   "tier": "glory",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Labu Jack-o'-lantern + kelelawar di lingkaran oranye",
+   "file": "event-halloween.png",
+   "id": "event-1-halloween",
+   "name": "Halloween",
+   "price": 999,
+   "scale": 1.16,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Daun holly + tongkat permen di lingkaran merah",
+   "file": "event-christmas.png",
+   "id": "event-2-christmas",
+   "name": "Natal",
+   "price": 999,
+   "scale": 1.23,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Kepingan salju biru di lingkaran es",
+   "file": "event-winter.png",
+   "id": "event-3-winter",
+   "name": "Musim Dingin",
+   "price": 999,
+   "scale": 1.14,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Kembang api emas + bintang di lingkaran emas",
+   "file": "event-newyear.png",
+   "id": "event-4-newyear",
+   "name": "Tahun Baru",
+   "price": 999,
+   "scale": 1.23,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Hati merah muda di lingkaran pink",
+   "file": "event-valentine.png",
+   "id": "event-5-valentine",
+   "name": "Valentine",
+   "price": 999,
+   "scale": 1.24,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Telur warna-warni di lingkaran lavender",
+   "dy": -1.25,
+   "file": "event-easter.png",
+   "id": "event-6-easter",
+   "name": "Paskah",
+   "price": 999,
+   "scale": 1.31,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Matahari + ombak di lingkaran teal",
+   "file": "event-summer.png",
+   "id": "event-7-summer",
+   "name": "Musim Panas",
+   "price": 999,
+   "scale": 1.19,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Daun maple jingga di lingkaran cokelat",
+   "file": "event-autumn.png",
+   "id": "event-8-autumn",
+   "name": "Musim Gugur",
+   "price": 999,
+   "scale": 1.16,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Bunga sakura merah muda di lingkaran pink",
+   "file": "event-sakura.png",
+   "id": "event-9-sakura",
+   "name": "Sakura",
+   "price": 999,
+   "scale": 1.15,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Bulan sabit + bintang di lingkaran hijau zamrud",
+   "file": "event-eid.png",
+   "id": "event-10-eid",
+   "name": "Idulfitri",
+   "price": 999,
+   "scale": 1.27,
+   "tier": "basic",
+   "unlock": "Beli dengan Poin"
+  },
+  {
+   "desc": "Ring oranye belang hitam harimau + telinga, rim tipis",
+   "dy": -4.9,
+   "file": "furr-tiger-v2.png",
+   "id": "furr-tiger",
+   "name": "Harimau",
+   "pack": "Furr Pack",
+   "price": 999,
+   "salePrice": 499,
+   "scale": 1.35,
+   "tier": "basic"
+  },
+  {
+   "desc": "Ring abu-abu biru serigala + telinga, rim tipis",
+   "dy": -2.5,
+   "file": "furr-wolf-v2.png",
+   "id": "furr-wolf",
+   "name": "Serigala",
+   "pack": "Furr Pack",
+   "price": 999,
+   "salePrice": 499,
+   "scale": 1.28,
+   "tier": "basic"
+  },
+  {
+   "desc": "Ring oranye-merah rubah + telinga, rim tipis",
+   "dy": -4.7,
+   "file": "furr-fox-v2.png",
+   "id": "furr-fox",
+   "name": "Rubah",
+   "pack": "Furr Pack",
+   "price": 999,
+   "salePrice": 499,
+   "scale": 1.38,
+   "tier": "basic"
+  },
+  {
+   "desc": "Ring cokelat beruang + telinga bulat, rim tipis",
+   "dy": -4.9,
+   "file": "furr-bear-v2.png",
+   "id": "furr-bear",
+   "name": "Beruang",
+   "pack": "Furr Pack",
+   "price": 999,
+   "salePrice": 499,
+   "scale": 1.44,
+   "tier": "basic"
+  },
+  {
+   "desc": "Ring hitam + telinga kucing hitam, rim tipis",
+   "dy": -5.0,
+   "file": "furr-blackcat-v2.png",
+   "id": "furr-blackcat",
+   "name": "Kucing Hitam",
+   "pack": "Furr Pack",
+   "price": 999,
+   "salePrice": 499,
+   "scale": 1.35,
+   "tier": "basic"
+  },
+  {
+   "desc": "Ring putih + telinga kelinci, rim tipis",
+   "dy": -6.9,
+   "file": "furr-rabbit-v2.png",
+   "id": "furr-rabbit",
+   "name": "Kelinci",
+   "pack": "Furr Pack",
+   "price": 999,
+   "salePrice": 499,
+   "scale": 1.48,
+   "tier": "basic"
+  },
+  {
+   "desc": "Ring kayu cokelat + telinga & tanduk rusa, rim tipis",
+   "dy": -7.6,
+   "file": "furr-deer-v2.png",
+   "id": "furr-deer",
+   "name": "Rusa",
+   "pack": "Furr Pack",
+   "price": 999,
+   "salePrice": 499,
+   "scale": 1.29,
+   "tier": "basic"
+  },
+  {
+   "desc": "Ring hitam-putih + telinga panda, rim tipis",
+   "dy": -10.0,
+   "file": "furr-panda-v2.png",
+   "id": "furr-panda",
+   "name": "Panda",
+   "pack": "Furr Pack",
+   "price": 999,
+   "salePrice": 499,
+   "scale": 1.77,
+   "tier": "basic"
+  },
+  {
+   "desc": "Ring putih + telinga kucing putih, rim tipis",
+   "dy": -2.4,
+   "file": "furr-whitecat-v2.png",
+   "id": "furr-whitecat",
+   "name": "Kucing Putih",
+   "pack": "Furr Pack",
+   "price": 999,
+   "salePrice": 499,
+   "scale": 1.28,
+   "tier": "basic"
+  },
+  {
+   "desc": "Ring oranye + telinga tupai, rim tipis",
+   "dy": -8.2,
+   "file": "furr-squirrel-v2.png",
+   "id": "furr-squirrel",
+   "name": "Tupai",
+   "pack": "Furr Pack",
+   "price": 999,
+   "salePrice": 499,
+   "scale": 1.91,
+   "tier": "basic"
+  }
+ ],
+ "generated": "2026-11-07",
+ "note": "20 bingkai untuk MABAR.io (PNG transparan 512x512, ring overlay untuk avatar lingkaran). Tier: 2 free (hadiah tautkan akun Google, 0 poin), 14 basic = 999 poin (4 polos + 10 event), 2 premium = 4999 poin, 2 glory = 6999 poin. Harga ditetapkan Sensei 7 Nov 2026.",
+ "version": 1
+}

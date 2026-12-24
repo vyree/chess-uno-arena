@@ -9,7 +9,7 @@
   --color-bg: #f4f1fd;
   --color-surface: #ffffff;
   --color-text: #38304f;
-  --color-text-muted: #7e74a3;
+  --color-text-muted: #6a5f94; /* v40: darkened from #7e74a3 (4.27:1 on white) so muted text + plain .btn pass WCAG AA 4.5:1 (5.71 on white, 4.73 on beige #efe9df) */
   --color-lav: #ece5fc;
   --color-lav-2: #d9ccf9;
   --color-plum: #3d2b63;
@@ -98,6 +98,7 @@ input:focus { outline: none; border-color: var(--color-primary); }
   display: flex; justify-content: space-between; align-items: center;
   background: var(--color-bg); border-radius: var(--radius-md); padding: 10px 12px;
 }
+.room-item > .btn { flex-shrink: 0; white-space: nowrap; }
 .room-item .code { font-weight: 700; letter-spacing: 2px; }
 
 .room-code-box {
@@ -111,6 +112,294 @@ input:focus { outline: none; border-color: var(--color-primary); }
   margin-bottom: 6px; display: flex; justify-content: space-between;
 }
 .host-badge { font-size: 12px; background: var(--color-warning); color: #4a3200; border-radius: var(--radius-full); padding: 2px 8px; }
+/* Opsi B: leader badge (same gold as the old host badge), Ready chip,
+   dealer countdown line, and the leader's kick button in the lobby. */
+.leader-badge { font-size: 12px; background: var(--color-warning); color: #4a3200; border-radius: var(--radius-full); padding: 2px 8px; }
+.ready-chip { font-size: 12px; background: #d9f7e3; color: #157347; border-radius: var(--radius-full); padding: 2px 8px; }
+/* 2026-11-06 (Sensei, P2): Arona AI identity — light-blue text label
+   (not a robot icon) + round profile photo. */
+.ai-badge { font-size: 12px; font-weight: 700; color: #7ec8f7; letter-spacing: 0.5px; }
+
+/* ================= Player slots: avatar + frame + name below (2026-11-07, Sensei) ================= */
+/* Circular avatar + frame image on top + name EXACTLY below. Used in the
+   lobby, all four games, results/leaderboard and the spectator list.
+   Premium avatars get the approved shimmer + aura only — no floaty,
+   no sparkle, no particle orb. Graphic Low freezes the animations
+   (body.low-gfx *). */
+.player-slot {
+  display: inline-flex; flex-direction: column; align-items: center;
+  gap: 3px; min-width: 0; vertical-align: middle;
+}
+.player-slot .aura { position: relative; display: inline-block; line-height: 0; }
+.player-slot .aura::before {
+  content: ""; position: absolute; inset: -22%; border-radius: 50%;
+  background: radial-gradient(circle, var(--aura) 0%, var(--aura) 30%, transparent 68%);
+  opacity: .5; filter: blur(4px);
+  animation: auraPulse 3.2s ease-in-out infinite; z-index: 0; pointer-events: none;
+}
+@keyframes auraPulse { 0%, 100% { opacity: .38; transform: scale(.97); } 50% { opacity: .62; transform: scale(1.03); } }
+.avatar-wrap { position: relative; display: block; border-radius: 50%; z-index: 1; }
+.avatar-wrap .avatar-clip { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; }
+/* Arona AI frame (Sensei, 2026-11-08): light-blue rim + glow, with a
+   dark slate-blue-gray background inside the circle. The arona.gif is
+   transparent, so the clip background shows through it. */
+.avatar-wrap.arona-ai { box-shadow: 0 0 0 3px #7ec8f7, 0 0 12px rgba(126, 200, 247, .55); }
+.avatar-wrap.arona-ai .avatar-clip { background: #46586a; }
+/* Lobby ready ring + Arona frame together: blue rim inside, green ready ring outside. */
+#lobby-players li.is-ready .avatar-wrap.arona-ai { box-shadow: 0 0 0 3px #7ec8f7, 0 0 0 6px #22c55e; }
+.avatar-wrap .avatar-img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  border-radius: 50%; object-fit: cover; display: block;
+}
+.avatar-wrap .avatar-initials {
+  position: absolute; inset: 0; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; font-weight: 800;
+}
+/* v39: free animal avatars — emoji on their gradient, same circle as
+   an avatar image. Font sizes mirror the initials sizes per slot. */
+.avatar-emoji {
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; height: 100%; border-radius: 50%; line-height: 1;
+}
+.avatar-wrap .frame-img {
+  position: absolute; inset: -4px; width: calc(100% + 8px); height: calc(100% + 8px);
+  pointer-events: none; z-index: 2;
+}
+/* Shimmer: a thin shine sweeping the circle, slow (~3.4s), no up-down motion. */
+.avatar-wrap.premium .shimmer {
+  position: absolute; top: -20%; left: -70%; width: 45%; height: 140%;
+  background: linear-gradient(105deg, transparent, rgba(255,255,255,.55), transparent);
+  transform: skewX(-18deg); animation: shimmerSweep 3.4s ease-in-out infinite;
+  pointer-events: none; z-index: 1;
+}
+@keyframes shimmerSweep { 0% { left: -70%; } 45% { left: 130%; } 100% { left: 130%; } }
+/* Live 2D (tier glory, Sensei 7 Nov 2026): napas + goyang halus +
+   kedip + kelopak beterbangan. BUKAN gerak naik-turun (floaty tetap
+   dilarang): napas = scale halus, goyang = rotasi <1 derajat. Kedip =
+   crossfade singkat ke frame mata-tertutup. Graphic Low membekukan
+   semuanya (body.low-gfx *). */
+.avatar-wrap.live2d { animation: liveBreathe 4.2s ease-in-out infinite; }
+@keyframes liveBreathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.035); } }
+.avatar-wrap.live2d .avatar-clip { animation: liveSway 5.6s ease-in-out infinite; }
+@keyframes liveSway { 0%, 100% { transform: rotate(-.8deg); } 50% { transform: rotate(.8deg); } }
+.avatar-blink-img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  border-radius: 50%; object-fit: cover; opacity: 0;
+  animation: liveBlink 4.8s infinite; pointer-events: none;
+}
+@keyframes liveBlink { 0%, 92.5%, 100% { opacity: 0; } 94.5%, 96% { opacity: 1; } }
+.live2d-petals { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.live2d-petals i {
+  position: absolute; width: 7px; height: 7px; opacity: 0;
+  border-radius: 50% 0 50% 50%; background: #e9d5ff;
+  animation: livePetal 5s ease-in infinite;
+}
+.live2d-petals i:nth-child(1) { top: 8%; left: 70%; animation-delay: 0s; }
+.live2d-petals i:nth-child(2) { top: 22%; left: 88%; animation-delay: 1.7s; width: 5px; height: 5px; }
+.live2d-petals i:nth-child(3) { top: 2%; left: 42%; animation-delay: 3.4s; width: 6px; height: 6px; }
+@keyframes livePetal {
+  0% { transform: translate(0, -6px) rotate(0deg); opacity: 0; }
+  20% { opacity: .9; }
+  100% { transform: translate(-16px, 30px) rotate(200deg); opacity: 0; }
+}
+/* Supreme (Noir m18, Sensei 23 Dec 2026): highest tier — stronger
+   blue aura + shimmer than premium/glory, plus the gentle live
+   breathe/sway. No blink frame and no petals (glory-only). Graphic
+   Low / reduced motion freeze it via the global rules. */
+.player-slot.supreme .aura::before { inset: -30%; opacity: .72; animation-duration: 2.6s; }
+.avatar-wrap.supreme {
+  animation: liveBreathe 4.2s ease-in-out infinite;
+  box-shadow: 0 0 0 2px rgba(47, 155, 255, .8), 0 0 16px rgba(47, 155, 255, .55);
+}
+.avatar-wrap.supreme .avatar-clip { animation: liveSway 5.6s ease-in-out infinite; }
+.avatar-wrap.supreme .shimmer {
+  background: linear-gradient(105deg, transparent, rgba(190, 230, 255, .8), transparent);
+  animation-duration: 2.7s;
+}
+.player-name {
+  font-weight: 700; text-align: center; color: inherit;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* UNO seat (Sensei, 2026-11-08): card count next to the name, e.g.
+   "Neko (6)" — theme text color (white in dark mode, ink in light
+   mode), never the colored name. text-shadow is inherited from
+   .player-name, so it stays readable over the table artwork. */
+.slot-count { color: var(--ink); }
+.player-sub { font-size: 11px; color: #888; }
+/* Slot sizes (avatar diameter). */
+.slot-xs .avatar-wrap { width: 26px; height: 26px; }
+.slot-xs .avatar-initials { font-size: 13px; }
+.slot-xs .avatar-emoji { font-size: 15px; }
+.slot-xs .player-name { font-size: 11px; }
+.slot-sm .avatar-wrap { width: 34px; height: 34px; }
+.slot-sm .avatar-initials { font-size: 16px; }
+.slot-sm .avatar-emoji { font-size: 19px; }
+.slot-sm .player-name { font-size: 12px; }
+.slot-md .avatar-wrap { width: 48px; height: 48px; }
+.slot-md .avatar-initials { font-size: 22px; }
+.slot-md .avatar-emoji { font-size: 26px; }
+.slot-md .player-name { font-size: 14px; }
+.slot-lg .avatar-wrap { width: 72px; height: 72px; }
+.slot-lg .avatar-initials { font-size: 32px; }
+.slot-lg .avatar-emoji { font-size: 40px; }
+.slot-lg .player-name { font-size: 16px; }
+.shop-thumb .avatar-emoji { font-size: 40px; }
+/* Lobby rows: slot on the left, badges + kick on the right. */
+.player-list li { align-items: center; }
+.lobby-player-right { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+/* ================= Lobby player grid: transparent slots (2026-11-08, Sensei) ================= */
+/* 4 slots per row (max 8 players = 2 rows), so many players fit
+   without a long vertical list. NO card any more (Sensei, 8 Nov
+   2026): the slot is fully transparent — only the avatar + frame,
+   the name below it, and the leader crown are visible. The grid cell
+   stays a square so the slots line up in a tidy grid; the content
+   is centred in it. Leader = a crown on the avatar's top-right
+   corner (no "Leader" text badge). Ready = a green ring around the
+   avatar + a small green check dot on the avatar's top-left corner.
+   Self = "(kamu)" after the name (the old ink outline around the
+   card is gone with the card). Kick (leader only, never on your own
+   slot or a bot) = a small x on the avatar's top-right corner.
+   The crown/dot/kick anchor to .avatar-wrap (position: relative),
+   not to the cell — with no card they would otherwise float at the
+   corners of an invisible square, far from the avatar.
+   The slot fills the cell width so long names truncate with an
+   ellipsis instead of breaking the square. */
+#lobby-players { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+#lobby-players li {
+  aspect-ratio: 1; margin-bottom: 0; padding: 6px 2px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; background: transparent;
+  /* Grid blowout guard (Sensei 2026-11-19): a grid item's automatic
+     minimum is its min-content — the nowrap "Menunggu pemain…" label
+     (~105px) forced each UNO track to ~117px and the 3rd column fell
+     off the phone screen. min-width: 0 lets the track shrink to its
+     1fr share and the name truncate with an ellipsis, as designed. */
+  min-width: 0;
+}
+#lobby-players .player-slot { width: 100%; min-width: 0; }
+#lobby-players .avatar-wrap { width: 40px; height: 40px; }
+#lobby-players .avatar-initials { font-size: 18px; }
+/* Animal-emoji avatars must scale with the circle like the image
+   avatars do: the emoji font was stuck at the slot-lg 40px, so on
+   desktop (84px circle) the emoji looked small, and on tiny phones
+   it crowded the 32px circle. 55% of the circle diameter, matching
+   the other slot sizes. */
+#lobby-players .avatar-emoji { font-size: 22px; }
+/* Fixed line-height (v44): the square card has a fixed height, so the
+   name line must be a known height — a font-dependent `normal`
+   line-height could push the name past the card's bottom edge on
+   small phones, where the stacked content barely fits. */
+#lobby-players .player-name { font-size: 11px; line-height: 1.3; min-width: 0; }
+/* Badges ride the avatar's corners (2026-11-08, Sensei): they are
+   appended into .avatar-wrap by the lobby render, so they sit on
+   the circle's edge whatever the cell size is. z-index 3 puts them
+   above the frame image (z-index 2). Crown and kick share the
+   top-right corner but never coexist on one slot: the crown marks
+   the leader, the kick only appears on other players for the
+   leader's view. */
+.lobby-star { position: absolute; top: -5px; right: -5px; font-size: 15px; line-height: 1; pointer-events: none; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .25)); z-index: 3; }
+.lobby-ready-dot { position: absolute; top: -5px; left: -5px; width: 18px; height: 18px; border-radius: 50%; background: #22c55e; color: #fff; font-size: 11px; font-weight: 800; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 4px rgba(0, 0, 0, .25); pointer-events: none; z-index: 3; }
+#lobby-players li.is-ready .avatar-wrap { box-shadow: 0 0 0 3px #22c55e; }
+.lobby-me { font-size: 9px; color: #888; font-weight: 600; }
+.lobby-kick { position: absolute; top: -5px; right: -5px; width: 20px; height: 20px; border-radius: 50%; border: none; background: #fde3e3; color: #b02a37; font-size: 14px; font-weight: 800; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; box-shadow: 0 1px 4px rgba(0, 0, 0, .2); z-index: 3; }
+/* Tiny phones (<=380px): the 4-column cards shrink to ~59px, so the
+   avatar and name shrink too or the name would be cut off. */
+@media (max-width: 380px) {
+  #lobby-players { gap: 8px; }
+  #lobby-players li { padding: 4px 2px; }
+  #lobby-players .avatar-wrap { width: 32px; height: 32px; }
+  #lobby-players .avatar-initials { font-size: 15px; }
+  #lobby-players .avatar-emoji { font-size: 18px; }
+  #lobby-players .player-name { font-size: 10px; }
+}
+/* 2026-11-08 (Sensei): Ludo lobby — 2x2 grid with BIG avatars (max 4
+   players), so each player is clearly visible on phones. Other games
+   keep the 4-column grid above. Cells are a fixed min-height (no
+   aspect-ratio square) so a long name never resizes the layout;
+   names truncate with an ellipsis. Empty seats pad the grid to a
+   full 2x2 so free seats are visible and cells never shift when
+   players join or leave. */
+#lobby-players.lobby-grid-2x2 { grid-template-columns: repeat(2, 1fr); gap: 12px; }
+#lobby-players.lobby-grid-2x2 li { aspect-ratio: auto; min-height: 144px; padding: 12px 6px; }
+#lobby-players.lobby-grid-2x2 .avatar-wrap { width: 88px; height: 88px; }
+#lobby-players.lobby-grid-2x2 .avatar-initials { font-size: 40px; }
+#lobby-players.lobby-grid-2x2 .avatar-emoji { font-size: 48px; }
+#lobby-players.lobby-grid-2x2 .player-name { font-size: 14px; }
+/* 2026-11-08 (Sensei): Chess lobby — 1 row x 2 columns "versus" grid
+   with BIG avatars (max 2 players), so each player is clearly visible
+   on phones. Ludo keeps 2x2, other games keep the 4-column grid above.
+   Cells are a fixed min-height (no aspect-ratio square) so a long name
+   never resizes the layout; names truncate with an ellipsis. The color
+   sub-line (Putih/Hitam) adds a third row, so the cell is taller than
+   the Ludo cell. Empty seats pad the grid to a full row so the free
+   seat is visible and cells never shift when the second player joins. */
+#lobby-players.lobby-grid-1x2 { grid-template-columns: repeat(2, 1fr); gap: 12px; }
+#lobby-players.lobby-grid-1x2 li { aspect-ratio: auto; min-height: 160px; padding: 12px 6px; }
+#lobby-players.lobby-grid-1x2 .avatar-wrap { width: 88px; height: 88px; }
+#lobby-players.lobby-grid-1x2 .avatar-initials { font-size: 40px; }
+#lobby-players.lobby-grid-1x2 .avatar-emoji { font-size: 48px; }
+#lobby-players.lobby-grid-1x2 .player-name { font-size: 14px; }
+#lobby-players.lobby-grid-1x2 .player-sub { font-size: 12px; font-weight: 700; }
+/* Chess color dot in the lobby sub-line: white fill + grey ring,
+   black fill + light ring — both stay visible on light and dark
+   backgrounds. The text (Putih/Hitam) carries the meaning; the dot
+   is a quick visual cue. */
+#lobby-players .chess-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: -1px; margin-right: 3px; }
+#lobby-players .chess-dot.w { background: #fff; border: 1.5px solid #999; }
+#lobby-players .chess-dot.b { background: #1a1a1a; border: 1.5px solid #ccc; }
+/* 2026-11-08 (Sensei): UNO lobby — 3x3 grid with BIG avatars (max 8
+   players), so each player is clearly visible on phones. Ludo keeps
+   2x2, Chess keeps 1x2, Truth keeps the 4-column grid above. Cells
+   are a fixed min-height (no aspect-ratio square) so a long name never
+   resizes the layout; names truncate with an ellipsis. The grid has 9
+   positions but maxPlayers is 8 — a full room shows 8 filled cells. */
+#lobby-players.lobby-grid-3x3 { grid-template-columns: repeat(3, 1fr); gap: 12px; }
+#lobby-players.lobby-grid-3x3 li { aspect-ratio: auto; min-height: 124px; padding: 12px 6px; }
+#lobby-players.lobby-grid-3x3 .avatar-wrap { width: 72px; height: 72px; }
+#lobby-players.lobby-grid-3x3 .avatar-initials { font-size: 32px; }
+#lobby-players.lobby-grid-3x3 .avatar-emoji { font-size: 40px; }
+#lobby-players.lobby-grid-3x3 .player-name { font-size: 12px; }
+/* Phones (<=480px): the UNO 3x3 grid must fit a ~300px container
+   (360px viewport - 12px body padding each side - 18px card padding
+   each side). The <=380px shrink above never applied here: its
+   selector (1,1,0) loses to the grid-class rule (1,2,0), so phones
+   kept 72px avatars. These overrides carry the grid class, so they
+   win: 3 x 56px avatars + 2 x 8px gaps = 184px of circles in a 300px
+   grid, names truncating with an ellipsis (Sensei 2026-11-19). */
+@media (max-width: 480px) {
+  #lobby-players.lobby-grid-3x3 { gap: 8px; }
+  #lobby-players.lobby-grid-3x3 li { padding: 8px 4px; min-height: 108px; }
+  #lobby-players.lobby-grid-3x3 .avatar-wrap { width: 56px; height: 56px; }
+  #lobby-players.lobby-grid-3x3 .avatar-initials { font-size: 26px; }
+  #lobby-players.lobby-grid-3x3 .avatar-emoji { font-size: 32px; }
+  #lobby-players.lobby-grid-3x3 .lobby-empty-plus { font-size: 28px; }
+  #lobby-players.lobby-grid-3x3 .player-name { font-size: 11px; }
+}
+#lobby-players li.lobby-empty { opacity: .65; }
+#lobby-players .lobby-empty-circle { border: 2px dashed #b9b3c7; background: transparent; display: flex; align-items: center; justify-content: center; }
+#lobby-players .lobby-empty-plus { font-size: 36px; font-weight: 800; color: #b9b3c7; line-height: 1; }
+#lobby-players .lobby-empty-name { color: #888; font-weight: 600; }
+/* Results rows: the slot takes the name column, left-aligned. */
+.rank-row .player-slot { flex: 1; min-width: 0; align-items: flex-start; }
+.score-table .player-slot { align-items: flex-start; }
+.score-table td { vertical-align: middle; }
+/* Chess header: opponent slot + turn badge in one row. */
+.game-bar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.lobby-countdown { font-size: 18px; text-align: center; margin: 6px 0; }
+.btn-kick { font-size: 12px; padding: 2px 8px; border-radius: var(--radius-full); background: #fde3e3; color: #b02a37; border: none; cursor: pointer; }
+/* 2026-11-06 (Sensei): Ludo lobby zone color picker — Minimalista palette. */
+.zone-red { --zc: #c43c2a; }
+.zone-green { --zc: #9cbf46; }
+.zone-yellow { --zc: #f3d149; }
+.zone-blue { --zc: #4177b5; }
+.zone-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; background: var(--zc); }
+.ludo-color-row { margin: 10px 0; }
+.ludo-color-row h3 { margin: 0 0 8px; }
+.zone-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.zone-swatch { border: 2px solid var(--zc); background: var(--color-surface); color: var(--color-text); border-radius: var(--radius-full); padding: 8px 14px; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.zone-swatch.mine { background: var(--zc); color: #fff; }
+.zone-swatch.taken { opacity: .45; cursor: not-allowed; }
 
 .chat-box {
   height: 130px; overflow-y: auto; background: var(--color-bg);
@@ -135,8 +424,30 @@ input:focus { outline: none; border-color: var(--color-primary); }
   padding: 3px 10px; margin-left: 8px; background: #dfe6f2; color: var(--color-text-muted);
 }
 .turn-badge.mine { background: var(--color-success); color: #fff; }
-.timer { font-size: 18px; font-weight: 700; }
+/* Chess header 3 kolom (Sensei, 2026-11-08): slot saya di kiri, "vs" +
+   teks giliran + timer di tengah, slot lawan di kanan. Header sedikit
+   lebih tebal dari sebelumnya (slot sm = avatar 34px + nama di bawah).
+   Scoped ke #screen-chess supaya game-bar UNO/Ludo/Truth tak berubah. */
+#screen-chess .game-bar > span { min-width: 0; flex: 1; display: flex; align-items: center; justify-content: center; }
+#screen-chess .game-bar-mid { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; flex-shrink: 0; padding: 0 8px; }
+#screen-chess .game-bar-mid .turn-badge { margin-left: 0; }
+#screen-chess .chess-vs { font-size: 13px; font-weight: 800; color: var(--color-text-muted); }
+/* BUG #5 (2026-11-07): same jitter as the UNO header before — the
+   proportional Nunito font makes 10 -> 9 change the pill width every
+   second. Tabular figures + a fixed 3ch width (max "--" / 0-60) keep
+   the chess/Truth/Ludo timer perfectly still. */
+.timer { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 3ch; text-align: center; }
 .timer.low { color: var(--color-danger); animation: blink 1s infinite; }
+/* UNO header stability (Sensei 2026-11-07): the header must never change
+   size because of its text. The duration was removed from the header
+   (it ticked every second; in the proportional Nunito font every digit
+   has a different width, so the pill jittered a few px every second,
+   and "Turn 9 → Turn 10" / "1:01:13" grew it further). What remains is
+   fixed-width: the Turn pill is at least 8ch wide with tabular figures
+   (constant up to Turn 999), and the turn timer is a fixed 40px circle
+   (it used to shrink visibly when the countdown went 10 → 9). */
+#uno-play-meta { font-variant-numeric: tabular-nums; min-width: 8ch; text-align: center; }
+#uno-timer { width: 40px; height: 40px; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums; }
 @keyframes blink { 50% { opacity: .4; } }
 /* status notification pill (Sensei, 2026-10-22): colored placeholder so
    turn/waiting notices are unmissable — green for general notices,
@@ -154,15 +465,20 @@ input:focus { outline: none; border-color: var(--color-primary); }
 
 /* chess board */
 .board {
-  display: grid; grid-template-columns: repeat(8, 1fr);
+  display: grid; grid-template-columns: repeat(8, minmax(0, 1fr));
   width: 100%; max-width: 480px; margin: 0 auto 12px;
   border-radius: var(--radius-md); overflow: hidden;
   box-shadow: 0 4px 18px rgba(60, 80, 130, .15);
   touch-action: manipulation;
+  position: relative; /* jangkar ghost animasi bidak */
 }
 .square {
   aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
   font-size: clamp(26px, 8vw, 44px); cursor: pointer; user-select: none; position: relative;
+  min-width: 0; min-height: 0; /* FIX (Sensei, 2026-11-04): stop the 44px glyph
+    line-box from overriding aspect-ratio via automatic minimum size —
+    squares must stay square; pieces must not stretch their rank */
+  overflow: hidden;
 }
 .square.light { background: var(--color-board-light); }
 .square.dark { background: var(--color-board-dark); }
@@ -180,7 +496,7 @@ input:focus { outline: none; border-color: var(--color-primary); }
 .piece-b { color: #1c1c1c; text-shadow: 0 1px 2px rgba(255,255,255,.5); }
 
 /* UNO */
-.uno-arena { position: relative; min-height: 344px; margin: 6px 0 12px; }
+.uno-arena { position: relative; min-height: 360px; margin: 6px 0 12px; }
 .uno-arena .uno-card { width: 72px; height: 104px; font-size: 26px; }
 .uno-ring { position: absolute; inset: 0; pointer-events: none; }
 .seat-chip {
@@ -191,7 +507,6 @@ input:focus { outline: none; border-color: var(--color-primary); }
   box-shadow: 0 2px 6px rgba(0,0,0,.15); text-align: center;
   transition: border-color .2s, background .2s;
 }
-.seat-chip .nick { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 84px; }
 .seat-chip .cnt { font-size: 12px; }
 .seat-chip.me { border-color: var(--color-primary, #5b8def); }
 .seat-chip.turn { background: var(--color-success); color: #fff; animation: chipPulse 1s ease-in-out infinite; }
@@ -204,6 +519,42 @@ input:focus { outline: none; border-color: var(--color-primary); }
   0%, 100% { box-shadow: 0 0 0 0 rgba(63,174,106,.55); }
   50% { box-shadow: 0 0 0 9px rgba(63,174,106,0); }
 }
+/* UNO table seats (Sensei, 2026-11-07): no white card behind the seat —
+   only the avatar circle + name below (+ card count), floating directly
+   on the table artwork. Scoped to #uno-ring on purpose: Truth keeps its
+   white seat card and the shared .player-slot sizes stay untouched. */
+#uno-ring .seat-chip {
+  background: transparent; border-color: transparent; border-radius: 0;
+  box-shadow: none; padding: 0; min-width: 0; max-width: none;
+}
+/* Name + count stay readable over the busy table artwork. */
+#uno-ring .seat-chip .player-name,
+#uno-ring .seat-chip .cnt {
+  text-shadow: 0 1px 2px rgba(255,255,255,.95), 0 0 8px rgba(255,255,255,.85);
+}
+/* Turn / "me" cues move from the card background onto the avatar ring. */
+#uno-ring .seat-chip.me { border-color: transparent; }
+#uno-ring .seat-chip.me .avatar-wrap { box-shadow: 0 0 0 2px var(--color-primary, #5b8def); }
+#uno-ring .seat-chip.turn { animation: none; background: transparent; color: inherit; }
+/* 2026-11-09 (Sensei, revisi bug produksi #4): cincin SOLID statis
+   ditolak Sensei ("jelek") — maunya bubble BERDETAK seperti versi lama,
+   tapi dipertegas. Versi lama (chipPulse) tidak kelihatan karena
+   keyframes-nya menipis ke spread 0 dan memudar ke alpha 0. Versi ini
+   berdetak dengan spread 3px -> 7px -> 3px dan warna hijau SELALU pekat
+   (var(--color-success) di semua keyframe) — tidak pernah transparan.
+   (Box-shadow tidak mengubah layout; reduced-motion di bawah jatuh ke
+   cincin statis 3px.) */
+#uno-ring .seat-chip.turn .avatar-wrap {
+  box-shadow: 0 0 0 3px var(--color-success);
+  animation: unoTurnPulse 1.1s ease-in-out infinite;
+}
+@keyframes unoTurnPulse {
+  0%, 100% { box-shadow: 0 0 0 3px var(--color-success); }
+  50% { box-shadow: 0 0 0 7px var(--color-success); }
+}
+/* UNO seats: avatar ~20% larger than the shared sm slot (34px -> 41px). */
+#uno-ring .slot-sm .avatar-wrap { width: 41px; height: 41px; }
+#uno-ring .slot-sm .avatar-initials { font-size: 19px; }
 .uno-table {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
   display: flex; gap: 14px; align-items: center; justify-content: center;
@@ -240,6 +591,7 @@ input:focus { outline: none; border-color: var(--color-primary); }
 }
 @media (prefers-reduced-motion: reduce) {
   .seat-chip.turn { animation: none; }
+  #uno-ring .seat-chip.turn .avatar-wrap { animation: none; }
   .uno-flash.pop { animation-duration: .01s; }
 }
 /* Minimalista card faces (Sensei, 2026-10-30): flat solid color, no border,
@@ -371,6 +723,41 @@ input:focus { outline: none; border-color: var(--color-primary); }
 .modal-box.results #modal-actions { flex-shrink: 0; padding-top: 12px; border-top: 1px solid #eef; margin-top: 10px; }
 /* Themed exit confirmation (2026-11-01, Sensei): same box as game-over. */
 .modal-box.confirm { max-width: 340px; }
+/* Inbox panel (2026-11-07, Sensei): message list inside the shared
+   modal — left-aligned rows, scrollable when long. The "Baru" chip
+   marks unread messages (read in both modes; no background wash). */
+.modal-box.inbox { max-width: 520px; text-align: left; }
+.modal-box.inbox h2 { text-align: center; }
+.modal-box.inbox #modal-body { max-height: 68vh; overflow-y: auto; }
+/* Release announce "Yang Baru" (2026-11-08, Sensei): version badge +
+   date + one-line-per-feature bullets. Same shared modal as the
+   inbox; left-aligned body, scrollable when long. The badge uses
+   the theme blue so it reads in dark mode too. */
+.modal-box.announce { max-width: 460px; text-align: left; }
+/* Edit profil (Sensei 2026-11-10): satu menu edit — warna nama + gelar
+   + nickname + bio — dibuka dari icon pensil di baris nama Me. Lebar
+   seperti inbox, isi rata kiri, bisa di-scroll bila panjang. */
+.modal-box.profile-edit { max-width: 520px; text-align: left; }
+.modal-box.profile-edit h2 { text-align: center; }
+.modal-box.profile-edit #profile-edit-body { max-height: 68vh; overflow-y: auto; }
+.modal-box.announce h2 { text-align: center; }
+.modal-box.announce #modal-body { max-height: 68vh; overflow-y: auto; }
+.modal-box.announce #modal-actions { justify-content: center; }
+.announce-head { display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 6px; }
+.announce-badge { background: var(--m-blue); color: #fff; border-radius: 999px; font-weight: 800; font-size: 12px; padding: 2px 10px; }
+.announce-date { font-size: 13px; }
+.announce-list { margin: 10px 0 0; padding-left: 22px; }
+.announce-list li { margin: 8px 0; font-size: 14px; line-height: 1.45; }
+.inbox-item { display: flex; gap: 10px; padding: 12px 2px; border-bottom: 1px solid var(--line); align-items: flex-start; }
+.inbox-item:last-child { border-bottom: none; }
+.inbox-ic { font-size: 22px; line-height: 1.2; flex-shrink: 0; }
+.inbox-main { flex: 1; min-width: 0; }
+.inbox-title { font-weight: 800; font-size: 14px; }
+.inbox-date { font-weight: 600; font-size: 12px; }
+.inbox-new { background: #e5484d; color: #fff; border-radius: 999px; padding: 1px 7px; font-size: 11px; font-weight: 800; vertical-align: 1px; }
+.inbox-body { font-size: 13px; margin-top: 2px; white-space: pre-wrap; word-break: break-word; }
+.inbox-gift { font-size: 13px; font-weight: 800; margin-top: 4px; }
+.inbox-side { flex-shrink: 0; }
 .results-meta { flex-shrink: 0; text-align: center; font-size: 13px; font-weight: 600; color: #8a7bb8; padding-bottom: 10px; border-bottom: 1px solid #eef; margin-bottom: 10px; }
 .results-list { overflow-y: auto; min-height: 0; flex: 1; display: flex; flex-direction: column; gap: 6px; text-align: left; }
 .rank-row { display: flex; align-items: center; gap: 10px; background: var(--color-bg); border-radius: var(--radius-md); padding: 8px 12px; }
@@ -380,8 +767,18 @@ input:focus { outline: none; border-color: var(--color-primary); }
 .rank-badge.r2 { background: #c0c6d4; }
 .rank-badge.r3 { background: #d29a6b; }
 .rank-num { min-width: 30px; text-align: center; font-weight: 800; color: #8a7bb8; flex-shrink: 0; }
-.rank-name { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rank-pts { font-weight: 800; font-size: 18px; color: #5b4b9e; }
+/* Exit + surrender (2026-11-11, Sensei): fixed-size tag next to a
+   surrendered player's name/points — text never resizes the row. */
+.surrender-tag {
+  flex-shrink: 0; white-space: nowrap; font-size: 11px; font-weight: 700;
+  color: #b3261e; background: #fdecea; border: 1px solid #f5c6c2;
+  border-radius: 999px; padding: 2px 8px; margin-left: 2px;
+}
+/* P5 (2026-11-06, Sensei): Ludo rank rows are tappable — the detail
+   (duration, captures, pawns, progress) expands right below the row. */
+.ludo-rank-row { cursor: pointer; }
+.ludo-rank-detail { background: var(--color-surface); border-radius: var(--radius-md); padding: 8px 12px; font-size: 14px; line-height: 1.7; text-align: left; }
 .toast {
   position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
   background: #2b3a4a; color: #fff; padding: 12px 20px; border-radius: var(--radius-full);
@@ -389,24 +786,20 @@ input:focus { outline: none; border-color: var(--color-primary); }
 }
 .chat-card { margin-top: 12px; }
 
-/* Misi 9: decision panel & spectate badge */
-/* Decision panel scroll (2026-11-01): hasil + roster bisa panjang
-   (8 pemain) — area tengah scroll, tombol aksi nempel di bawah. */
-.modal-box.decision { max-height: 88vh; display: flex; flex-direction: column; }
-.modal-box.decision > h2 { flex-shrink: 0; }
-#decision-scroll { overflow-y: auto; min-height: 0; }
-.modal-box.decision #decision-actions { flex-shrink: 0; padding-top: 12px; }
-.decision-list { margin: 10px 0; text-align: left; }
-.decision-row {
+/* Misi 9: spectate badge */
+/* 2026-11-06: Ngintip entry on the landing screen (full-width button). */
+.ngintip-btn { width: 100%; margin-top: 14px; }
+/* 2026-11-06 (Fase 4): spectator list inside the chat panel + the eye
+   badge on a spectator's chat bubble (purple tint, Minimalista palette). */
+.spectator-list { display: none; padding: 8px 10px; overflow-y: auto; max-height: 260px; }
+.chat-panel.showing-spectators .spectator-list { display: block; }
+.chat-panel.showing-spectators .chat-box,
+.chat-panel.showing-spectators .chat-row { display: none; }
+.spectator-row {
   display: flex; justify-content: space-between; align-items: center;
-  padding: 6px 10px; border-bottom: 1px solid #eef;
+  padding: 6px 4px; border-bottom: 1px solid #eef;
 }
-.decision-chip {
-  font-size: 12px; font-weight: 700; padding: 2px 10px;
-  border-radius: var(--radius-full); background: #eef; white-space: nowrap;
-}
-.decision-chip.in { background: #d9f7e3; color: #157347; }
-.decision-chip.out { background: #fde3e3; color: #b02a37; }
+.chat-spectator { background: #f3e8ff; border-radius: 8px; padding: 4px 8px; }
 .spectate-badge {
   position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
   background: var(--color-plum); color: #fff; padding: 8px 16px;
@@ -414,6 +807,13 @@ input:focus { outline: none; border-color: var(--color-primary); }
   box-shadow: 0 6px 18px rgba(56, 40, 110, .35);
   max-width: 92vw; text-align: center;
 }
+/* "Keluar" inside the spectate badge (2026-11-11, Sensei): white
+   outline on plum, so it reads as part of the badge, not a new bar. */
+#btn-spectate-exit {
+  margin-left: 8px; background: transparent; color: #fff;
+  border: 1px solid rgba(255, 255, 255, .7);
+}
+#btn-spectate-exit:active { background: rgba(255, 255, 255, .2); }
 
 /* Bot table controls (Misi 2, Fase 2) */
 .bot-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: center; margin: 6px 0; }
@@ -527,11 +927,6 @@ select {
 .mc-yellow .val { color: var(--color-uno-yellow); }
 .mc-blue .val { color: var(--color-uno-blue); }
 
-.stats-pill {
-  background: var(--color-surface); border: 1px solid var(--color-lav);
-  border-radius: var(--radius-full); padding: 12px 16px; text-align: center;
-  font-weight: 700; font-size: 14px; box-shadow: 0 4px 14px rgba(84, 64, 160, .10);
-}
 .landing-note { text-align: center; color: var(--color-text-muted); font-size: 12.5px; margin: 10px 6px 0; }
 
 /* game menu header */
@@ -581,6 +976,49 @@ select {
 }
 body.on-tabs #app-header { display: flex; }
 #hdr-title { font-weight: 700; font-size: 15px; letter-spacing: .02em; opacity: .95; }
+/* v42 (Sensei 7 Nov): the home tab has no header title — "Beranda" was
+   dropped so the logo + inbox + account chip fit on narrow phones.
+   An empty title hides itself entirely (0 width, no gap). */
+#hdr-title:empty { display: none; }
+/* Fase 1 (2026-11-07): optional Google login — header chip + landing button.
+   v39 (Sensei 7 Nov): the chip was white-on-white in light mode —
+   theme.css paints #app-header as a light card, but this chip kept
+   white text from the old purple-gradient header — and the long
+   "Masuk dengan Google" label truncated in dark mode. An ink pill
+   with paper text reads in BOTH modes (ink/paper swap in dark
+   mode); the guest label is now just "Masuk" (see renderAuthUI).
+   .tab-account is the same chip in the desktop top nav (visible
+   only ≥1024px, where #app-header is hidden). */
+.hdr-account {
+  background: var(--ink); color: var(--paper); border: 1.5px solid transparent;
+  border-radius: 999px; padding: 6px 12px; font-family: inherit; font-size: 12px; font-weight: 800;
+  cursor: pointer; white-space: nowrap; max-width: 148px; overflow: hidden; text-overflow: ellipsis;
+}
+.hdr-account.logged-in { background: var(--ink); }
+.tab-account { display: none; }
+@media (min-width: 1024px) {
+  .tab-account { display: inline-flex; align-items: center; margin-left: 8px; }
+}
+/* Inbox (2026-11-07, Sensei): the 📬 button in the header + desktop
+   top nav, with an unread-count badge. The pill matches the account
+   chip (ink on paper, readable in both modes); the badge is the same
+   red as other unread dots in the app. */
+.hdr-actions { display: inline-flex; align-items: center; gap: 8px; }
+.hdr-inbox {
+  position: relative; background: var(--ink); color: var(--paper);
+  border: 1.5px solid transparent; border-radius: 999px; padding: 6px 10px;
+  font-family: inherit; font-size: 14px; line-height: 1; cursor: pointer;
+}
+.inbox-badge {
+  position: absolute; top: -6px; right: -6px; min-width: 18px; height: 18px;
+  padding: 0 4px; border-radius: 999px; background: #e5484d; color: #fff;
+  font-size: 11px; font-weight: 800; line-height: 18px; text-align: center;
+  border: 2px solid var(--paper);
+}
+.tab-inbox { display: none; }
+@media (min-width: 1024px) {
+  .tab-inbox { display: inline-flex; align-items: center; margin-left: 8px; }
+}
 .logo { font-weight: 800; font-size: 20px; letter-spacing: .04em; }
 .logo-io { color: #ffe9a8; }
 
@@ -625,12 +1063,17 @@ body.on-tabs { padding-bottom: 84px; }
 .ai-btn {
   display: flex; flex-direction: column; align-items: center; gap: 1px;
   padding: 12px 6px; border-radius: var(--radius-card); cursor: pointer;
-  background: #f4f1fd; color: var(--color-ink); border: 2px solid var(--color-line);
+  /* BUG #9 (2026-11-07): --color-ink / --color-line were never defined
+     anywhere, so the text color fell back to the inherited body color —
+     pale in dark mode on this light lavender button (unreadable). Use
+     the theme tokens --ink / --line instead; dark mode gets its own
+     background in theme.css (body.dark .ai-btn). */
+  background: #f4f1fd; color: var(--ink); border: 2px solid var(--line);
   font-family: inherit; transition: border-color .15s, transform .1s, background .15s;
 }
 .ai-btn:hover { background: #ece5fc; }
 .ai-btn strong { font-size: 17px; }
-.ai-btn small { color: var(--color-muted); font-weight: 700; }
+.ai-btn small { color: var(--ink-soft); font-weight: 700; }
 .ai-btn:hover, .ai-btn:active { border-color: #ff2e93; transform: translateY(-1px); }
 /* "Gemini is thinking..." animated ellipsis (Misi 6, also UNO bots Misi 8) */
 .turn-badge.thinking::after, #uno-status.thinking::after {
@@ -670,25 +1113,190 @@ body.on-tabs { padding-bottom: 84px; }
   padding: 7px 18px; border-radius: var(--radius-full);
 }
 .seg-btn.active { background: var(--color-primary); color: #fff; }
+.seg-btn:disabled { opacity: .5; cursor: not-allowed; }
+/* Ludo mode tabs (Sensei 2026-11-11): two equal tabs, leader-only. */
+#lobby-ludo-mode .seg-btn { flex: 1; }
 #ping-result { min-height: 20px; }
 
 /* Profile tab. */
-.profile-top { display: flex; gap: 16px; align-items: center; margin-bottom: 12px; }
 .avatar-big {
   width: 88px; height: 88px; border-radius: 50%; border: 3px solid #fff; cursor: pointer;
   font-size: 44px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto;
-  box-shadow: 0 4px 14px rgba(61, 43, 99, .22); padding: 0;
+  box-shadow: 0 4px 14px rgba(61, 43, 99, .22); padding: 0; position: relative; overflow: visible;
 }
+/* 2026-11-07 (Sensei): the profile avatar button shows the chosen
+   avatar image + frame overlay (no more emoji). */
+.avatar-big .avatar-img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
+.avatar-big .frame-img { position: absolute; inset: -5px; width: calc(100% + 10px); height: calc(100% + 10px); pointer-events: none; }
+.picker-label { font-size: 13px; font-weight: 800; color: var(--color-text-muted); margin: 12px 0 6px; letter-spacing: .04em; }
 .pf-name { font-size: 20px; font-weight: 800; margin-bottom: 4px; }
-.pf-line { font-size: 15px; margin: 2px 0; }
+/* Fase 3 (2026-11-07): login harian + misi harian di layar Me. Tombol
+   klaim berlebar tetap dan baris status bermin-height, supaya label
+   "Klaim" -> "Sudah diklaim" tidak menggeser layout saat status berubah. */
+.daily-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.daily-title { font-weight: 800; }
+.daily-row .muted { flex: 1; }
+.daily-claim-btn { min-width: 132px; }
+.daily-status { min-height: 18px; margin-top: 2px; }
+.mission-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--color-lav); }
+.mission-name { flex: 1; }
+.mission-prog { min-width: 28px; text-align: right; font-weight: 800; }
+.mission-claim-btn { min-width: 108px; }
+/* Fase 5 (2026-11-07): achievement + leaderboard mingguan di layar Me.
+   Baris memakai pola mission-row (tinggi stabil, tanpa layout shift);
+   achievement yang masih terkunci diredupkan supaya yang terbuka
+   langsung terbaca. */
+.ach-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--color-lav); }
+.ach-locked { opacity: .55; }
+.ach-icon { font-size: 18px; min-width: 24px; text-align: center; }
+.ach-badge { min-width: 52px; text-align: right; font-weight: 800; font-size: 13px; }
+.lb-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--color-lav); }
+.lb-rank { min-width: 28px; font-weight: 800; }
+.lb-meta { font-weight: 800; font-size: 13px; white-space: nowrap; }
 .xp-wrap { background: var(--color-lav); border-radius: var(--radius-full); height: 10px; overflow: hidden; margin: 6px 0 4px; }
 .xp-bar { height: 100%; width: 0; background: linear-gradient(90deg, var(--color-secondary), var(--color-primary)); border-radius: var(--radius-full); transition: width .4s ease; }
-.avatar-picker { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 10px 0 14px; }
+/* v39: pickers are sectioned (avatar: animals + anime) with an inner
+   grid per section; the frame picker uses one grid. Save buttons
+   sit under each picker. */
+.avatar-picker { margin: 10px 0 14px; }
+.picker-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.picker-section-label { font-size: 12px; font-weight: 800; color: var(--color-text-muted); margin: 10px 0 6px; letter-spacing: .04em; }
+.picker-section-label:first-child { margin-top: 0; }
+.picker-save-btn { margin: 10px 0 4px; min-width: 160px; }
+/* v40 (Sensei 7 Nov 15:14): pickers are square rounded cards (ala
+   "Ganti Bingkai Avatar" HoYoLAB) — the avatar/frame sits as a circle
+   inside the card (.pick-thumb), the selected card gets a thick blue
+   border. The frame overlays the thumb circle, not the whole card,
+   so its scale still hugs the avatar rim. */
 .avatar-pick {
-  height: 56px; border-radius: var(--radius-md); border: 3px solid transparent; cursor: pointer;
-  font-size: 28px; display: flex; align-items: center; justify-content: center; padding: 0;
+  aspect-ratio: 1; border-radius: 18px; border: 3px solid transparent; cursor: pointer;
+  padding: 8px; position: relative; overflow: visible; background: #eceef5;
+  display: flex; align-items: center; justify-content: center;
 }
-.avatar-pick.active { border-color: var(--color-primary); }
+.avatar-pick .pick-thumb { position: relative; display: block; width: 100%; height: 100%; border-radius: 50%; }
+.avatar-pick .pick-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 50%; }
+.avatar-pick .pick-thumb .avatar-emoji { width: 100%; height: 100%; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 30px; }
+.avatar-pick .pick-thumb .frame-img { position: absolute; inset: -3px; width: calc(100% + 6px); height: calc(100% + 6px); pointer-events: none; border-radius: 0; }
+.avatar-pick.active { border-color: var(--color-primary); box-shadow: 0 0 0 2px rgba(122, 104, 214, .25); background: #e4e0fa; }
+@media (max-width: 380px) { .picker-grid { grid-template-columns: repeat(3, 1fr); } }
+.frame-none { font-size: 28px; color: var(--color-text-muted); }
+
+/* ============ v40: Profil HoYoLAB + picker modal (Sensei 7 Nov 15:14-15:16) ============ */
+/* Banner dekoratif (gradient tinta -> ungu -> pink neon, tetap
+   Minimalista). Avatar 104px menumpang tindih banner/kartu. */
+.pf-banner {
+  position: relative; height: 118px; overflow: hidden;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: linear-gradient(115deg, #2b2b33 0%, #4b3a72 52%, #7a2e6d 78%, #ff2e93 130%);
+}
+.pf-banner-glow {
+  position: absolute; inset: 0;
+  background:
+    radial-gradient(220px 90px at 18% 0%, rgba(255, 255, 255, .28), transparent 70%),
+    radial-gradient(260px 120px at 85% 110%, rgba(255, 46, 147, .45), transparent 70%);
+}
+.pf-avatar-wrap { display: flex; justify-content: center; margin-top: -52px; position: relative; z-index: 2; }
+.pf-avatar { width: 104px; height: 104px; font-size: 52px; border-width: 4px; }
+.pf-avatar .avatar-emoji { font-size: 52px; }
+.pf-avatar-badge {
+  position: absolute; left: calc(50% + 26px); bottom: 2px;
+  width: 30px; height: 30px; border-radius: 50%; background: var(--color-primary-deep); color: #fff;
+  display: flex; align-items: center; justify-content: center; font-size: 14px;
+  border: 2px solid #fff; box-shadow: 0 2px 8px rgba(43, 43, 51, .3); pointer-events: none;
+}
+.pf-card { margin-top: -26px; padding-top: 34px; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.pf-edit-hint { text-align: center; color: var(--color-text-muted); font-size: 13px; margin: 0 0 10px; }
+.pf-name-row { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.pf-name-row .pf-name { font-size: 22px; margin-bottom: 0; }
+.pf-lv-badge {
+  background: var(--color-primary-deep); color: #fff; font-weight: 800; font-size: 13px;
+  border-radius: var(--radius-full); padding: 3px 10px; white-space: nowrap;
+}
+.pf-title-badge {
+  background: #fff3d6; color: #8a6d1b; border: 1px solid #f0d48a;
+  font-weight: 800; font-size: 13px; border-radius: var(--radius-full); padding: 3px 10px; white-space: nowrap;
+}
+#profile-substats { text-align: center; }
+.pf-stats {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+  margin: 14px 0 4px; padding: 12px 0; border-top: 1px solid var(--color-lav); border-bottom: 1px solid var(--color-lav);
+}
+.pf-stat { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+.pf-stat strong { font-size: 19px; font-variant-numeric: tabular-nums; }
+.pf-stat span { font-size: 12px; color: var(--color-text-muted); font-weight: 700; }
+.pf-tabs { display: flex; gap: 4px; margin-top: 12px; border-bottom: 2px solid var(--color-lav); }
+.pf-tab {
+  flex: 1; background: none; border: none; cursor: pointer; font: inherit;
+  font-weight: 800; font-size: 14px; color: var(--color-text-muted);
+  padding: 10px 4px 8px; border-bottom: 3px solid transparent; margin-bottom: -2px;
+}
+.pf-tab.active { color: var(--color-primary-deep); border-bottom-color: var(--color-primary-deep); } /* v40b: primary #7a68d6 = 4.39:1, primary-deep = 5.88:1 */
+.pf-tab-panel { padding-top: 6px; }
+/* Menu klik-avatar: dua pilihan besar (Avatar / Bingkai). */
+.avatar-menu { display: flex; flex-direction: column; gap: 10px; margin: 6px 0 4px; }
+.avatar-menu-opt {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  background: var(--color-bg); border: 2px solid #dfe6f2; border-radius: var(--radius-md);
+  padding: 14px; cursor: pointer; font: inherit; font-weight: 800; font-size: 16px; color: var(--color-text);
+  text-align: left;
+}
+.avatar-menu-opt small { display: block; font-weight: 600; color: var(--color-text-muted); font-size: 13px; }
+.avatar-menu-opt:hover { border-color: var(--color-primary); }
+.avatar-menu-opt .menu-ic { font-size: 26px; }
+/* Modal picker: header (kembali + judul + tutup), preview besar,
+   detail item, grid kartu (scroll bila panjang), footer Simpan. */
+.picker-box { max-width: 480px; text-align: left; max-height: 88vh; display: flex; flex-direction: column; }
+.picker-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.picker-head h2 { flex: 1; margin: 0; text-align: center; font-size: 19px; }
+.picker-preview { display: flex; justify-content: center; padding: 6px 0 2px; }
+.picker-preview .avatar-big { width: 120px; height: 120px; font-size: 60px; cursor: default; }
+.picker-preview .avatar-emoji { font-size: 60px; }
+.picker-detail { text-align: center; min-height: 18px; margin: 4px 0 2px; }
+#picker-body { overflow-y: auto; min-height: 0; }
+.picker-foot { display: flex; gap: 10px; justify-content: flex-end; padding-top: 12px; border-top: 1px solid #eef; margin-top: 10px; }
+.picker-foot .picker-save-btn { margin: 0; }
+/* Fase 4 (2026-11-07): toko — galeri semua item + beli. Harga pakai
+   angka tabular berlebar tetap dan tombol beli berlebar tetap, supaya
+   perubahan saldo/harga tidak menggeser layout (prinsip anti
+   layout-shift v31/v32). */
+.shop-open-btn { margin-top: 12px; }
+.shop-coins { font-variant-numeric: tabular-nums; }
+.shop-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 10px 0 14px; }
+.shop-card { border: 2px solid var(--color-lav); border-radius: var(--radius-md); background: #fff; padding: 10px 8px; text-align: center; }
+.shop-thumb { position: relative; width: 72px; height: 72px; margin: 0 auto 6px; }
+.shop-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 50%; }
+/* 2026-11-09 (Sensei): unreleased shop items show as locked previews
+   ("Segera Hadir") — dimmed thumb only, no size change. */
+.shop-card.is-locked .shop-thumb { opacity: .55; }
+.shop-thumb .frame-img { position: absolute; inset: -3px; width: calc(100% + 6px); height: calc(100% + 6px); border-radius: 0; pointer-events: none; }
+.shop-name { font-weight: 800; font-size: 14px; }
+.shop-tier { font-size: 12px; }
+/* Supreme shop card (Noir m18): blue ring/glow + SUPREME label so
+   the highest tier reads as the top item in the grid. */
+.shop-card.is-supreme {
+  border-color: #2f9bff;
+  background: linear-gradient(180deg, #eaf6ff, #fff 55%);
+  box-shadow: 0 0 0 1px rgba(47, 155, 255, .45), 0 6px 18px rgba(47, 155, 255, .25);
+}
+.shop-card.is-supreme .shop-thumb {
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px #2f9bff, 0 0 18px rgba(47, 155, 255, .65);
+}
+.shop-tier-supreme { color: #0277bd; font-weight: 900; letter-spacing: .12em; }
+.shop-price { font-weight: 800; font-size: 14px; font-variant-numeric: tabular-nums; min-width: 12ch; margin: 2px 0 6px; }
+.shop-buy-btn { min-width: 118px; }
+/* 2026-11-08 (Sensei: shop broken on mobile): a 3-column grid
+   overflows on phones — the 118px buy button does not fit a ~103px
+   column, so the 3rd card is cut off at the right edge. Mobile =
+   2 columns, buy button full card width, price and card allowed to
+   shrink. Above 640px the grid stays 3 columns with the fixed widths
+   that prevent layout shift (Fase 4). */
+@media (max-width: 640px) {
+  .shop-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shop-card { min-width: 0; }
+  .shop-price { min-width: 0; }
+  .shop-buy-btn { min-width: 0; width: 100%; }
+}
 .bio-head { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
 .bio-head label { margin: 0; }
 #profile-bio {
@@ -738,7 +1346,7 @@ body.low-gfx * {
   to { transform: translate(-50%, -50%) rotate(360deg); }
 }
 #truth-ring { position: absolute; inset: 0; }
-#truth-ring .seat-chip.turn { border-color: var(--color-warning); background: #fff7e0; }
+#truth-ring .seat-chip.turn { border-color: var(--color-warning); background: #fff7e0; color: var(--color-text); /* BUG #6 (2026-11-07): the pale card kept the white text from .seat-chip.turn — unreadable */ }
 .truth-panel { min-height: 120px; }
 .truth-big { font-size: 19px; font-weight: 800; color: var(--color-plum); margin: 4px 0 10px; }
 .truth-question { font-size: 19px; font-weight: 700; line-height: 1.45; margin: 6px 0 12px; }
@@ -811,206 +1419,222 @@ body.low-gfx * {
 .react-btn strong { color: var(--color-neon-deep); }
 .big-code { color: var(--color-neon-deep); }
 
-/* ============ Ludo Jahat (Fase 1, dark board) ============ */
+/* ============ Ludo (rebuilt 2026-11-04, Sensei: klasik + animasi) ============ */
 .art-ludo { display: flex; gap: 6px; font-size: 30px; }
 .ludo-pawn.p-red { color: #ff5a5a; }
 .ludo-pawn.p-green { color: #3ddc84; }
 .ludo-pawn.p-yellow { color: #ffcf3d; }
 .ludo-pawn.p-blue { color: #5aa8ff; }
-.ludo-wrap { position: relative; max-width: 480px; margin: 0 auto; }
-.ludo-board { position: relative; aspect-ratio: 1; background: #111827; border-radius: 12px; overflow: hidden; }
-/* Turn ring (Sensei 2026-11-03): a purple-white striped SQUARE line
-   walking around the outside of the turn player's yard as the
-   "whose turn" marker. White base border + purple dashes marching
-   via stroke-dashoffset. */
-.ludo-turn-ring { position: absolute; width: 40%; aspect-ratio: 1; pointer-events: none; z-index: 2; }
-.ludo-turn-ring svg { width: 100%; height: 100%; display: block; }
-.ludo-turn-ring .ring-dashes { animation: ring-dash-walk 0.9s linear infinite; }
-@keyframes ring-dash-walk { to { stroke-dashoffset: -20; } }
-.ludo-turn-ring.ring-red { left: 0%; top: 0%; }
-.ludo-turn-ring.ring-green { left: 60%; top: 0%; }
-.ludo-turn-ring.ring-yellow { left: 60%; top: 60%; }
-.ludo-turn-ring.ring-blue { left: 0%; top: 60%; }
-@media (prefers-reduced-motion: reduce) { .ludo-turn-ring .ring-dashes { animation: none; } }
-.ludo-board-bg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; border-radius: 12px; }
-/* Player name in the top band of each yard (outer edge to inner box):
-   40% wide, 6.667% tall, so it never reaches the first pawn row. */
-.ludo-base-name { position: absolute; width: 40%; height: 6.667%; box-sizing: border-box; padding: 1% 2%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: clamp(10px, 3.4vw, 14px); font-weight: 700; line-height: 1.3; color: #fff; text-shadow: 0 1px 2px #000, 0 0 4px #000; pointer-events: none; z-index: 1; }
-.ludo-token-wrap { position: absolute; width: 6.2%; aspect-ratio: 1; transform: translate(-50%, -50%); z-index: 1; }
-/* Finished pawns (Sensei 2026-11-03): smaller so the 2x2 finish tray
-   stays neat and aesthetic, never overlapping. */
-.ludo-token-wrap.finished { width: 4%; z-index: 0; }
-.ludo-token-img { width: 100%; height: 100%; display: block; filter: drop-shadow(0 2px 3px rgba(0,0,0,.6)); }
-.ludo-token-wrap.clickable { cursor: pointer; outline: 2px solid #fff; border-radius: 50%; }
-/* Foony-style selection juice, recreated original: pulsing yellow
-   starburst behind every pawn the player may move. */
-.ludo-token-wrap.clickable::before {
-  content: ''; position: absolute; inset: -60%; z-index: -1;
-  background: radial-gradient(circle, rgba(255,213,74,.95) 0%, rgba(255,213,74,.45) 42%, rgba(255,213,74,0) 70%);
-  clip-path: polygon(50.0% 0.0%, 58.8% 17.2%, 75.0% 6.7%, 74.0% 26.0%, 93.3% 25.0%, 82.8% 41.2%, 100.0% 50.0%, 82.8% 58.8%, 93.3% 75.0%, 74.0% 74.0%, 75.0% 93.3%, 58.8% 82.8%, 50.0% 100.0%, 41.2% 82.8%, 25.0% 93.3%, 26.0% 74.0%, 6.7% 75.0%, 17.2% 58.8%, 0.0% 50.0%, 17.2% 41.2%, 6.7% 25.0%, 26.0% 26.0%, 25.0% 6.7%, 41.2% 17.2%);
-  animation: ludo-starburst .7s ease-in-out infinite;
-  pointer-events: none;
+/* Corner avatars hang ~7% of the board width off every edge, so the
+   wrap needs that much breathing room (top + bottom; sides get it
+   from the mobile rule below). % margins resolve against the stage
+   width, which tracks the board width closely. */
+.ludo-wrap { position: relative; max-width: 480px; margin: 7% auto; }
+/* Board frame (Sensei 2026-11-07): a solid ink border wraps the board,
+   Minimalista ink #2b2b33. 2026-11-07 correction: the frame is 10px
+   thick (was 4px) so its visual weight matches the big corner avatars
+   (16.2% of board width), and the corners are 28px round (was 12px)
+   so the frame flows seamlessly into the circular avatars pinned near
+   the corners. The border sits inside the board's width (border-box),
+   so it does not change the board's footprint; the corner avatars
+   overlap it at the corners, as designed. The bg + AFK overlay use
+   the inner radius (28px - 10px = 18px) so their corners sit flush
+   inside the frame. */
+.ludo-board { position: relative; aspect-ratio: 1; background: #111827; border: 10px solid #2b2b33; border-radius: 28px; overflow: visible; container-type: inline-size; }
+/* AFK overlay (Sensei 2026-11-05): board dims slightly, "Ambil Alih"
+   button to reclaim the seat from the bot. Desktop & mobile. */
+.ludo-afk-overlay { position: absolute; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; background: rgba(17, 24, 39, .55); border-radius: 18px; }
+.ludo-afk-card { text-align: center; background: rgba(43, 43, 51, .92); border-radius: 14px; padding: 16px 20px; max-width: 86%; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); }
+.ludo-afk-text { color: #fff; font-weight: 700; font-size: clamp(14px, 3.4vw, 18px); margin: 0 0 12px; }
+.ludo-afk-card .btn { font-size: clamp(15px, 3.6vw, 18px); padding: 10px 26px; }
+.ludo-board-bg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; border-radius: 18px; }
+/* Player avatar + name in each yard (Sensei 2026-11-07): the label is a
+   zero-size anchor pinned to the yard's OUTER corner (see
+   LUDO_BASE_NAME_POS). The big avatar (13.5% of board width) is centred
+   on that corner, half hanging off the board edge; the name sits beside
+   it, inside the yard band (top band for red/green, bottom band for
+   blue/yellow), so it never covers a pawn. The board is a size
+   container, so cqw units below track the board width.
+   2026-11-07 FIX (red name clipped): the turn ring (.ludo-turn-ring,
+   z-index 1) paints above the yard labels and its edge stroke sits
+   exactly on the board edge, covering the edge letter of the turn
+   holder's name ("Verif" read as "erif" on red's turn). Labels are
+   therefore z-index 7 (above the ring AND above the turn holder's
+   tokens, which get inline z-index 3 in app.js) and the names
+   start/end 3cqw inside the edge, clear of the ring stroke.
+   2026-11-11 FIX (avatar covered by quake grid): the board quake
+   layer (.ludo-quake-grid, z-index 5) paints its 15x15 cell borders
+   over the whole board at all times, and the quake ring (z-index 6)
+   sweeps over the yards too — both sat above the yard labels, so the
+   grid lines crossed the avatar design. Labels are therefore z-index
+   7, above the quake grid AND the quake ring (still below the AFK
+   overlay, z-index 40). */
+.ludo-base-name { position: absolute; width: 0; height: 0; padding: 0; overflow: visible; box-sizing: border-box; font-weight: 700; line-height: 1.3; color: #fff; text-shadow: 0 1px 2px #000, 0 0 4px #000; pointer-events: none; z-index: 7; }
+.ludo-base-name.turn { color: #ffd54a; }
+/* Ludo yard slot: avatar 16.2% of board width (~78px on a 480px board,
+   ~104px on a 640px board, ~50px on a 306px phone board) — 2026-11-07
+   (Sensei): +20% bigger. The name font scales with the board (2.5cqw,
+   floor 8px): at the old 11px floor the longest bot name
+   ("Komputer Hijau", ~31.6cqw on a 276px phone board) spilled past the
+   yard edge onto the track, where the turn holder's token (z-index 3)
+   covered its first letter. At 2.5cqw/8px it fits the 26cqw of room
+   inside the yard (the name starts 14cqw from the board edge) with
+   margin to spare. The avatar initials scale with the avatar
+   (7.2cqw keeps the old 6/13.5 proportion). */
+.slot-ludo .avatar-wrap { width: 16.2cqw; height: 16.2cqw; }
+.slot-ludo .avatar-initials { font-size: 7.2cqw; }
+.slot-ludo .player-name { font-size: clamp(8px, 2.5cqw, 15px); }
+/* The slot is centred NEAR the corner anchor, shifted 4cqw inward
+   (2026-11-07, Sensei: bigger board + bigger avatar). A 16.2cqw avatar
+   centred exactly on the corner would hang 8.1cqw off every edge, so
+   the board could never grow past 86% of the stage (footprint =
+   width x 1.162). Shifting the centre 4cqw inward leaves only 4.1cqw
+   of overhang (~25% of the avatar, still clearly a corner avatar) and
+   lets the board grow to 91% of the stage. The name sits BESIDE the
+   avatar, on the inner side (Sensei 2026-11-07): right of the avatar
+   for the left yards (red/blue), left of it for the right yards
+   (green/yellow) — never above/below the avatar. It starts 10cqw
+   from the slot's centre line: clear of the avatar's 8.1cqw half-width
+   plus a ~1.9cqw gap, so it never overlaps the avatar. (The slot's 4cqw
+   inward shift moves the name with it, so the name starts 14cqw from
+   the board edge and has 26cqw of room inside the yard; the font floor
+   is 8px so the longest name, "Komputer Kuning", still fits that room
+   on a 360px phone.) The name is centred vertically on the avatar
+   (top: 50% + translateY(-50%)) for ALL four yards, so it sits in the
+   yard's outer band beside the avatar — never on the home pawn rows.
+   2026-11-07 FIX (Sensei: names covered the pawns): the old rule put
+   top yards below the slot (top: 100%) and bottom yards above it
+   (bottom: 100%), which landed every name exactly on the home panel's
+   pawn row (measured 69-175 px² overlap per name on a 360px phone).
+   Centring on the avatar keeps the name in the band above the panel
+   (top yards) / below it (bottom yards), clear of every pawn. The edge
+   letter stays clear of the turn-ring stroke on the board edge (see note
+   above). max-width none so long names never truncate. */
+.ludo-base-name .player-slot { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); }
+.ludo-base-name[data-color="red"] .player-slot { transform: translate(calc(-50% + 4cqw), calc(-50% + 4cqw)); }
+.ludo-base-name[data-color="green"] .player-slot { transform: translate(calc(-50% - 4cqw), calc(-50% + 4cqw)); }
+.ludo-base-name[data-color="yellow"] .player-slot { transform: translate(calc(-50% - 4cqw), calc(-50% - 4cqw)); }
+.ludo-base-name[data-color="blue"] .player-slot { transform: translate(calc(-50% + 4cqw), calc(-50% - 4cqw)); }
+/* 2026-11-08 (Sensei): a light translucent pill behind the yard name
+   so it reads over the yard colour — subtle on purpose (low opacity,
+   1px 6px padding), position untouched (top/left/right rules below). */
+.ludo-base-name .player-name { position: absolute; top: 50%; transform: translateY(-50%); max-width: none; overflow: visible; white-space: nowrap; background: rgba(255,255,255,.45); padding: 1px 6px; border-radius: 999px; }
+.ludo-base-name[data-color="red"] .player-name,
+.ludo-base-name[data-color="blue"] .player-name { left: calc(50% + 10cqw); text-align: left; }
+.ludo-base-name[data-color="green"] .player-name,
+.ludo-base-name[data-color="yellow"] .player-name { right: calc(50% + 10cqw); text-align: right; }
+/* Ludo sticker (Sensei 2026-11-04): displayed stacked on the player's
+   yard name, same 5s duration and 8s cooldown rules as UNO. */
+.ludo-board .ludo-emote-pop {
+  position: absolute;
+  width: 84px; height: 84px; z-index: 6; pointer-events: none;
+  transform: translate(-50%, -50%);
+  animation: emotepop2 .25s ease;
+  background: radial-gradient(circle, rgba(255, 255, 255, .95) 55%, rgba(255, 255, 255, 0) 72%);
+  border-radius: 50%;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, .35));
 }
-@keyframes ludo-starburst {
-  0%, 100% { transform: scale(.9) rotate(0deg); opacity: .85; }
-  50% { transform: scale(1.18) rotate(15deg); opacity: 1; }
+.ludo-board .ludo-emote-pop img { width: 100%; height: 100%; display: block; }
+/* Ludo emote row below the board (Sensei 2026-11-04, like UNO). */
+.ludo-emote-row { display: flex; justify-content: center; margin: 8px 0; }
+/* Next button countdown badge (Sensei 2026-11-07): the 3s auto-press
+   timer used to be written into the button label ("Next → (3)"), which
+   stretched the button wider every second. The number now lives in a
+   small badge pinned to the button's top-right corner, so the label
+   ("Next →") and the button size never change while the timer runs.
+   The badge is absolutely positioned, so showing/hiding it cannot
+   move the button or the emotes beside it. */
+#btn-ludo-next { position: relative; }
+.next-timer-badge { position: absolute; top: -8px; right: -8px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: #fff; color: #2b2b33; font-size: 11px; font-weight: 800; line-height: 20px; text-align: center; box-shadow: 0 2px 6px rgba(0, 0, 0, .35); pointer-events: none; }
+/* Ludo emote popup (mirrors UNO's). */
+#ludo-emote-popup {
+  position: absolute; z-index: 50;
+  background: #fff; border-radius: 12px; padding: 10px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.25);
+  bottom: 78px; right: 12px; width: 320px; max-width: calc(100vw - 24px);
 }
-.ludo-token-wrap.targetable { cursor: crosshair; outline: 2px solid #ff2e93; border-radius: 50%; }
-.ludo-token-wrap.frozen { filter: drop-shadow(0 0 4px #7dd3fc); }
-/* Ice-block effect so a frozen pawn (2 turns, Sensei 2026-11-03) is
-   unmistakable: translucent blue shell with a shimmer sweep. */
-.ludo-token-wrap.frozen::after {
-  content: ''; position: absolute; inset: -22%; border-radius: 24%;
-  background: linear-gradient(135deg, rgba(125, 211, 252, .42), rgba(125, 211, 252, .08) 60%);
-  border: 2px solid rgba(186, 230, 253, .85);
-  box-shadow: 0 0 10px rgba(125, 211, 252, .8), inset 0 0 8px rgba(255, 255, 255, .35);
-  animation: ludo-ice-shimmer 1.6s ease-in-out infinite;
-  pointer-events: none;
+#ludo-emote-popup.hidden { display: none; }
+#ludo-emote-popup .emote-grid {
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px;
+  max-height: 280px; overflow-y: auto;
 }
-@keyframes ludo-ice-shimmer {
-  0%, 100% { opacity: .75; }
-  50% { opacity: 1; }
-}
-.ludo-frozen-badge { position: absolute; right: -20%; top: -20%; font-size: 12px; line-height: 1; }
-/* Ludo decision popups (Sensei 2026-11-03). */
-.modal-box.ludo-modal { max-width: 360px; }
-.ludo-modal-card { display: flex; justify-content: center; margin: 4px 0 8px; }
-.ludo-modal-card .ludo-card { width: 96px; height: 132px; }
-.ludo-modal-alert { font-size: 16px; }
-.ludo-warn { color: #fbbf24; font-size: 13px; }
-.ludo-defend-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
-.ludo-defend-list .btn { width: 100%; }
-.ludo-num-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; }
-.ludo-num-grid .btn { font-size: 18px; padding: 10px 0; }
-.modal-box.ludo-modal .btn[disabled] { opacity: .45; cursor: not-allowed; }
-.ludo-skill-target { position: absolute; width: 6.667%; aspect-ratio: 1; transform: translate(-50%, -50%); background: transparent; border: 2px dashed #fff; border-radius: 8px; cursor: pointer; z-index: 5; }
-/* Foony-style dice juice, recreated original: rapid in-place vibration
-   (positional shake, linear/mechanical) while the roll resolves. */
-@keyframes ludo-dice-shake {
-  0% { transform: translate(-50%, -50%) rotate(0deg); }
-  20% { transform: translate(calc(-50% - 3px), calc(-50% + 2px)) rotate(-8deg); }
-  40% { transform: translate(calc(-50% + 3px), calc(-50% - 2px)) rotate(6deg); }
-  60% { transform: translate(calc(-50% - 2px), calc(-50% - 3px)) rotate(-5deg); }
-  80% { transform: translate(calc(-50% + 2px), calc(-50% + 3px)) rotate(7deg); }
-  100% { transform: translate(-50%, -50%) rotate(0deg); }
-}
-/* Foony-style turn prompt callout above the dice. */
-.ludo-prompt {
-  position: absolute; left: 50%; top: 30%; transform: translateX(-50%);
-  z-index: 4; pointer-events: none; white-space: nowrap;
-  background: rgba(17,24,39,.92); color: #ffd54a;
-  font-weight: 800; font-size: clamp(13px, 4vw, 17px);
-  padding: 8px 16px; border-radius: 999px; border: 2px solid #ffd54a;
-  box-shadow: 0 0 16px rgba(255,213,74,.5);
-  animation: ludo-prompt-bob 1s ease-in-out infinite;
-}
-@keyframes ludo-prompt-bob { 50% { transform: translateX(-50%) translateY(-4px); } }
-/* Yard dice (Sensei 2026-11-03): one per player at the yard centre.
-   Only the turn holder's own dice is clickable. */
-.ludo-yard-dice { position: absolute; transform: translate(-50%, -50%); width: 9%; aspect-ratio: 1; padding: 0; border: none; background: transparent; cursor: default; z-index: 2; }
+#ludo-emote-popup .emote-btn.cooling { opacity: .4; }
+.ludo-token-wrap { position: absolute; width: 6.2%; aspect-ratio: 1; transform: translate(-50%, -50%); z-index: 1; transition: left .18s ease, top .18s ease; }
+.ludo-token-wrap.no-anim { transition: none; }
+.ludo-token-img { width: 100%; height: 100%; display: block; filter: drop-shadow(0 2px 3px rgba(0,0,0,.6)); pointer-events: none; /* BUG #4 (2026-11-07): taps must land on the wrap (onclick), never on the img */ }
+.ludo-token-wrap.clickable { cursor: pointer; outline: 2px solid #fff; border-radius: 50%; animation: ludo-pulse .8s infinite; }
+.ludo-token-wrap.finished { filter: saturate(1.25); }
+/* Impeccable sequencing: while any animation plays, board input locks. */
+.ludo-board.ludo-animating .ludo-token-wrap.clickable { pointer-events: none; animation: none; opacity: .85; }
+.ludo-board.ludo-animating .ludo-yard-dice { pointer-events: none; }
+@keyframes ludo-pulse { 50% { transform: translate(-50%, -50%) scale(1.25); } }
+@keyframes ludo-hop { 0% { transform: translate(-50%, -50%); } 40% { transform: translate(-50%, -82%); } 100% { transform: translate(-50%, -50%); } }
+.ludo-token-wrap.hopping .ludo-token-img { animation: ludo-hop .26s ease; }
+@keyframes ludo-captured-flash { 0%, 100% { filter: none; } 50% { filter: brightness(2.2) drop-shadow(0 0 10px #ff2e93); } }
+.ludo-token-wrap.captured { animation: ludo-captured-flash .38s 1; }
+.ludo-token-wrap.captured .ludo-token-img { animation: ludo-hop .38s ease; }
+@keyframes ludo-pop { 0% { transform: translate(-50%, -50%) scale(.3); } 60% { transform: translate(-50%, -50%) scale(1.25); } 100% { transform: translate(-50%, -50%) scale(1); } }
+.ludo-token-wrap.popping .ludo-token-img { animation: ludo-pop .35s ease; }
+@keyframes ludo-home-bounce { 0%, 100% { transform: translate(-50%, -50%) scale(1); } 30% { transform: translate(-50%, -64%) scale(1.15); } 60% { transform: translate(-50%, -50%) scale(.94); } }
+.ludo-token-wrap.homing .ludo-token-img { animation: ludo-home-bounce .5s ease; }
+/* Yard dice: one per player (Sensei 2026-11-04). Only the turn holder's
+   own dice is active, and only in their roll phase. */
+.ludo-yard-dice { position: absolute; width: 9%; aspect-ratio: 1; transform: translate(-50%, -50%); padding: 0; border: none; background: transparent; cursor: default; z-index: 2; opacity: .55; }
 .ludo-yard-dice img { width: 100%; height: 100%; display: block; border-radius: 12px; filter: drop-shadow(0 2px 4px rgba(0,0,0,.5)); }
-.ludo-yard-dice:disabled { opacity: .35; filter: grayscale(.8); cursor: default; }
-.ludo-yard-dice.dice-red { left: 20%; top: 20%; }
-.ludo-yard-dice.dice-green { left: 80%; top: 20%; }
-.ludo-yard-dice.dice-yellow { left: 80%; top: 80%; }
-.ludo-yard-dice.dice-blue { left: 20%; top: 80%; }
-@keyframes ludo-dice-invite {
-  50% { filter: drop-shadow(0 0 16px #ffd54a); }
-}
-.ludo-yard-dice.rolling { animation: ludo-dice-invite 1.2s ease-in-out infinite; cursor: pointer; }
-.ludo-yard-dice.shaking { animation: ludo-dice-shake .12s linear infinite; }
-.ludo-yard-dice.six img { animation: ludo-dice-glow 1s ease-in-out infinite; }
-.ludo-yard-dice:active:not(:disabled) { transform: translate(-50%, -50%) scale(.9); }
-/* Center result number (Sensei 2026-11-03): big digit at board center
-   after the dice animation, visible to all players. */
-.ludo-center-number {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-  font-size: 72px; font-weight: 900; color: #fff;
-  text-shadow: 0 0 20px #ff2e93, 0 2px 8px rgba(0,0,0,.8);
-  z-index: 5; pointer-events: none;
-  animation: ludo-center-pop .3s ease-out;
-}
+.ludo-yard-dice.active { cursor: pointer; opacity: 1; animation: ludo-dice-invite 1.2s infinite; }
+.ludo-yard-dice.dim { opacity: .4; }
+.ludo-yard-dice:disabled { cursor: default; }
+.ludo-yard-dice.six img { filter: drop-shadow(0 0 9px #ffd54a); }
+@keyframes ludo-dice-invite { 0%, 100% { transform: translate(-50%, -50%) scale(1); } 50% { transform: translate(-50%, -50%) scale(1.12); } }
+@keyframes ludo-dice-shake-x { 25% { margin-left: -3px; } 75% { margin-left: 3px; } }
+.ludo-yard-dice.shaking { animation: ludo-dice-shake-x .12s infinite; }
+/* Turn ring: square outline with marching dashes around the turn yard. */
+.ludo-turn-ring { position: absolute; width: 40%; aspect-ratio: 1; z-index: 1; pointer-events: none; }
+.ludo-turn-ring svg { width: 100%; height: 100%; display: block; }
+.ludo-turn-ring .ring-dashes { animation: ludo-ring-march 6s linear infinite; }
+@keyframes ludo-ring-march { to { stroke-dashoffset: -80; } }
+.ludo-turn-ring.pulse { animation: ludo-ring-pulse .45s ease; }
+@keyframes ludo-ring-pulse { 50% { transform: scale(1.06); } }
+/* Big center number: every roll result, visible to all players. */
+.ludo-center-number { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 3; font-size: clamp(48px, 15vw, 88px); font-weight: 900; color: #fff; text-shadow: 0 2px 0 #a855f7, 0 0 20px rgba(168,85,247,.85), 0 2px 8px #000; pointer-events: none; }
 .ludo-center-number.hidden { display: none; }
-@keyframes ludo-center-pop {
-  0% { transform: translate(-50%, -50%) scale(.3); opacity: 0; }
-  100% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+.ludo-center-number.pop { animation: ludo-num-pop .35s ease; }
+@keyframes ludo-num-pop { 0% { transform: translate(-50%, -50%) scale(.4); opacity: 0; } 100% { transform: translate(-50%, -50%) scale(1); opacity: 1; } }
+/* Action log. */
+.ludo-log { max-height: 120px; overflow-y: auto; font-size: 13px; }
+.ludo-log-entry { margin: 2px 0; padding: 3px 0; border-bottom: 1px dashed #e5e0f0; }
+/* Desktop (Sensei 2026-11-04): log as a tall text box to the LEFT of the
+   board. Mobile keeps the natural stack (board, then log below). */
+@media (min-width: 1024px) {
+  /* Sensei 2026-11-04: 3 elements — board (biggest) on right,
+     left column stacks info box (top, for future cards) + log (bottom). */
+  .ludo-main { display: flex; gap: 20px; align-items: flex-start; width: 100%; max-width: 1100px; margin: 0 auto; align-self: stretch; }
+  .ludo-side { order: -1; width: 280px; flex-shrink: 0; display: flex; flex-direction: column; gap: 12px; }
+  .ludo-info-card { margin: 0; }
+  .ludo-info { font-size: 13px; line-height: 1.5; }
+  .ludo-info-row { display: flex; justify-content: space-between; margin: 4px 0; }
+  .ludo-log-card { margin: 0; }
+  .ludo-log { max-height: 280px; }
+  .ludo-stage { flex: 1; min-width: 0; }
+  .ludo-wrap { max-width: 640px; }
 }
-/* Action log (Sensei 2026-11-03): scrollable history under the card box. */
-.ludo-log {
-  max-height: 120px; overflow-y: auto;
-  font-size: 13px; line-height: 1.5;
-  background: rgba(0,0,0,.25); border-radius: 8px; padding: 8px 10px;
-}
-.ludo-log-entry { margin: 2px 0; color: #ddd; }
-.ludo-log-card {
-  color: #ffd54a; font-weight: 700; cursor: pointer;
-  text-decoration: underline; text-decoration-style: dotted;
-}
-.ludo-log-card:hover { color: #ff2e93; }
-/* Choose-capture grid (Sensei 2026-11-03): pawn picks with colors. */
-.ludo-capture-grid { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin: 12px 0; }
-.ludo-capture-pick {
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
-  padding: 12px 16px; border: 2px solid #555; border-radius: 12px;
-  background: rgba(255,255,255,.06); color: #fff; cursor: pointer;
-  font-size: 13px; font-weight: 600;
-}
-.ludo-capture-pick:hover { border-color: #ff2e93; background: rgba(255,46,147,.12); }
-.ludo-capture-pawn {
-  width: 36px; height: 36px; border-radius: 50%;
-  border: 3px solid rgba(255,255,255,.7);
-}
-.ludo-capture-pick.tok-red .ludo-capture-pawn { background: #ff4d6e; }
-.ludo-capture-pick.tok-green .ludo-capture-pawn { background: #2ed98f; }
-.ludo-capture-pick.tok-yellow .ludo-capture-pawn { background: #ffb81e; }
-.ludo-capture-pick.tok-blue .ludo-capture-pawn { background: #3aa0ff; }
-/* Ludo Tahap inti animations (dadu + jalan + makan), 2026-11-03.
-   Tokens glide via left/top transition; hops, captures and dice
-   effects use transform/opacity keyframes only, no new libraries. */
-.ludo-token-wrap { transition: left .12s ease, top .12s ease; }
-.ludo-token-wrap.no-anim { transition: none !important; }
-@keyframes ludo-hop {
-  0% { transform: translate(-50%, -50%); }
-  45% { transform: translate(-50%, -78%) scale(1.08); }
-  100% { transform: translate(-50%, -50%); }
-}
-.ludo-token-wrap.hopping { animation: ludo-hop .13s ease-out; z-index: 3; }
-@keyframes ludo-captured {
-  30% { transform: translate(-50%, -90%) scale(.7); opacity: 1; }
-  100% { transform: translate(-50%, -140%) scale(.35); opacity: 0; }
-}
-.ludo-token-wrap.captured { animation: ludo-captured .38s ease-in forwards; z-index: 3; }
-@keyframes ludo-thump {
-  35% { transform: translate(-50%, -50%) scale(1.35); }
-  100% { transform: translate(-50%, -50%) scale(1); }
-}
-.ludo-token-wrap.thump { animation: ludo-thump .3s ease-out; }
-@keyframes ludo-dice-glow {
-  50% { filter: drop-shadow(0 0 14px #ffd54a); }
-}
-.ludo-base-name.turn { text-shadow: 0 0 8px #ffd54a, 0 1px 2px #000; }
-/* Thinking bubble (Sensei 2026-11-03): shown by the TURN HOLDER's name
-   during confirm; waiting players get a "waiting~" tag instead. */
-.ludo-base-name.thinking::after {
-  content: '💭...'; display: inline-block; margin-left: 6px;
-  background: rgba(255,255,255,.92); color: #333; border-radius: 10px;
-  padding: 0 8px; font-size: 12px; font-weight: 700;
-  animation: thinking-blink 1.1s ease-in-out infinite;
-}
-.ludo-base-name.waiting::after {
-  content: 'waiting~'; display: inline-block; margin-left: 6px;
-  background: rgba(255,255,255,.55); color: #555; border-radius: 10px;
-  padding: 0 8px; font-size: 11px; font-style: italic;
-}
-@keyframes thinking-blink { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-@keyframes ludo-badge-in {
-  from { transform: translateX(14px); opacity: 0; }
-  to { transform: none; opacity: 1; }
-}
-#ludo-turn-badge.swap { animation: ludo-badge-in .25s ease-out; }
-@media (prefers-reduced-motion: reduce) {
-  .ludo-token-wrap, .ludo-yard-dice, .ludo-yard-dice img, #ludo-turn-badge, .ludo-prompt,
-  .ludo-token-wrap.clickable::before { transition: none !important; animation: none !important; }
+/* Mobile (Sensei 2026-11-04): board at TOP, then info, then log at BOTTOM.
+   Log height limited so it does not extend endlessly downward. */
+@media (max-width: 1023px) {
+  .ludo-main { display: flex; flex-direction: column; }
+  /* 2026-11-07 FIX (board overflow on phones): the stage is a flex
+     item, so min-width:auto would let its content force it wider than
+     the screen; min-width:0 lets it shrink to the screen width. */
+  .ludo-stage { order: -1; min-width: 0; }
+  .ludo-log { max-height: 160px; overflow-y: auto; }
+  /* Corner avatars hang off the board's side edges: give the wrap the
+     same side room on phones so they are never clipped by the viewport.
+     2026-11-07 (Sensei: bigger board, thin margins): the wrap is 91%
+     of the stage with 4.5% side margins (was 86% + 7%). The avatars
+     are 16.2cqw with their centres shifted 4cqw inward, so they hang
+     only 4.1cqw off each edge: 91% x (1 + 2 x 4.1%) = 98.5% of the
+     stage, inside the 4.5% margins with room to spare. */
+  .ludo-wrap { margin-left: 4.5%; margin-right: 4.5%; }
 }
 /* Ludo header on one line, even at 390px: scoped to #screen-ludo so
    other games keep their own game-bar layout. */
@@ -1019,212 +1643,14 @@ body.low-gfx * {
 #screen-ludo .game-bar strong { white-space: nowrap; }
 #screen-ludo .turn-badge { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; margin-left: 0; }
 #screen-ludo .game-bar-right { flex-shrink: 0; gap: 6px; }
-#screen-ludo #btn-leave-ludo { white-space: nowrap; }
+#screen-ludo #btn-leavegame-ludo, #screen-ludo #btn-surrender-ludo { white-space: nowrap; }
 @media (max-width: 480px) {
   #screen-ludo .game-bar { padding: 8px 10px; font-size: 14px; }
   #screen-ludo .turn-badge { font-size: 10px; padding: 2px 6px; max-width: 96px; }
   #screen-ludo .timer { font-size: 14px; }
-  #screen-ludo #btn-leave-ludo { padding: 6px 8px; font-size: 12px; }
+  #screen-ludo #btn-leavegame-ludo, #screen-ludo #btn-surrender-ludo { padding: 6px 8px; font-size: 12px; }
 }
 .ludo-status { text-align: center; margin: 8px 0; }
-.ludo-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-bottom: 12px; }
-.ludo-hand { display: flex; gap: 8px; flex-wrap: wrap; }
-/* Ludo skill cards, UNO-style face (Sensei, 2026-10-27): upright
-   card with a white border, corner indices, and a tilted oval in
-   the middle carrying the big symbol — the same visual language
-   as .uno-card. Group colours are unchanged (attack black, defense
-   white, neutral purple); only the presentation changed. */
-.ludo-card {
-  width: 78px; height: 112px; flex: 0 0 auto;
-  border: 3px solid #fff; border-radius: 10px;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  font-weight: 800; color: #fff; cursor: pointer; user-select: none;
-  box-shadow: 0 3px 10px rgba(0,0,0,.25); position: relative; padding: 0;
-}
-.ludo-card .cnr {
-  position: absolute; font-style: normal; font-weight: 800; line-height: 1;
-  font-size: 13px; text-shadow: 0 1px 2px rgba(0,0,0,.35); z-index: 2;
-}
-.ludo-card .cnr.tl { top: 5px; left: 6px; }
-.ludo-card .cnr.br { bottom: 5px; right: 6px; transform: rotate(180deg); }
-.ludo-card .oval {
-  width: 84%; height: 52%; background: #fff; border-radius: 50%;
-  transform: rotate(-22deg);
-  display: flex; align-items: center; justify-content: center;
-  box-shadow: inset 0 0 0 2px rgba(0,0,0,.05);
-}
-.ludo-card .oval .val { transform: rotate(22deg); font-size: 26px; }
-.ludo-card .oval .val svg { width: 34px; height: 34px; display: block; }
-.ludo-card .oval .val .ludo-card-txt { font-size: 24px; font-weight: 800; }
-.ludo-card .cnr svg { width: 16px; height: 16px; display: block; }
-.ludo-card-name {
-  font-size: 10px; font-weight: 700; line-height: 1.2; text-align: center;
-  padding: 0 4px; margin-top: 6px; max-height: 24px; overflow: hidden;
-}
-.ludo-card.card-attack { background: #17171c; }
-.ludo-card.card-attack .oval .val { color: #17171c; }
-.ludo-card.card-defense { background: #f5f5f0; color: #1c1c1e; border-color: #cfcfda; }
-.ludo-card.card-defense .oval { background: #17171c; }
-.ludo-card.card-defense .oval .val { color: #fff; }
-.ludo-card.card-neutral { background: #7b2fbe; }
-.ludo-card.card-neutral .oval .val { color: #7b2fbe; }
-.ludo-card.mini { width: 60px; height: 86px; margin: 0 auto 8px; cursor: default; }
-.ludo-card.mini .oval .val { font-size: 20px; }
-/* Block marking: yellow blinking outline for selectable blocks (Sensei 2026-11-03).
-   Used for Ranjau planting, Teleport/Escape destinations. */
-.ludo-block-mark {
-  position: absolute; width: 6.66%; height: 6.66%;
-  transform: translate(-50%, -50%);
-  border: 3px solid #ffe600; border-radius: 8px;
-  background: rgba(255, 230, 0, 0.15);
-  cursor: pointer; z-index: 5;
-  animation: ludo-block-blink 0.8s ease-in-out infinite;
-  pointer-events: auto;
-}
-@keyframes ludo-block-blink {
-  0%, 100% { opacity: 1; box-shadow: 0 0 12px #ffe600, inset 0 0 8px rgba(255,230,0,0.4); }
-  50% { opacity: 0.4; box-shadow: 0 0 4px #ffe600, inset 0 0 2px rgba(255,230,0,0.2); }
-}
-.ludo-block-mark:hover { background: rgba(255, 230, 0, 0.35); }
-/* Mine icon on planted Ranjau blocks (Sensei 2026-11-03). */
-.ludo-mine-icon {
-  position: absolute; width: 6.66%; height: 6.66%;
-  transform: translate(-50%, -50%);
-  display: flex; align-items: center; justify-content: center;
-  font-size: 22px; z-index: 4; pointer-events: none;
-  filter: drop-shadow(0 2px 4px rgba(0,0,0,0.5));
-  animation: ludo-mine-pulse 2s ease-in-out infinite;
-}
-@keyframes ludo-mine-pulse {
-  0%, 100% { transform: translate(-50%, -50%) scale(1); }
-  50% { transform: translate(-50%, -50%) scale(1.15); }
-}
-/* Target marking: valid attack targets glow (Sensei 2026-11-03). */
-.ludo-token-wrap.valid-target {
-  animation: ludo-target-glow 0.8s ease-in-out infinite;
-}
-@keyframes ludo-target-glow {
-  0%, 100% { filter: drop-shadow(0 0 6px #ff2e93); }
-  50% { filter: drop-shadow(0 0 14px #ff2e93); }
-}
-/* Mine blast: explosion at block (Sensei 2026-11-03). */
-.ludo-explosion {
-  position: absolute; width: 12%; height: 12%;
-  transform: translate(-50%, -50%);
-  z-index: 20; pointer-events: none;
-  display: flex; align-items: center; justify-content: center;
-}
-.ludo-explosion .blast {
-  width: 100%; height: 100%; border-radius: 50%;
-  background: radial-gradient(circle, #fff 0%, #ffd600 25%, #ff6a00 55%, rgba(255,46,147,0) 75%);
-  animation: ludo-blast 0.7s ease-out forwards;
-}
-.ludo-explosion .ring {
-  position: absolute; width: 100%; height: 100%; border-radius: 50%;
-  border: 4px solid #ffd600;
-  animation: ludo-blast-ring 0.7s ease-out forwards;
-}
-@keyframes ludo-blast {
-  0% { transform: scale(0.2); opacity: 1; }
-  100% { transform: scale(2.2); opacity: 0; }
-}
-@keyframes ludo-blast-ring {
-  0% { transform: scale(0.3); opacity: 1; }
-  100% { transform: scale(3); opacity: 0; }
-}
-/* Shatter: pawn breaks into pieces (Sensei 2026-11-03). */
-.ludo-token-wrap.shattered {
-  animation: ludo-shatter 0.6s ease-in forwards;
-}
-@keyframes ludo-shatter {
-  0% { transform: scale(1) rotate(0deg); opacity: 1; filter: none; }
-  30% { transform: scale(1.3) rotate(8deg); opacity: 1; filter: brightness(2); }
-  60% { transform: scale(0.7) rotate(-12deg); opacity: 0.7; filter: brightness(3) saturate(0); }
-  100% { transform: scale(0.1) rotate(30deg); opacity: 0; filter: brightness(4) saturate(0); }
-}
-/* Chain: SVG chain from destination to pawn (Sensei 2026-11-03). */
-.ludo-chain-svg {
-  position: absolute; inset: 0; width: 100%; height: 100%;
-  z-index: 15; pointer-events: none; overflow: visible;
-}
-.ludo-chain-svg path {
-  fill: none; stroke: #8a8a8a; stroke-width: 4;
-  stroke-dasharray: 8 6; stroke-linecap: round;
-  animation: ludo-chain-draw 0.5s ease-out;
-}
-.ludo-chain-svg .chain-link {
-  fill: #c0c0c0; stroke: #666; stroke-width: 2;
-}
-@keyframes ludo-chain-draw {
-  from { stroke-dashoffset: 60; opacity: 0; }
-  to { stroke-dashoffset: 0; opacity: 1; }
-}
-/* Teleport: dissolve at origin, appear at destination (Sensei 2026-11-03). */
-.ludo-teleport-out {
-  position: absolute; width: 6.66%; height: 6.66%;
-  transform: translate(-50%, -50%);
-  z-index: 18; pointer-events: none;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(123,47,190,0.9) 0%, rgba(255,46,147,0.6) 50%, transparent 75%);
-  animation: ludo-tp-out 0.5s ease-in forwards;
-}
-.ludo-teleport-in {
-  position: absolute; width: 6.66%; height: 6.66%;
-  transform: translate(-50%, -50%);
-  z-index: 18; pointer-events: none;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(255,255,255,0.95) 0%, rgba(123,47,190,0.7) 50%, transparent 75%);
-  animation: ludo-tp-in 0.5s ease-out forwards;
-}
-@keyframes ludo-tp-out {
-  0% { transform: translate(-50%,-50%) scale(0.5); opacity: 0; }
-  50% { transform: translate(-50%,-50%) scale(1.5); opacity: 1; }
-  100% { transform: translate(-50%,-50%) scale(0.1); opacity: 0; }
-}
-@keyframes ludo-tp-in {
-  0% { transform: translate(-50%,-50%) scale(0.1); opacity: 0; }
-  50% { transform: translate(-50%,-50%) scale(1.8); opacity: 1; }
-  100% { transform: translate(-50%,-50%) scale(1); opacity: 0; }
-}
-.ludo-token-wrap.teleporting {
-  animation: ludo-tp-pawn 0.6s ease-in-out;
-}
-@keyframes ludo-tp-pawn {
-  0%, 100% { opacity: 1; filter: none; }
-  50% { opacity: 0.2; filter: hue-rotate(180deg) brightness(1.5); }
-}
-/* Bot takeover: dark overlay + reclaim button (Sensei 2026-11-03). */
-.ludo-takeover-overlay {
-  position: absolute; inset: 0; z-index: 30;
-  background: rgba(0, 0, 0, 0.55);
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 12px; border-radius: 12px;
-  animation: ludo-overlay-in 0.4s ease-out;
-}
-@keyframes ludo-overlay-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-.ludo-takeover-overlay p {
-  color: #fff; font-size: 15px; font-weight: 600; text-align: center;
-  margin: 0; padding: 0 20px;
-}
-.ludo-takeover-overlay .btn {
-  font-size: 15px; padding: 10px 24px;
-}
-.ludo-card.mini .ludo-card-name { font-size: 9px; }
-.ludo-card.mini .cnr { font-size: 11px; }
-.ludo-card-wrap { display: flex; flex-direction: column; gap: 4px; align-items: center; }
-.ludo-announce-card {
-  display: inline-flex; width: 22px; height: 22px; border-radius: 50%;
-  background: #fff; border: 1px solid #ff2e93; align-items: center; justify-content: center;
-  font-size: 13px; margin-right: 6px; vertical-align: middle;
-}
-.ludo-bubble { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); max-width: 92vw; background: #fff; border: 2px solid #ff2e93; border-radius: 14px; padding: 14px; box-shadow: 0 12px 30px rgba(0,0,0,.35); z-index: 50; }
-.ludo-announce { text-align: center; font-weight: 700; padding: 10px; border-radius: 10px; background: #fff7ed; border: 2px solid #ff2e93; margin-bottom: 10px; }
-.ludo-announce.fx-sniper { animation: ludo-shake .5s; }
-.ludo-announce.fx-bom { animation: ludo-shake .5s; background: #fef2f2; }
-.ludo-announce.fx-beku { background: #eff6ff; }
 @keyframes ludo-shake { 25% { transform: translateX(-3px); } 75% { transform: translateX(3px); } }
 
 /* ================= UNO modern UI (2026-10-30, Sensei) ================= */
@@ -1304,3 +1730,1037 @@ input::placeholder { color: #a79dc9; font-size: 14px; }
 .uno-card.reset { background: #ffffff; border-color: #d5d5e6; box-shadow: 0 2px 8px rgba(60, 45, 120, .12); }
 .uno-card.reset .oval { background: #f4f1fd; }
 .uno-card.reset .val { color: #1a1a2e; font-weight: 900; }
+
+/* ---------- maintenance (2026-11-07, Sensei) ---------- */
+/* Police line / caution tape: diagonal black-yellow stripes frame a
+   solid yellow band so the scrolling text stays readable. The same
+   yellow is kept in dark mode — it reads on both palettes. */
+.maint-marquee {
+  overflow: hidden;
+  background: repeating-linear-gradient(45deg, #111 0 12px, #facc15 12px 24px);
+  padding: 6px 0;
+  border-radius: 10px;
+  margin: 8px 0 0;
+}
+.maint-marquee-track {
+  display: flex;
+  width: max-content;
+  background: #facc15;
+  color: #111;
+  font-weight: 900;
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: nowrap;
+  animation: maint-scroll 22s linear infinite;
+}
+.maint-marquee-track span { padding-right: 64px; }
+@keyframes maint-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+/* Full-screen maintenance overlay; the card follows the theme
+   variables (var(--card)/var(--ink)) so dark mode follows along. */
+.maint-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(20, 20, 28, .72);
+}
+.maint-card {
+  background: var(--card, #ffffff);
+  color: var(--ink, #2b2b33);
+  border-radius: 16px;
+  box-shadow: var(--shadow-big, 0 18px 50px rgba(43, 43, 51, .22));
+  padding: 24px 20px;
+  max-width: 420px;
+  width: 100%;
+  text-align: center;
+}
+.maint-card h2 { margin: 0 0 8px; font-size: 20px; }
+.maint-card p { margin: 6px 0; }
+.maint-card .btn { margin-top: 14px; }
+
+/* ---------- Login loading lock (Sensei, 2026-11-08) ----------
+   Full-screen overlay shown right after a successful Google sign-in,
+   until the account is loaded and the profile is shown. It LOCKS the
+   screen: it covers the whole viewport and takes every pointer event,
+   so nothing behind it (buttons, navigation, game) can be tapped or
+   clicked while it is visible. z-index 300 sits above every modal /
+   picker (110) and game overlay. It always hides — on welcome with
+   account, on login failure/cancel, and on a 10s timeout fallback. */
+.login-loading {
+  position: fixed; inset: 0; z-index: 300;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(10, 12, 20, 0.78);
+}
+.login-loading-card { text-align: center; color: #fff; padding: 24px; }
+.login-loading-spinner {
+  width: 46px; height: 46px; margin: 0 auto 16px;
+  border: 4px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #ff5da2;
+  border-radius: 50%;
+  animation: loginSpin 0.9s linear infinite;
+}
+@keyframes loginSpin { to { transform: rotate(360deg); } }
+.login-loading-text { font-weight: 800; font-size: 17px; margin: 0 0 4px; }
+.login-loading-sub { margin: 0; font-size: 13px; color: rgba(255, 255, 255, 0.8); }
+
+/* ============ Ludo Jahat (Sensei 2026-11-09, Part 4) ============ */
+/* Mode badge in the game header (Normal / Jahat). */
+.ludo-mode-badge { display: inline-block; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: #e5e0f0; color: #2b2b33; vertical-align: middle; }
+.ludo-mode-badge.jahat { background: #b91c1c; color: #fff; }
+/* Attack tiles: one board cell each, above the board art (z 0, DOM
+   order), below the tokens. Hidden unless the board is in Jahat mode. */
+.ludo-attack-tile { position: absolute; width: 6.67%; aspect-ratio: 1; transform: translate(-50%, -50%); z-index: 0; pointer-events: none; display: none; }
+.ludo-jahat .ludo-attack-tile { display: block; }
+/* Projectile: glides block -> target, rotated by JS (faces right, 0deg). */
+.ludo-projectile { position: absolute; width: 9%; aspect-ratio: 1; transform: translate(-50%, -50%); z-index: 5; pointer-events: none; transition: left .6s linear, top .6s linear; }
+/* Explosion (16 frames, strip 128x2048) + freeze (8 frames, strip
+   64x512, ice rising bottom-to-top). Stepped in JS via background-
+   position; the background-size keeps one frame visible at a time. */
+.ludo-explosion { position: absolute; width: 14%; aspect-ratio: 1; transform: translate(-50%, -50%); z-index: 6; pointer-events: none; background: url(/assets/ludo-attacks/fx-explosion.webp) 0 0 / 100% 1600% no-repeat; }
+.ludo-freeze-fx { position: absolute; width: 10%; aspect-ratio: 1; transform: translate(-50%, -50%); z-index: 6; pointer-events: none; background: url(/assets/ludo-attacks/fx-ice-freeze.webp) 0 0 / 100% 800% no-repeat; }
+/* Bolt flash over a yard. */
+.ludo-bolt-fx { position: absolute; width: 16%; aspect-ratio: 1; transform: translate(-50%, -50%); z-index: 6; pointer-events: none; background: url(/assets/ludo-attacks/fx-bolt.svg) center / contain no-repeat; animation: ludo-bolt-flicker .6s ease; }
+@keyframes ludo-bolt-flicker { 0%, 100% { opacity: 0; } 20%, 60% { opacity: 1; } 40% { opacity: .3; } }
+/* Frozen-token overlay: ice block over the pawn + fixed-size counter
+   (the 14px badge never changes size — Sensei: hindari perubahan
+   ukuran karna tulisan). */
+.ludo-ice-overlay { position: absolute; inset: -12%; z-index: 2; pointer-events: none; }
+.ludo-ice-overlay img, .ludo-ice-overlay svg { width: 100%; height: 100%; display: block; }
+.ludo-ice-count { position: absolute; right: -4px; top: -4px; width: 14px; height: 14px; border-radius: 50%; background: #7ec8f7; color: #0f172a; font-size: 10px; font-weight: 900; line-height: 14px; text-align: center; }
+/* Burning-token overlay (Sensei 2026-11-11): flames over a pawn stuck
+   in base + fixed-size counter, like the ice overlay. The art is
+   scaled up and shifted so the flames rise above the pawn; the SVG
+   is inlined (see ludoRenderBurning) so the page CSS can flicker its
+   .flame groups and raise its .ember dots. */
+.ludo-burning-overlay { position: absolute; inset: -12%; z-index: 2; pointer-events: none; }
+.ludo-burning-overlay img, .ludo-burning-overlay svg { width: 100%; height: 100%; display: block; overflow: visible; transform: translateY(-18%) scale(1.35); transform-origin: 50% 100%; }
+.ludo-burning-count { position: absolute; right: -4px; top: -4px; width: 14px; height: 14px; border-radius: 50%; background: #ea580c; color: #fff; font-size: 10px; font-weight: 900; line-height: 14px; text-align: center; }
+.ludo-burning-overlay .flame { transform-box: fill-box; transform-origin: 50% 100%; animation: ludo-flame-flicker .7s ease-in-out infinite; }
+.ludo-burning-overlay .flame.f2 { animation-delay: .18s; }
+.ludo-burning-overlay .flame.f3 { animation-delay: .32s; }
+.ludo-burning-overlay .ember { animation: ludo-ember-rise 1.4s ease-in infinite; }
+.ludo-burning-overlay .ember.e2 { animation-delay: .6s; }
+@keyframes ludo-flame-flicker {
+  0%, 100% { transform: scaleY(1) scaleX(1); opacity: 1; }
+  30% { transform: scaleY(1.14) scaleX(.96); opacity: .92; }
+  55% { transform: scaleY(.93) scaleX(1.04); opacity: 1; }
+  80% { transform: scaleY(1.08) scaleX(.98); opacity: .95; }
+}
+@keyframes ludo-ember-rise {
+  0% { opacity: 0; transform: translateY(4px); }
+  30% { opacity: 1; } 100% { opacity: 0; transform: translateY(-8px); }
+}
+/* Chill-token overlay (Sensei 2026-11-11): pale frost + drifting
+   snowflakes, NO cracks — visibly different from the frozen ice
+   block. The dashed ring pulses around the pawn; the pawn itself
+   shivers (same centring-preserving pattern as the stun shake). */
+.ludo-chill-overlay { position: absolute; inset: -12%; z-index: 2; pointer-events: none; border: 2px dashed rgba(56,189,248,.9); border-radius: 50%; animation: ludo-chill-ring 1.6s ease-in-out infinite; }
+.ludo-chill-overlay img, .ludo-chill-overlay svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.ludo-chill-count { position: absolute; right: -4px; top: -4px; width: 14px; height: 14px; border-radius: 50%; background: #0ea5e9; color: #fff; font-size: 10px; font-weight: 900; line-height: 14px; text-align: center; }
+.ludo-chill-overlay .flake { animation: ludo-flake-drift 2.2s ease-in-out infinite; }
+.ludo-chill-overlay .flake.f2 { animation-delay: .7s; }
+.ludo-chill-overlay .flake.f3 { animation-delay: 1.3s; }
+.ludo-token-wrap.chill-shiver { animation: ludo-chill-shiver 1s linear infinite; }
+@keyframes ludo-chill-shiver {
+  0%, 100% { transform: translate(-50%,-50%); } 25% { transform: translate(calc(-50% - 1px),-50%); }
+  75% { transform: translate(calc(-50% + 1px),-50%); }
+}
+@keyframes ludo-chill-ring { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+@keyframes ludo-flake-drift { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
+/* Status badges on the avatar corner: fixed 18px, never resize. */
+.ludo-status-badges { position: absolute; top: -6px; right: -6px; display: flex; gap: 2px; z-index: 3; pointer-events: none; }
+.ludo-status-badge { width: 18px; height: 18px; display: block; filter: drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
+/* Status badge numbers (Sensei 2026-11-10, fix 6): the remaining-turn
+   count overlays the 18px icon corner — the wrapper is fixed-size, so
+   the avatar slot never changes size when the number ticks down. */
+.ludo-status-badge-wrap { position: relative; width: 18px; height: 18px; display: block; flex: none; }
+.ludo-status-num { position: absolute; right: -5px; top: -5px; min-width: 12px; height: 12px; padding: 0 2px; border-radius: 999px; background: rgba(43,43,51,.92); color: #fff; font: 800 9px/12px Nunito, sans-serif; text-align: center; pointer-events: none; }
+/* Card banner (Sensei 2026-11-10, fixes 4+5): centre-screen public card
+   event — card visual + text for a use, text only for a draw. */
+.ludo-card-banner { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); display: flex; align-items: center; gap: 10px; background: rgba(43,43,51,.88); color: #fff; font-family: Nunito, sans-serif; font-weight: 800; font-size: clamp(14px,3.2vw,20px); padding: 10px 16px 10px 10px; border-radius: 14px; pointer-events: none; z-index: 33; max-width: 92%; box-shadow: 0 8px 24px rgba(0,0,0,.45); animation: ludoNoticePop .25s ease-out; }
+.ludo-card-banner-img { width: 56px; height: 56px; border-radius: 8px; display: block; flex: none; }
+/* Poisoned center number: the poison icon pins to the number's corner. */
+.ludo-center-number.dice-poisoned::after { content: ''; position: absolute; right: -8px; top: -8px; width: 26px; height: 26px; background: url(/assets/ludo-attacks/icon-poison-status.svg) center / contain no-repeat; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
+/* Stun yard overlay (Sensei 2026-11-11): a stunned player's whole yard
+   flashes with lightning while the stun lasts — the flash + bolts
+   flicker, the pawns and the yard slot tremble (kesetrum). The overlay
+   is pointer-events none and sits above the pawns. */
+.ludo-stun-yard { position: absolute; width: 40%; height: 40%; z-index: 3; pointer-events: none; overflow: hidden; }
+.ludo-stun-yard.hidden { display: none; }
+.ludo-stun-flash { position: absolute; inset: 0;
+  background: radial-gradient(circle at 50% 40%, rgba(255,240,170,.95), rgba(255,213,74,.55) 45%, rgba(255,213,74,.25) 75%);
+  animation: ludo-stun-flash 1.2s linear infinite; }
+.ludo-stun-bolt { position: absolute; background: url(/assets/ludo-attacks/fx-bolt.svg) center / contain no-repeat;
+  filter: drop-shadow(0 0 8px rgba(255,213,74,.9)); animation: ludo-stun-bolt-flicker .9s linear infinite; }
+.ludo-stun-bolt.b1 { width: 30%; aspect-ratio: 1; top: 2%; left: 8%; }
+.ludo-stun-bolt.b2 { width: 23%; aspect-ratio: 1; bottom: 6%; right: 10%; animation-duration: 1.3s; animation-delay: .2s; }
+.ludo-stun-bolt.b3 { width: 18%; aspect-ratio: 1; top: 37%; right: 30%; animation-duration: 1.1s; animation-delay: .45s; }
+@keyframes ludo-stun-flash {
+  0%, 100% { opacity: 0; } 8% { opacity: .55; } 12% { opacity: .1; }
+  20% { opacity: .7; } 26% { opacity: .15; } 34% { opacity: .5; }
+  40% { opacity: 0; } 55% { opacity: .6; } 60% { opacity: .1; } 70% { opacity: 0; }
+}
+@keyframes ludo-stun-bolt-flicker {
+  0%, 100% { opacity: 0; } 10% { opacity: 1; } 18% { opacity: .2; }
+  26% { opacity: 1; } 34% { opacity: 0; } 60% { opacity: 1; } 68% { opacity: 0; }
+}
+/* Pawn tremble: the wrap is centred with translate(-50%,-50%), so the
+   shake keeps the centring in every keyframe. */
+.ludo-token-wrap.stun-shake { animation: ludo-stun-shake .12s linear infinite; }
+@keyframes ludo-stun-shake {
+  0%, 100% { transform: translate(-50%, -50%); } 20% { transform: translate(calc(-50% - 2px), calc(-50% + 1px)); }
+  40% { transform: translate(calc(-50% + 2px), calc(-50% - 1px)); } 60% { transform: translate(calc(-50% - 1px), calc(-50% - 2px)); }
+  80% { transform: translate(calc(-50% + 1px), calc(-50% + 2px)); }
+}
+.ludo-base-name.stun-shake { animation: ludo-stun-shake-slot .12s linear infinite; }
+@keyframes ludo-stun-shake-slot {
+  0%, 100% { transform: translate(0, 0); } 20% { transform: translate(-2px, 1px); }
+  40% { transform: translate(2px, -1px); } 60% { transform: translate(-1px, -2px); }
+  80% { transform: translate(1px, 2px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ludo-stun-flash, .ludo-stun-bolt, .ludo-token-wrap.stun-shake, .ludo-base-name.stun-shake { animation: none; }
+  .ludo-quake-grid.quake-on .ludo-quake-cell, .ludo-quake-ring.go, .ludo-board.quake-on { animation: none; }
+  .ludo-burning-overlay .flame, .ludo-burning-overlay .ember, .ludo-chill-overlay .flake, .ludo-chill-overlay, .ludo-token-wrap.chill-shiver { animation: none; }
+}
+/* Board quake (Sensei 2026-11-11, versi konsep): blocks spread apart
+   from the epicentre — the landed block, the victim pawn, or a victim
+   yard for AOE. A 15x15 cell layer over the board; each cell jumps
+   away from the epicentre (near = far, far = small, wave-delayed),
+   a ring expands from the epicentre, the board itself trembles. */
+.ludo-quake-grid { position: absolute; inset: 0; display: grid;
+  grid-template-columns: repeat(15, 1fr); grid-template-rows: repeat(15, 1fr);
+  z-index: 5; pointer-events: none; }
+.ludo-quake-cell { background: rgba(255,255,255,.05);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.16); }
+.ludo-quake-grid.quake-on .ludo-quake-cell { animation: ludo-quake-cell .8s ease-out;
+  background: rgba(255,255,255,.10); box-shadow: inset 0 0 0 1px rgba(255,255,255,.38); }
+@keyframes ludo-quake-cell {
+  0% { transform: translate(0, 0); }
+  35% { transform: translate(var(--dx, 0px), var(--dy, 0px)); }
+  100% { transform: translate(0, 0); }
+}
+.ludo-quake-ring { position: absolute; width: 60px; height: 60px; border-radius: 50%;
+  border: 3px solid rgba(255,90,90,.9); z-index: 6; pointer-events: none;
+  transform: translate(-50%,-50%) scale(.2); opacity: 0; }
+.ludo-quake-ring.go { animation: ludo-quake-ring .8s ease-out; }
+@keyframes ludo-quake-ring {
+  0% { transform: translate(-50%,-50%) scale(.2); opacity: .9; }
+  100% { transform: translate(-50%,-50%) scale(6); opacity: 0; }
+}
+.ludo-board.quake-on { animation: ludo-quake-board .9s linear; }
+@keyframes ludo-quake-board {
+  0%, 100% { transform: translate(0,0); } 20% { transform: translate(-2px, 2px); }
+  40% { transform: translate(2px, -2px); } 60% { transform: translate(-2px, -1px); }
+  80% { transform: translate(2px, 1px); }
+}
+/* Poison target picker (below the status line). */
+.ludo-attack-picker { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; margin: 8px 0; }
+.ludo-attack-picker.hidden { display: none; }
+.ludo-attack-label { font-weight: 800; font-size: 14px; }
+.ludo-poison-btn { border: none; border-radius: 999px; padding: 8px 14px; font-family: Nunito, sans-serif; font-weight: 800; font-size: 14px; color: #fff; cursor: pointer; }
+.ludo-poison-btn.poison-red { background: #ff4d6e; }
+.ludo-poison-btn.poison-green { background: #2ed98f; color: #0f172a; }
+.ludo-poison-btn.poison-yellow { background: #ffb81e; color: #0f172a; }
+.ludo-poison-btn.poison-blue { background: #3aa0ff; }
+/* Ludo cards (Sensei 2026-11-10, staging only): Kartu panel, deck,
+   modals, shield bubble, shuffle + DRAW animations. Dark panel
+   (#23232e) + white cards, per the v5 mockup. */
+.ludo-info-card { background: #23232e; color: #f2f2f5; }
+.ludo-info-card .card-title { color: #f2f2f5; }
+.ludo-card-row { display: flex; align-items: flex-start; gap: 8px; }
+.ludo-card-slot { width: 44px; height: 62px; flex: 0 0 auto; padding: 0; border: none; border-radius: 9px; overflow: hidden; background: transparent; cursor: pointer; }
+.ludo-card-slot img { display: block; width: 44px; height: 62px; }
+.ludo-card-slot.empty { border: 2px dashed #44445a; cursor: default; }
+.ludo-card-divider { width: 1px; height: 62px; background: #33333f; margin: 0 4px; flex: 0 0 auto; }
+.ludo-deck-wrap { flex: 0 0 auto; }
+.ludo-deck { position: relative; width: 44px; height: 62px; padding: 0; border: none; background: transparent; cursor: pointer; }
+.ludo-deck:disabled { cursor: default; }
+.ludo-deck-under { position: absolute; inset: 0; border-radius: 9px; background: #4c1d95; border: 2px solid rgba(255,255,255,.5); transform: translate(3px, 4px); }
+.ludo-deck-face { position: absolute; inset: 0; border-radius: 9px; background: linear-gradient(135deg, #8b5cf6, #5b21b6); border: 2px solid rgba(255,255,255,.9); display: flex; align-items: center; justify-content: center; font-size: 22px; }
+.ludo-draw-badge { position: absolute; left: 50%; top: -11px; transform: translateX(-50%); background: #ff2e93; color: #fff; font-size: 9px; font-weight: 900; letter-spacing: 1px; padding: 2px 7px; border-radius: 999px; white-space: nowrap; animation: ludo-draw-pulse 1s infinite; }
+.ludo-deck.ready { animation: ludo-draw-pulse 1s infinite; }
+@keyframes ludo-draw-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+.ludo-deck.shuffling { animation: ludo-deck-shake .45s ease-in-out 2; }
+@keyframes ludo-deck-shake { 0%, 100% { transform: translateX(0) rotate(0); } 25% { transform: translateX(-4px) rotate(-6deg); } 75% { transform: translateX(4px) rotate(6deg); } }
+.ludo-deck-label { font-size: 9px; font-weight: 900; letter-spacing: 2px; color: #a1a1b0; text-align: center; margin-top: 4px; }
+.ludo-card-hint { font-size: 12px; color: #a1a1b0; line-height: 1.5; margin-left: 6px; }
+/* Purple draw-block ring on the board (positioned from LUDO_PATH). */
+.ludo-draw-ring { position: absolute; width: 6.67%; aspect-ratio: 1; transform: translate(-50%, -50%); border-radius: 8px; border: 3px solid #a78bfa; box-shadow: 0 0 0 3px rgba(124,58,237,.4), 0 0 16px rgba(124,58,237,.9); z-index: 5; pointer-events: none; }
+/* Relocated info line under the status text (mode + playtime + effects). */
+.ludo-effects { text-align: center; margin: 2px 0 8px; font-size: 13px; line-height: 1.6; }
+.ludo-effect-badge { white-space: nowrap; }
+/* Hand count on the yard name chip (count only, never faces). */
+.ludo-hand-count { white-space: nowrap; }
+/* Shield bubble on the pawn wrap: transparent circle + counter badge. */
+.ludo-shield-bubble { position: absolute; inset: -12%; z-index: 2; pointer-events: none; border-radius: 50%; border: 3px solid rgba(6,182,212,.95); box-shadow: 0 0 0 3px rgba(6,182,212,.25), 0 0 14px rgba(6,182,212,.8); }
+.ludo-shield-count { position: absolute; right: -6px; top: -6px; width: 14px; height: 14px; border-radius: 50%; background: #06b6d4; color: #fff; font-size: 10px; font-weight: 900; line-height: 14px; text-align: center; border: 2px solid #fff; }
+/* Card modal overlay (dedicated — the global #modal is retired by
+   every game_state, so card prompts live here instead). */
+.ludo-card-modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.ludo-card-modal-box { background: #23232e; color: #f2f2f5; border-radius: 20px; padding: 20px 18px; width: 320px; max-width: 92vw; max-height: 92vh; overflow-y: auto; text-align: center; box-shadow: 0 16px 40px rgba(0,0,0,.6); }
+.ludo-card-modal-box .btn { display: block; width: 100%; margin-top: 8px; min-height: 44px; }
+.ludo-card-priv { font-size: 12px; color: #a78bfa; font-weight: 800; margin-bottom: 8px; }
+.ludo-reveal-img { width: 200px; height: 280px; filter: drop-shadow(0 6px 14px rgba(0,0,0,.5)); }
+.ludo-card-title { font-size: 18px; margin: 6px 0 4px; }
+.ludo-card-text { font-size: 13.5px; color: #a1a1b0; line-height: 1.55; margin: 0 0 12px; }
+.ludo-card-text strong { color: #f2f2f5; }
+.ludo-card-text.small { font-size: 12px; margin: 8px 0 0; }
+.btn.ludo-use { background: #f97316; color: #fff; }
+.btn.ludo-save { background: #22c55e; color: #fff; }
+.btn.ludo-gold { background: #f59e0b; color: #fff; }
+.ludo-countbar { height: 6px; background: #33333f; border-radius: 999px; overflow: hidden; margin: 4px 0 10px; }
+.ludo-countbar i { display: block; height: 100%; background: #f97316; animation: ludo-countdown 7s linear forwards; }
+@keyframes ludo-countdown { from { width: 100%; } to { width: 0%; } }
+.ludo-duel { display: flex; gap: 10px; justify-content: center; margin-bottom: 2px; }
+.ludo-pick { text-align: center; flex: 1; min-width: 0; }
+.ludo-pick-img { width: 145px; height: 203px; max-width: 100%; border-radius: 12px; }
+.ludo-pick .btn { font-size: 12.5px; padding: 9px 6px; }
+.ludo-disc-row { display: flex; gap: 10px; justify-content: center; margin: 6px 0 4px; }
+.ludo-disc { position: relative; padding: 0; border: none; border-radius: 11px; background: transparent; cursor: pointer; min-width: 56px; min-height: 79px; }
+.ludo-disc-img { display: block; width: 56px; height: 79px; border-radius: 11px; }
+.ludo-disc .baru { position: absolute; left: 50%; top: -9px; transform: translateX(-50%); background: #22c55e; color: #fff; font-size: 9px; font-weight: 900; padding: 2px 7px; border-radius: 999px; z-index: 2; }
+
+/* ============ LOGIN GATE "PRESS START" (login wajib Opsi A, Sensei 2026-11-19) ============ */
+/* The gate is a game title screen, not a login form (design ACC
+   19 Nov 2026; spec: mabar-login-gate-design-spec.md). It owns its
+   own Minimalista tokens under #screen-login-gate — the app's
+   global tokens (system-ui, --color-bg #f4f1fd) are different, so
+   nothing here leaks in or out. While the gate is up, body.gate-mode
+   hides the shell header + tab bar and paints the paper background
+   (even in dark mode — the gate is its own world). */
+/* stylelint-disable-next-line */
+body.gate-mode, body.dark.gate-mode { background: #faf7f2; }
+body.gate-mode #app-header, body.gate-mode #tabbar { display: none !important; }
+#screen-login-gate {
+  --gate-paper: #faf7f2; --gate-card: #ffffff; --gate-ink: #2b2b33;
+  --gate-soft: #64646f; --gate-faint: #a8a8b3; --gate-line: #e8e2d8;
+  --gate-purple: #7a68d6; --gate-purple-deep: #6553c2; --gate-pink: #ff2e93;
+  --gate-catur: #9b59b6; --gate-uno: #c43c2a; --gate-ludo: #9cbf46;
+  --gate-truth: #4177b5; --gate-yellow: #f3d149;
+  --gate-shadow: 0 4px 14px rgba(43, 43, 51, .10);
+  --gate-shadow-lg: 0 10px 28px rgba(43, 43, 51, .13);
+  position: relative; overflow: hidden;
+  background: var(--gate-paper); color: var(--gate-ink);
+  font-family: "Nunito", system-ui, sans-serif;
+  min-height: calc(100dvh - 24px);
+  border-radius: 18px;
+}
+#screen-login-gate button { font-family: inherit; cursor: pointer; border: none; background: none; color: inherit; }
+#screen-login-gate button:focus-visible { outline: 3px solid var(--gate-purple); outline-offset: 2px; border-radius: 8px; }
+
+/* Floating background pieces (edges only, low opacity on mobile so
+   they never cover the tagline). The Ludo die is clickable. */
+.gate-bg { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
+.gate-float {
+  position: absolute; width: 64px; height: 64px; border-radius: 18px;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: var(--gate-shadow); opacity: .6; pointer-events: auto;
+}
+.gate-float svg { width: 36px; height: 36px; }
+.gate-fp-catur { background: var(--gate-catur); top: 6%; left: 4%; animation: gateDrift1 11s ease-in-out infinite; }
+.gate-fp-uno { background: var(--gate-uno); top: 10%; right: 4%; animation: gateDrift2 13s ease-in-out infinite; }
+.gate-fp-ludo { background: var(--gate-ludo); bottom: 22%; left: 3%; animation: gateDrift3 12s ease-in-out infinite; cursor: pointer; }
+.gate-fp-truth { background: var(--gate-truth); bottom: 26%; right: 3%; animation: gateDrift2 14s ease-in-out infinite reverse; }
+@keyframes gateDrift1 { 0%, 100% { transform: translate(0, 0) rotate(-6deg); } 50% { transform: translate(10px, 16px) rotate(3deg); } }
+@keyframes gateDrift2 { 0%, 100% { transform: translate(0, 0) rotate(5deg); } 50% { transform: translate(-12px, 12px) rotate(-4deg); } }
+@keyframes gateDrift3 { 0%, 100% { transform: translate(0, 0) rotate(-3deg); } 50% { transform: translate(8px, -14px) rotate(6deg); } }
+
+.gate-wrap { position: relative; z-index: 1; padding: 20px 20px 12px; min-height: calc(100dvh - 24px); display: flex; flex-direction: column; }
+.gate-view { display: none; flex: 1; flex-direction: column; }
+.gate-view.active { display: flex; animation: gateViewIn .35s ease both; }
+@keyframes gateViewIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+/* Staggered entrance (transform/opacity only): logo -> tagline ->
+   mascot -> START -> daily card -> die. Replays each time
+   the login view becomes active (display toggle restarts it).
+   (2026-11-20: game chips removed — players mistook them for play
+   buttons; the cascade now has 8 steps, no hole.) */
+#gate-view-login.active > * { animation: gateRiseIn .45s ease both; }
+#gate-view-login.active > *:nth-child(1) { animation-delay: 0ms; }
+#gate-view-login.active > *:nth-child(2) { animation-delay: 40ms; }
+#gate-view-login.active > *:nth-child(3) { animation-delay: 80ms; }
+#gate-view-login.active > *:nth-child(4) { animation-delay: 160ms; }
+#gate-view-login.active > *:nth-child(5) { animation-delay: 200ms; }
+#gate-view-login.active > *:nth-child(6) { animation-delay: 240ms; }
+#gate-view-login.active > *:nth-child(7) { animation-delay: 320ms; }
+#gate-view-login.active > *:nth-child(8) { animation-delay: 400ms; }
+@keyframes gateRiseIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+
+/* Logo + tagline */
+.gate-logo-row { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 6px; }
+.gate-logo-row .logo-mark { width: 34px; height: 34px; }
+.gate-wordmark { font-weight: 900; font-size: 34px; letter-spacing: -.5px; line-height: 1; }
+.gate-wordmark em { font-style: normal; color: var(--gate-uno); }
+.gate-tagline { text-align: center; color: var(--gate-soft); font-weight: 800; font-size: 15.5px; margin: 10px 0 0; }
+
+/* Mascot: 112x112, locked by CSS — the img tag carries NO width /
+   height attributes (they fought the CSS and stretched it into a
+   vertical strip in the mockup). Tap to hop + cycle greetings. */
+.gate-mascot-row { display: flex; align-items: flex-end; gap: 12px; margin: 22px auto 0; max-width: 440px; width: 100%; }
+.gate-mascot-btn { flex: 0 0 auto; padding: 0; line-height: 0; }
+.gate-mascot-btn.hop .gate-mascot { animation: gateHop .5s cubic-bezier(.34, 1.8, .5, 1); }
+@keyframes gateHop { 0% { transform: scale(1, 1) translateY(0); } 30% { transform: scale(1.15, .8) translateY(2px); } 55% { transform: scale(.92, 1.12) translateY(-10px); } 75% { transform: scale(1.04, .97) translateY(0); } 100% { transform: scale(1, 1) translateY(0); } }
+.gate-mascot { width: 112px; height: 112px; aspect-ratio: 1 / 1; object-fit: contain; display: block; animation: gateBob 3.2s ease-in-out infinite; }
+@keyframes gateBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+.gate-bubble {
+  position: relative; background: var(--gate-card); border: 2px solid var(--gate-line); border-radius: 18px;
+  padding: 12px 14px; font-weight: 800; font-size: 14.5px; line-height: 1.45; box-shadow: var(--gate-shadow); flex: 1;
+}
+.gate-bubble::before { content: ""; position: absolute; left: -9px; bottom: 22px; width: 14px; height: 14px; background: var(--gate-card); border-left: 2px solid var(--gate-line); border-bottom: 2px solid var(--gate-line); transform: rotate(45deg); }
+.gate-bubble .pink { color: var(--gate-pink); }
+
+/* START button: the only action. Idle animation is a box-shadow
+   pulse ONLY — a scale breathing animation made automated probes
+   time out (the button box never stabilised). */
+.gate-start-btn {
+  margin: 24px auto 0; width: 100%; max-width: 440px; min-height: 60px; border-radius: 999px;
+  background: var(--gate-ink); color: #fff; display: flex; align-items: center; justify-content: center; gap: 12px;
+  font-weight: 900; font-size: 18px; box-shadow: var(--gate-shadow-lg);
+  animation: gateBreatheShadow 2.8s ease-in-out infinite; transition: transform .12s ease;
+}
+.gate-start-btn:active { transform: scale(.96); animation: none; }
+@keyframes gateBreatheShadow { 0%, 100% { box-shadow: 0 10px 28px rgba(43, 43, 51, .13); } 50% { box-shadow: 0 14px 36px rgba(43, 43, 51, .22); } }
+.gate-g-badge { background: #fff; border-radius: 50%; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+.gate-g-badge svg { width: 20px; height: 20px; }
+.gate-press-hint { text-align: center; color: var(--gate-faint); font-weight: 800; font-size: 12.5px; margin: 10px 0 0; letter-spacing: .4px; }
+
+/* Daily-reward teaser: the real weekday daily (+200 Coin) */
+.gate-daily {
+  display: flex; align-items: center; gap: 10px; margin: 20px auto 0; max-width: 440px; width: 100%;
+  /* 2026-11-20: margin 16->20px — the game chips above were removed,
+     this keeps the hint-to-card rhythm. */
+  background: var(--gate-card); border: 2px solid var(--gate-line); border-radius: 14px;
+  padding: 10px 14px; box-shadow: var(--gate-shadow);
+}
+.gate-daily svg { width: 30px; height: 30px; flex: 0 0 auto; }
+.gate-daily b { display: block; font-weight: 900; font-size: 14px; }
+.gate-daily span { display: block; color: var(--gate-soft); font-weight: 800; font-size: 12.5px; }
+
+/* Die toy */
+.gate-die-toy { margin: 22px auto 0; text-align: center; }
+.gate-die-btn {
+  width: 62px; height: 62px; background: var(--gate-card); border: 3px solid var(--gate-ink); border-radius: 16px;
+  display: inline-grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr);
+  padding: 9px; gap: 2px; box-shadow: var(--gate-shadow);
+}
+.gate-die-btn .pip, .gate-big-die .pip { border-radius: 50%; background: transparent; align-self: center; justify-self: center; }
+.gate-die-btn .pip { width: 11px; height: 11px; }
+.gate-die-btn .pip.on, .gate-big-die .pip.on { background: var(--gate-ink); }
+.gate-die-btn.rolling { animation: gateTumble .6s ease; }
+@keyframes gateTumble { 0% { transform: rotate(0) scale(1); } 25% { transform: rotate(-24deg) scale(1.12); } 50% { transform: rotate(18deg) scale(.92); } 75% { transform: rotate(-10deg) scale(1.06); } 100% { transform: rotate(0) scale(1); } }
+.gate-die-label { font-size: 12.5px; font-weight: 800; color: var(--gate-soft); margin-top: 7px; }
+.gate-die-label b { color: var(--gate-ink); }
+.gate-privacy { margin: auto auto 0; padding-top: 20px; text-align: center; color: var(--gate-faint); font-weight: 700; font-size: 12.5px; line-height: 1.55; max-width: 400px; }
+
+/* Loading / connecting center stages */
+.gate-center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px 0; }
+.gate-big-die { width: 84px; height: 84px; background: var(--gate-card); border: 4px solid var(--gate-ink); border-radius: 20px; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); padding: 13px; gap: 3px; box-shadow: var(--gate-shadow-lg); animation: gateTumble 1s ease infinite; }
+.gate-big-die .pip { width: 15px; height: 15px; }
+.gate-stage-title { font-weight: 900; font-size: 24px; margin: 22px 0 4px; }
+.gate-stage-sub { color: var(--gate-soft); font-weight: 800; font-size: 14.5px; margin: 0; }
+.gate-shuffle { position: relative; width: 120px; height: 86px; }
+.gate-scard { position: absolute; width: 52px; height: 72px; border-radius: 10px; border: 3px solid #fff; box-shadow: var(--gate-shadow-lg); left: 34px; top: 6px; }
+.gate-s1 { background: var(--gate-uno); animation: gateShuf1 .9s ease-in-out infinite; }
+.gate-s2 { background: var(--gate-purple); animation: gateShuf2 .9s ease-in-out infinite; }
+.gate-s3 { background: var(--gate-ludo); animation: gateShuf1 .9s ease-in-out infinite reverse; }
+@keyframes gateShuf1 { 0%, 100% { transform: translateX(-26px) rotate(-10deg); } 50% { transform: translateX(26px) rotate(10deg); } }
+@keyframes gateShuf2 { 0%, 100% { transform: translateX(26px) rotate(8deg); } 50% { transform: translateX(-26px) rotate(-8deg); } }
+.gate-connect-btn { margin-top: 26px; width: 100%; max-width: 440px; min-height: 60px; border-radius: 999px; background: var(--gate-soft); color: #fff; font-weight: 900; font-size: 18px; display: flex; align-items: center; justify-content: center; gap: 10px; }
+.gate-dots::after { content: ""; animation: gateDots 1.2s steps(4) infinite; }
+@keyframes gateDots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+
+/* Error card */
+.gate-error-card { background: var(--gate-card); border: 2px solid var(--gate-line); border-radius: 18px; box-shadow: var(--gate-shadow-lg); padding: 26px 22px; text-align: center; max-width: 440px; margin: auto; width: 100%; }
+.gate-error-icon { width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 50%; background: #fdeef5; display: flex; align-items: center; justify-content: center; }
+.gate-error-card h2 { font-weight: 900; font-size: 21px; margin: 0 0 6px; }
+.gate-error-card p { color: var(--gate-soft); font-weight: 800; font-size: 14px; margin: 0 0 20px; line-height: 1.5; }
+.gate-retry-btn { width: 100%; min-height: 54px; border-radius: 999px; background: var(--gate-pink); color: #fff; font-weight: 900; font-size: 16.5px; box-shadow: var(--gate-shadow); transition: transform .12s ease; }
+.gate-retry-btn:active { transform: scale(.96); }
+
+@media (max-width: 480px) {
+  .gate-float { width: 44px; height: 44px; border-radius: 12px; opacity: .38; }
+  .gate-float svg { width: 25px; height: 25px; }
+  .gate-fp-catur { top: 1.5%; left: 2%; }
+  .gate-fp-uno { top: 1.5%; right: 2%; }
+  .gate-fp-ludo { bottom: 19%; left: 1.5%; }
+  .gate-fp-truth { bottom: 23%; right: 1.5%; }
+  .gate-wrap { padding-top: 34px; }
+}
+/* Compact heights: one screen, no scroll at 375x667 */
+@media (max-height: 720px) {
+  .gate-wrap { padding-top: 12px; }
+  .gate-mascot-row { margin-top: 14px; }
+  .gate-mascot { width: 88px; height: 88px; }
+  .gate-start-btn { margin-top: 16px; }
+  .gate-die-toy { margin-top: 14px; }
+  .gate-privacy { padding-top: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gate-float, .gate-mascot, .gate-start-btn, .gate-big-die, .gate-scard, #gate-view-login.active > * { animation: none !important; }
+  .gate-view.active { animation: none !important; }
+  #screen-login-gate * { transition: none !important; }
+}
+
+/* ---------- Home interaktif (Sensei 2026-11-19) ----------
+   Grid max 4 kartu (UNO, Ludo, Catur, See more) + strip status +
+   klaim harian + Arona mengambang. Semua warna lewat var() theme.css
+   supaya dark mode (body.dark) bekerja otomatis — tanpa warna
+   hardcode di elemen baru. Animasi transform/opacity saja. */
+
+/* Compact home shell: the collapsed home must fit one mobile screen
+   (375x667) without scrolling — hero + strip + daily + 2 card rows.
+   Only the main grid is compacted: the extra grid keeps full height
+   so its bottom "Dalam Pengembangan" badges never overlap the pill. */
+#screen-landing .home-hero { padding: 10px 0 8px; }
+#screen-landing .landing-note { margin-top: 8px; }
+@media (max-width: 1023px) {
+  #home-grid-main .game-card { min-height: 152px; padding: 12px 8px 10px; }
+  #home-grid-main .gicon { width: 46px; height: 46px; margin-bottom: 4px; }
+  #screen-landing .game-grid { gap: 10px; margin-bottom: 10px; }
+}
+#btn-hide-more { display: block; margin: 0 auto 10px; }
+
+/* Entrance cascade: animations restart each time home is shown
+   (display:none -> block), so cards cascade in on every visit.
+   Fill mode is `backwards` (not `both`): after the entrance ends no
+   keyframe keeps applying, so :hover transforms keep working. */
+#screen-landing .game-card { animation: homeCardIn .35s cubic-bezier(.22, 1, .36, 1) backwards; }
+#screen-landing .game-card:nth-child(2) { animation-delay: .06s; }
+#screen-landing .game-card:nth-child(3) { animation-delay: .12s; }
+#screen-landing .game-card:nth-child(4) { animation-delay: .18s; }
+#screen-landing .game-card:nth-child(5) { animation-delay: .24s; }
+@keyframes homeCardIn { from { opacity: 0; transform: translateY(10px) scale(.97); } to { opacity: 1; transform: none; } }
+
+/* Hover lift + slight tilt (pointing devices only). */
+@media (hover: hover) {
+  #screen-landing .game-card:hover { transform: translateY(-4px) rotate(-1deg); box-shadow: 0 16px 30px rgba(84, 64, 160, .28); }
+}
+
+/* Idle micro-animations, one per game icon. */
+#pick-chess .gicon { animation: homeNod 3.4s ease-in-out infinite; }
+#pick-uno .gicon { animation: homeFan 4s ease-in-out infinite; }
+#pick-ludo .gicon { animation: homeSpin 5s ease-in-out infinite; }
+#pick-truth .gicon { animation: homeWobble 3.8s ease-in-out infinite; }
+@keyframes homeNod { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(-6deg) translateY(1px); } }
+@keyframes homeFan { 0%, 100% { transform: rotate(0deg) scale(1); } 50% { transform: rotate(3deg) scale(1.05); } }
+@keyframes homeSpin { 0%, 60% { transform: rotate(0deg); } 85% { transform: rotate(180deg); } 100% { transform: rotate(360deg); } }
+@keyframes homeWobble { 0%, 100% { transform: rotate(0deg); } 25% { transform: rotate(-5deg); } 75% { transform: rotate(5deg); } }
+
+/* Under-construction card tap: gentle shake (Arona says "Segera hadir~!").
+   ID-scoped so it beats the entrance animation while that still runs. */
+#screen-landing .game-card.uc-shake { animation: homeShake .4s ease; }
+@keyframes homeShake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-4px) rotate(-1deg); } 75% { transform: translateX(4px) rotate(1deg); } }
+
+/* Player status strip + daily claim card. */
+.home-status, .home-daily {
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: var(--r-lg); box-shadow: var(--shadow);
+  margin: 0 auto 10px; max-width: 1000px;
+}
+.home-status { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+.home-avatar {
+  flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%;
+  border: 2px solid var(--line); padding: 0; overflow: hidden; cursor: pointer;
+  background: var(--paper); font-family: inherit; font-weight: 900; font-size: 18px;
+  color: var(--ink); display: flex; align-items: center; justify-content: center;
+}
+.home-avatar-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.home-avatar .avatar-emoji { font-size: 22px; }
+.home-status-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.home-status-top { display: flex; align-items: baseline; gap: 8px; }
+.home-name { font-weight: 900; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home-level { font-size: 11px; font-weight: 900; color: #fff; background: var(--m-purple); padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.home-xp-wrap { height: 8px; background: var(--paper); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.home-xp-bar { height: 100%; background: var(--m-purple); border-radius: 999px; transition: width .4s ease; }
+.home-xp-text { font-size: 10.5px; font-weight: 700; color: var(--ink-faint); }
+.home-status-coins { flex: 0 0 auto; display: flex; flex-direction: column; gap: 3px; align-items: flex-end; }
+.home-stat { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 800; white-space: nowrap; }
+.home-stat strong { font-size: 14px; }
+.home-ic { width: 18px; height: 18px; flex: 0 0 auto; }
+.home-ic-coin { color: var(--m-yellow); }
+.home-ic-flame { color: var(--m-orange); }
+.home-ic-gift { color: var(--m-pink); }
+.coin-pop { display: inline-block; animation: coinPop .5s ease; }
+@keyframes coinPop { 0% { transform: scale(1); } 40% { transform: scale(1.35); } 100% { transform: scale(1); } }
+.home-daily { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; }
+.home-daily-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 900; font-size: 13.5px; }
+
+/* Floating Arona shopkeeper cluster (Sensei 2026-12-17): Arona keeps
+   the shop — the Toko pill is attached directly below her like a
+   shop sign, one fixed cluster above the mobile tab bar (84px + gap),
+   bottom-right on desktop where the tab bar is a top nav. Arona's
+   row layers UNDER the pill (z 1 < 2) so her bob/hop never covers
+   the shop icon/label. Cluster z-index 55 stays under modal/toast. */
+.home-arona { position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: calc(96px + env(safe-area-inset-bottom)); z-index: 55; display: flex; flex-direction: column; align-items: flex-end; }
+.home-arona-row { position: relative; z-index: 1; display: flex; align-items: flex-end; }
+.home-arona-btn { background: none; border: none; padding: 0; cursor: pointer; line-height: 0; flex: 0 0 auto; }
+.home-arona-img { width: 64px; height: 64px; aspect-ratio: 1 / 1; object-fit: contain; display: block; animation: homeAronaBob 3.2s ease-in-out infinite; }
+.home-arona-btn.hop .home-arona-img { animation: homeAronaHop .5s cubic-bezier(.34, 1.8, .5, 1); }
+@keyframes homeAronaBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+@keyframes homeAronaHop { 0% { transform: scale(1, 1) translateY(0); } 30% { transform: scale(1.15, .8) translateY(2px); } 55% { transform: scale(.92, 1.12) translateY(-10px); } 75% { transform: scale(1.04, .97) translateY(0); } 100% { transform: scale(1, 1) translateY(0); } }
+.home-arona-bubble {
+  background: var(--card); border: 2px solid var(--line); border-radius: 14px;
+  padding: 8px 11px; font-weight: 800; font-size: 12.5px; line-height: 1.4;
+  color: var(--ink); box-shadow: var(--shadow); max-width: 190px;
+  margin: 0 8px 14px 0; position: relative;
+  /* Shopkeeper dialog never blocks touches; lines fade-swap. */
+  pointer-events: none; transition: opacity .18s ease;
+}
+.home-arona-bubble.fading { opacity: 0; }
+.home-arona-bubble::after {
+  content: ""; position: absolute; right: -8px; bottom: 16px; width: 12px; height: 12px;
+  background: var(--card); border-top: 2px solid var(--line); border-right: 2px solid var(--line);
+  transform: rotate(45deg);
+}
+@media (min-width: 1024px) {
+  .home-arona { right: 28px; bottom: 28px; }
+  .home-arona-img { width: 88px; height: 88px; }
+}
+
+/* Shop sign pill under Arona (Sensei 2026-12-17): fixed size (the
+   label never resizes it), tucked 10px under her feet so the two
+   read as one cluster. Pale Arona blue + white, deep-blue ink —
+   readable on dark and light alike. */
+.shop-fab {
+  position: relative; z-index: 2; margin-top: -10px;
+  width: 92px; height: 52px; border-radius: 999px;
+  border: 2px solid var(--arona-blue); background: var(--arona-soft); color: var(--arona-ink);
+  box-shadow: var(--shadow-big); cursor: pointer; font-family: inherit;
+  font-size: 15px; font-weight: 900; letter-spacing: .02em;
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  animation: shopFabIn .35s ease-out both;
+  transition: transform .12s ease;
+}
+.shop-fab-ic { width: 24px; height: 24px; flex: 0 0 auto; }
+.shop-fab:active { transform: scale(.96); }
+.shop-fab:focus-visible { outline: 3px solid var(--arona-blue); outline-offset: 2px; }
+@keyframes shopFabIn { from { opacity: 0; transform: translateX(14px); } }
+@media (min-width: 1024px) {
+  .shop-fab { width: 100px; height: 56px; font-size: 16px; margin-top: -12px; }
+}
+
+/* Short screens: drop the footnote, tighten the hero. */
+@media (max-height: 700px) {
+  #screen-landing .landing-note { display: none; }
+  #screen-landing .home-hero { padding: 6px 0 4px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #screen-landing .game-card, #screen-landing .gicon, .home-arona-img, .coin-pop, .shop-fab { animation: none !important; }
+  .home-arona-bubble { transition: none; }
+  #screen-landing .game-card { transition: none; }
+  .home-xp-bar { transition: none; }
+}
+
+/* ================= Lobby interaktif (Sensei 2026-11-19) ================= */
+/* One theme for the Chess/UNO/Ludo lobby: game menu + in-room lobby.
+   All colors via theme vars so body.dark works automatically. No
+   gradients, no glow, no glassmorphism. Entrance stagger applies ONLY
+   to static cards — the room list and the player grid re-render on
+   every server snapshot, so animating them would replay on every
+   Ready tap. Animations are transform/opacity only. */
+
+.visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* ---- game menu header: icon chip in the game's color ---- */
+.gm-icon-chip { width: 44px; height: 44px; min-width: 44px; border-radius: 14px; display: flex; align-items: center; justify-content: center; background: var(--m-purple); box-shadow: var(--shadow); }
+.gm-icon-chip .gm-ic { display: flex; }
+.gm-icon-chip svg { width: 30px; height: 30px; }
+#screen-gamemenu[data-game="uno"] .gm-icon-chip { background: var(--m-red); }
+#screen-gamemenu[data-game="ludo"] .gm-icon-chip { background: var(--m-green); }
+#screen-gamemenu[data-game="chess"] .gm-icon-chip { background: var(--m-purple); }
+#screen-gamemenu[data-game="truth"] .gm-icon-chip { background: var(--m-blue); }
+
+/* ---- entrance stagger for the static menu cards ---- */
+@keyframes gmRise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+#screen-gamemenu:not(.hidden) .gm-card { animation: gmRise .3s ease backwards; }
+#screen-gamemenu:not(.hidden) #bot-card,
+#screen-gamemenu:not(.hidden) #ai-card,
+#screen-gamemenu:not(.hidden) #ludo-card { animation-delay: 60ms; }
+#screen-gamemenu:not(.hidden) #room-card { animation-delay: 120ms; }
+
+/* ---- bot size stepper (UNO) ---- */
+.stepper { display: flex; align-items: center; gap: 4px; background: var(--color-bg); border-radius: 999px; padding: 4px; }
+.stepper-btn { width: 40px; height: 40px; min-width: 40px; border: none; border-radius: 50%; background: var(--card); color: var(--ink); font-size: 20px; font-weight: 900; cursor: pointer; box-shadow: var(--shadow); font-family: inherit; line-height: 1; }
+.stepper-btn:active { transform: scale(.9); }
+.stepper-btn:disabled { opacity: .35; cursor: not-allowed; }
+.stepper-value { min-width: 76px; text-align: center; font-weight: 800; font-size: 14px; color: var(--ink); }
+
+/* ---- room cards: color bar + occupancy dots ---- */
+.room-item { border-left: 4px solid var(--line); transition: transform .15s ease, box-shadow .15s ease; }
+.room-item:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
+.room-item:active { transform: scale(.98); }
+.room-item.room-red { border-left-color: var(--m-red); }
+.room-item.room-blue { border-left-color: var(--m-blue); }
+.room-item.room-green { border-left-color: var(--m-green); }
+.room-item.room-yellow { border-left-color: var(--m-yellow); }
+.room-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.room-dots { display: flex; gap: 4px; }
+.occ-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.occ-dot.filled { background: var(--ink); }
+.room-item.room-red .occ-dot.filled { background: var(--m-red); }
+.room-item.room-blue .occ-dot.filled { background: var(--m-blue); }
+.room-item.room-green .occ-dot.filled { background: var(--m-green); }
+.room-item.room-yellow .occ-dot.filled { background: var(--m-yellow); }
+
+/* ---- lobby screen: room for the fixed action bar (~84px measured
+   on a phone) + a guard so the lobby can never scroll sideways ---- */
+#screen-lobby { padding-bottom: 120px; overflow-x: hidden; }
+
+/* ---- lobby header: accent bar in the game's color ---- */
+.lobby-card h2 { border-left: 5px solid var(--line); padding-left: 10px; }
+#screen-lobby[data-game="uno"] .lobby-card h2 { border-left-color: var(--m-red); }
+#screen-lobby[data-game="ludo"] .lobby-card h2 { border-left-color: var(--m-green); }
+#screen-lobby[data-game="chess"] .lobby-card h2 { border-left-color: var(--m-purple); }
+#screen-lobby[data-game="truth"] .lobby-card h2 { border-left-color: var(--m-blue); }
+
+/* ---- leader settings as soft cards ---- */
+.lobby-card .extreme-row, .lobby-card .ludo-color-row, .lobby-card .truth-rules { background: var(--color-bg); border-radius: var(--r-md); padding: 10px 12px; }
+/* Lobby settings rows: full-width label left / control right, so a
+   long label (e.g. "Isi kursi kosong dengan bot") never wraps its
+   checkbox onto a second line. The menu keeps the inline chip. */
+.lobby-card .extreme-toggle { display: flex; justify-content: space-between; gap: 8px; }
+.lobby-card .extreme-toggle input, .lobby-card .extreme-toggle select { flex-shrink: 0; }
+/* The global `input { width: 100% }` rule also hits the checkbox: as
+   a flex item with flex-shrink: 0 it demanded 100% of the row and
+   crushed the label text to its min-content (~55px, one word per
+   line) — the v109 row fix failed for exactly this reason (Sensei
+   2026-11-19). A checkbox is intrinsically sized: auto width. */
+.lobby-card .extreme-toggle input[type="checkbox"] { width: auto; flex: 0 0 auto; margin: 0; }
+
+/* ---- countdown: big + pulsing ---- */
+.lobby-countdown { font-size: 22px; font-weight: 900; }
+#lobby-countdown-n { font-size: 30px; }
+#lobby-countdown:not(.hidden) { animation: lobbyCountdownPulse 1s ease-in-out infinite; }
+@keyframes lobbyCountdownPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+
+/* ---- Ready ring: grey while waiting, green when ready (the green
+   rule itself lives in the lobby grid block above — this only adds
+   the waiting ring + the fill transition). ---- */
+#lobby-players .avatar-wrap { box-shadow: 0 0 0 2px var(--line); transition: box-shadow .25s ease; }
+
+/* ---- leader crown (inline SVG inside .lobby-star) ---- */
+.lobby-star svg { width: 16px; height: 16px; display: block; }
+
+/* ---- empty seats: slow pulse ---- */
+#lobby-players .lobby-empty-circle { animation: lobbyEmptyPulse 2.4s ease-in-out infinite; }
+@keyframes lobbyEmptyPulse { 0%, 100% { opacity: .65; } 50% { opacity: 1; } }
+
+/* ---- fixed action bar: Siap Main pinned to the bottom ---- */
+.lobby-action-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 55; background: var(--card); border-top: 1px solid var(--line); padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); box-shadow: 0 -4px 14px rgba(43, 43, 51, .10); }
+.lobby-action-inner { max-width: 560px; margin: 0 auto; display: flex; gap: 10px; align-items: center; }
+#lobby-action-bar #btn-ready { flex: 1; min-height: 52px; }
+
+/* ---- the chat FAB + panel ride above the action bar on lobby ---- */
+#screen-lobby .chat-fab { bottom: calc(88px + env(safe-area-inset-bottom)); }
+
+/* ---- lobby Arona companion: bottom-RIGHT, stacked above the chat
+   FAB (Sensei 2026-11-19). Bottom-left covered the left-aligned
+   "Undang Arona AI" button on phones — the lobby scrolls, so a fixed
+   companion on the button side always overlaps something. The right
+   edge is the floating-controls column (FAB + Arona); lobby buttons
+   are left-aligned or centred, so nothing tappable sits under her.
+   FAB top edge: 88px + ~56px = ~144px; Arona sits at 152px, 48px
+   tall on phones. DOM order is [button, bubble], so row-reverse puts
+   the bubble on her left. Same bob/hop as home-arona. ---- */
+.lobby-arona { position: fixed; right: 16px; bottom: calc(152px + env(safe-area-inset-bottom)); z-index: 55; display: flex; align-items: flex-end; flex-direction: row-reverse; }
+.lobby-arona-btn { background: none; border: none; padding: 0; cursor: pointer; line-height: 0; flex: 0 0 auto; }
+.lobby-arona-img { width: 48px; height: 48px; aspect-ratio: 1 / 1; object-fit: contain; display: block; animation: homeAronaBob 3.2s ease-in-out infinite; }
+.lobby-arona-btn.hop .lobby-arona-img { animation: homeAronaHop .5s cubic-bezier(.34, 1.8, .5, 1); }
+.lobby-arona-bubble {
+  background: var(--card); border: 2px solid var(--line); border-radius: 14px;
+  padding: 8px 11px; font-weight: 800; font-size: 12.5px; line-height: 1.4;
+  color: var(--ink); box-shadow: var(--shadow); max-width: 190px;
+  margin: 0 8px 14px 0; position: relative;
+}
+.lobby-arona-bubble::after {
+  content: ""; position: absolute; right: -8px; bottom: 16px; width: 12px; height: 12px;
+  background: var(--card); border-top: 2px solid var(--line); border-right: 2px solid var(--line);
+  transform: rotate(45deg);
+}
+
+@media (min-width: 1024px) {
+  .lobby-arona { right: 28px; bottom: calc(164px + env(safe-area-inset-bottom)); }
+  .lobby-arona-img { width: 64px; height: 64px; }
+  #screen-lobby .chat-panel { bottom: calc(88px + env(safe-area-inset-bottom)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #screen-gamemenu .gm-card, #lobby-players .lobby-empty-circle, #lobby-countdown, .lobby-arona-img { animation: none !important; }
+  #lobby-players .avatar-wrap { transition: none; }
+  .room-item { transition: none; }
+}
+
+/* ---- Voice chat (Sensei 2026-11-19, staging trial) ----
+   One voice channel per room, lobby through game end. Mic-on purple
+   is the app's primary (var(--color-primary)); the speaking green is
+   var(--ok), the same green as the lobby ready ring. All colors via
+   var() — dark mode follows the theme automatically. */
+
+/* Big mic button in the lobby action bar, next to Siap Main. The bar
+   already holds two buttons, so the mic button is compact: icon +
+   two-line label (the sub-line hides on very narrow phones). */
+.mic-btn {
+  flex: 0 0 auto; min-height: 52px; min-width: 104px;
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 6px 12px; border-radius: 14px; border: 2px solid var(--line);
+  background: var(--line); color: var(--ink-soft);
+  font-family: inherit; font-weight: 900; cursor: pointer;
+}
+.mic-btn .mic-ico { width: 24px; height: 24px; flex: 0 0 auto; }
+.mic-btn .mic-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.15; text-align: left; }
+.mic-btn .mic-label { font-size: 14px; }
+.mic-btn .mic-sub { font-size: 10.5px; font-weight: 800; opacity: .85; }
+.mic-btn.on { background: var(--color-primary); border-color: var(--color-primary); color: var(--on-accent); }
+.mic-btn:active { transform: scale(.96); }
+@media (max-width: 400px) {
+  .mic-btn { min-width: 0; padding: 6px 10px; }
+  .mic-btn .mic-sub { display: none; }
+}
+
+/* In-game mic button: a FAB stacked above the chat FAB in the right
+   floating-controls column (same pattern as lobby-arona). */
+.voice-mic-fab {
+  position: fixed; z-index: 60;
+  right: 16px; bottom: calc(86px + env(safe-area-inset-bottom));
+  width: 58px; height: 58px; border: 2px solid var(--line); border-radius: 50%;
+  background: var(--card); color: var(--ink-soft); cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: var(--shadow-big); font-family: inherit;
+}
+.voice-mic-fab svg { width: 28px; height: 28px; }
+.voice-mic-fab.on { background: var(--color-primary); border-color: var(--color-primary); color: var(--on-accent); }
+.voice-mic-fab:active { transform: scale(.92); }
+@media (min-width: 1024px) {
+  .voice-mic-fab { right: 28px; bottom: 94px; }
+}
+
+/* Mic badge on a seat avatar (lobby + in-game): 24px circle on the
+   avatar's bottom-right corner. On = purple mic; off = grey mic-off;
+   locally muted = red speaker-off. */
+.mic-badge {
+  position: absolute; right: -4px; bottom: -4px; z-index: 3;
+  width: 24px; height: 24px; border-radius: 50%;
+  border: 2px solid var(--card);
+  display: flex; align-items: center; justify-content: center;
+  pointer-events: none;
+}
+.mic-badge svg { width: 13px; height: 13px; }
+.mic-badge.on { background: var(--color-primary); color: var(--on-accent); }
+.mic-badge.off { background: var(--line); color: var(--ink-faint); }
+.mic-badge.localmuted { background: var(--m-red); color: var(--on-accent); }
+
+/* Speaking ring: a pulsing green shadow on the avatar (box-shadow, so
+   the ring never shifts the layout). A ready player keeps the static
+   green ring; speaking animates it. */
+.avatar-wrap.speaking { border-color: var(--ok); animation: voicePulse 1.1s ease-out infinite; }
+@keyframes voicePulse {
+  0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, .45); }
+  70% { box-shadow: 0 0 0 10px rgba(34, 197, 94, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+}
+
+/* Seats that open the mute sheet show a pointer cursor. */
+#lobby-players li.voice-tappable, .seat-chip.voice-tappable,
+.ludo-base-name.voice-tappable, #chess-opponent.voice-tappable { cursor: pointer; }
+
+/* Bottom sheet for the per-player mute (v1: local mute only). */
+.voice-sheet-backdrop {
+  position: fixed; inset: 0; z-index: 70;
+  background: rgba(27, 27, 34, .45);
+  display: flex; align-items: flex-end; justify-content: center;
+}
+.voice-sheet {
+  background: var(--card); width: 100%; max-width: 560px;
+  border-radius: 18px 18px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+  box-shadow: var(--shadow-big);
+  animation: voiceSheetUp .22s ease;
+}
+@keyframes voiceSheetUp { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+.voice-sheet-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.voice-sheet-avatar {
+  width: 44px; height: 44px; border-radius: 50%; flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 900; font-size: 17px; color: var(--on-accent); background: var(--ink-soft);
+}
+.voice-sheet-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.voice-sheet-who strong { font-size: 16px; font-weight: 900; }
+.voice-sheet .sheet-opt {
+  width: 100%; min-height: 52px; border-radius: 14px;
+  background: var(--paper); border: 2px solid var(--line);
+  padding: 12px 14px; margin-bottom: 10px;
+  display: flex; align-items: center; gap: 12px; text-align: left;
+  font-family: inherit; color: var(--ink); cursor: pointer;
+}
+.voice-sheet .sheet-opt svg { width: 21px; height: 21px; flex: 0 0 auto; }
+.voice-sheet .sheet-opt > span { display: flex; flex-direction: column; gap: 2px; }
+.voice-sheet .sheet-opt > span > span:first-child { font-size: 14.5px; font-weight: 800; }
+.sheet-opt-sub { font-size: 12px; font-weight: 600; color: var(--ink-soft); }
+.voice-sheet .btn { width: 100%; min-height: 48px; }
+
+/* Earphone hint: shown once when the mic is first turned on. */
+.voice-ear-hint {
+  position: fixed; z-index: 65;
+  left: 16px; right: 16px; bottom: calc(170px + env(safe-area-inset-bottom));
+  max-width: 528px; margin: 0 auto;
+  background: var(--m-yellow); color: var(--ink-on-light); border-radius: 14px;
+  padding: 10px 12px; display: flex; align-items: center; gap: 10px;
+  font-weight: 800; font-size: 13.5px; box-shadow: var(--shadow);
+}
+.voice-ear-hint svg { width: 20px; height: 20px; flex: 0 0 auto; }
+.voice-ear-hint > span { flex: 1; }
+.voice-ear-hint-close {
+  width: 32px; height: 32px; border-radius: 50%; border: none; flex: 0 0 auto;
+  background: rgba(43, 43, 51, .12); color: var(--ink-on-light);
+  font-size: 18px; font-weight: 800; line-height: 1; cursor: pointer;
+}
+
+/* Remote <audio> elements: off-screen, never display:none (some
+   browsers refuse to play display:none audio). */
+.voice-audio { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar-wrap.speaking { animation: none !important; box-shadow: 0 0 0 4px rgba(34, 197, 94, .5); }
+  .voice-sheet { animation: none !important; }
+}
+
+/* ============ Turnamen (Sensei 2026-11-21) ============ */
+/* Create form: label + input mirror the settings rows. */
+.tournament-label { display: block; font-weight: 800; font-size: 14px; margin: 12px 0 6px; }
+.tournament-label:first-child { margin-top: 0; }
+.tournament-input {
+  width: 100%; min-height: 48px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: var(--r-md);
+  background: var(--card); color: var(--ink);
+  font-family: inherit; font-size: 15px; font-weight: 700;
+}
+.tournament-game-seg { margin-bottom: 4px; }
+.tournament-mode { margin-top: 12px; display: flex; flex-direction: column; gap: 4px; }
+.tournament-mode .setting-row { margin: 0; }
+/* Tournament list rows reuse .room-item; the title is the lead line. */
+.tournament-title { font-weight: 800; font-size: 15.5px; }
+.tournament-meta { font-size: 13px; color: var(--ink-soft); }
+.tournament-row-btns { display: flex; gap: 8px; flex-shrink: 0; }
+/* Referee panel inside the lobby card. */
+.tournament-ref-panel {
+  margin-top: 12px; padding: 12px;
+  border: 1px solid var(--line); border-left: 4px solid var(--color-primary);
+  border-radius: var(--r-md); background: var(--color-lav);
+}
+.tournament-ref-note { margin: 0 0 6px; font-size: 14px; }
+.tournament-ref-panel .muted { margin: 0 0 10px; }
+/* Referee seat in the lobby: a purple ring on the avatar (same
+   mechanism as the green ready ring) + a hover tooltip — NO text
+   badge (lobby slots are avatar + name only, Sensei's rule). */
+#lobby-players li.is-referee .avatar-wrap { box-shadow: 0 0 0 3px var(--m-purple); }
+/* Pause banner: fixed top, compact, visible to everyone in the room
+   while the referee pauses the game. z-index 60 (above FABs, below
+   the modal at 110 and the toast at 120). */
+.pause-banner {
+  position: fixed; z-index: 60; top: 0; left: 0; right: 0;
+  max-width: 560px; margin: 0 auto;
+  background: var(--m-yellow); color: var(--ink-on-light);
+  padding: 10px 12px; display: flex; align-items: center; gap: 10px;
+  font-weight: 800; font-size: 14px; box-shadow: var(--shadow);
+  border-radius: 0 0 14px 14px;
+}
+.pause-banner-text { flex: 1; }
+.pause-banner .btn { flex-shrink: 0; }
+/* Referee action bar: fixed bottom, mirrors .lobby-action-bar. Only
+   the referee sees it, only on game screens. */
+.ref-action-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 55;
+  background: var(--card); border-top: 1px solid var(--line);
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  box-shadow: 0 -4px 14px rgba(43, 43, 51, .10);
+}
+.ref-action-inner { max-width: 560px; margin: 0 auto; display: flex; gap: 10px; }
+.ref-action-inner .btn { flex: 1; min-height: 48px; }
+/* While the ref bar shows, lift the page bottom (mirror body.on-tabs)
+   and stack the floating controls above the bar. */
+body.ref-bar-on { padding-bottom: 76px; }
+body.ref-bar-on .chat-fab { bottom: calc(84px + env(safe-area-inset-bottom)); }
+body.ref-bar-on .voice-mic-fab { bottom: calc(150px + env(safe-area-inset-bottom)); }
+/* Referee player sheet: rows reuse the voice sheet shell. */
+.ref-player-list { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; max-height: 50vh; overflow-y: auto; }
+.ref-player-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card); }
+.ref-player-row .ref-player-name { flex: 1; font-weight: 800; font-size: 14.5px; }
+.ref-player-row .ref-player-seat { font-size: 12.5px; color: var(--ink-soft); font-weight: 700; }
+.ref-player-row.is-kicked { opacity: .55; }
+.ref-player-row.is-kicked .ref-player-name { text-decoration: line-through; }
+/* Referee UNO hands: all players' hands face-up, grouped per player. */
+.ref-hands { display: flex; flex-direction: column; gap: 12px; }
+.ref-hand-group { border: 1px solid var(--line); border-radius: var(--r-md); padding: 8px 10px; background: var(--card); }
+.ref-hand-name { font-weight: 800; font-size: 13.5px; margin-bottom: 6px; }
+.ref-hand-name .slot-count { color: var(--ink-soft); }
+.ref-hand-cards { display: flex; flex-wrap: wrap; gap: 4px; }
+.ref-hand-cards .uno-card { width: 34px; height: 48px; font-size: 11px; border-radius: 6px; cursor: default; }
+/* A kicked seat is dimmed wherever it renders (UNO ring, Ludo yard). */
+.seat-chip.is-kicked, .lobby-player-card.is-kicked { opacity: .45; }
+.kicked-tag {
+  display: inline-block; margin-left: 6px; padding: 1px 8px;
+  border-radius: 999px; background: var(--color-danger); color: var(--on-accent);
+  font-size: 11px; font-weight: 900; vertical-align: middle;
+}
+/* Paused game screens dim slightly under the banner. */
+.screen.is-paused { opacity: .82; }
+
+/* ============ Turnamen v2 — pendaftaran + arsip (Fase 1, 2026-11-25) ============ */
+/* List + archive rows reuse .room-item; the whole row is clickable. */
+.tournament-v2-row { cursor: pointer; }
+.tournament-v2-status {
+  display: inline-block; margin-top: 4px; padding: 2px 10px;
+  border-radius: var(--radius-full); background: var(--color-lav);
+  color: var(--color-plum); font-size: 12px; font-weight: 800;
+}
+/* Detail header info: slots + waitlist + deadline, wrapped chips. */
+.tournament-v2-info { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
+.tournament-v2-info-item {
+  padding: 4px 10px; border-radius: var(--radius-full);
+  background: var(--color-lav); color: var(--color-plum);
+  font-size: 12.5px; font-weight: 800;
+}
+/* Registrant rows: name + status tag (Terdaftar / Waitlist #N). */
+.tournament-v2-registrant {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; border: 1px solid var(--line);
+  border-radius: var(--r-md); background: var(--card);
+}
+.tournament-v2-registrant + .tournament-v2-registrant { margin-top: 8px; }
+.tournament-v2-registrant-name { flex: 1; font-weight: 800; font-size: 14.5px; }
+.tournament-v2-joined-tag {
+  padding: 2px 10px; border-radius: var(--radius-full);
+  background: var(--color-success); color: var(--on-accent);
+  font-size: 11.5px; font-weight: 900;
+}
+.tournament-v2-waitlist-tag {
+  padding: 2px 10px; border-radius: var(--radius-full);
+  background: var(--color-warning); color: var(--on-accent);
+  font-size: 11.5px; font-weight: 900;
+}
+/* Match rows (rounds) + final standings on the detail screen. */
+.tournament-v2-match {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px;
+  padding: 8px 10px; border: 1px solid var(--line);
+  border-radius: var(--r-md); background: var(--card);
+}
+.tournament-v2-match + .tournament-v2-match { margin-top: 8px; }
+.tournament-v2-match-round { font-weight: 800; font-size: 13px; color: var(--color-primary-deep); }
+.tournament-v2-match-players { flex: 1; font-weight: 700; font-size: 13.5px; }
+.tournament-v2-standing {
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 10px; font-weight: 700; font-size: 14px;
+}
+.tournament-v2-standing-place { min-width: 28px; text-align: center; }
+/* Detail actions: stacked full-width buttons (Daftar / host actions). */
+.tournament-v2-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
+.tournament-v2-actions .btn { min-height: 48px; }
+/* "Riwayat Turnamen" rows on the Me screen. */
+.tournament-history-row { padding: 8px 2px; border-bottom: 1px solid var(--line); }
+.tournament-history-row:last-child { border-bottom: none; }

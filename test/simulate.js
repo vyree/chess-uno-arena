@@ -72,19 +72,30 @@ class Sim {
   kill() { try { this.ws.terminate(); } catch { /* noop */ } }
 }
 
+
+// Opsi B: pick an empty pool room for the game and join it (no create_room).
+async function joinPoolRoom(client, game) {
+  client.send('list_rooms');
+  const list = await client.next('room_list');
+  const room = list.rooms.find((r) => r.game === game && r.status === 'lobby' && r.players.length === 0);
+  if (!room) throw new Error(`tidak ada pool room ${game} yang kosong`);
+  client.send('join_room', { code: room.code });
+  return client.next('lobby_update');
+}
+
 async function scenarioChess() {
   console.log('\n[1] Catur sampai skakmat (2 client)');
   const a = new Sim('Putih');
   const b = new Sim('Hitam');
   await a.connect(); await b.connect();
   await a.next('welcome'); await b.next('welcome');
-  a.send('create_room', { game: 'chess' });
-  const lobby = await a.next('lobby_update');
+  const lobby = await joinPoolRoom(a, 'chess');
   check('room code 6 karakter', /^[A-Z2-9]{6}$/.test(lobby.code), lobby.code);
   b.send('join_room', { code: lobby.code });
   await b.next('lobby_update');
 
-  a.send('start_game');
+  a.send('ready', { ready: true });
+  b.send('ready', { ready: true });
   // scholar's mate
   const whiteMoves = [['e2', 'e4'], ['f1', 'c4'], ['d1', 'h5'], ['h5', 'f7']];
   const blackMoves = [['e7', 'e5'], ['b8', 'c6'], ['g8', 'f6']];
@@ -112,11 +123,10 @@ async function scenarioUno() {
   console.log('\n[2] UNO satu ronde selesai (3 client, main valid)');
   const ps = [new Sim('U1'), new Sim('U2'), new Sim('U3')];
   for (const p of ps) { await p.connect(); await p.next('welcome'); }
-  ps[0].send('create_room', { game: 'uno' });
-  const lobby = await ps[0].next('lobby_update');
+  const lobby = await joinPoolRoom(ps[0], 'uno');
   ps[1].send('join_room', { code: lobby.code }); await ps[1].next('lobby_update');
   ps[2].send('join_room', { code: lobby.code }); await ps[2].next('lobby_update');
-  ps[0].send('start_game');
+  for (const p of ps) p.send('ready', { ready: true });
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // ambil state terbaru secara non-blocking; null jika belum ada
@@ -166,11 +176,17 @@ async function scenarioUno() {
   }
   check('ronde UNO selesai', !!winner, `moves=${moves} guard=${guard}`);
   check('ada pemenang', !!winner && winner.winner >= 0, JSON.stringify(winner));
-  // Misi 9: ronde berikutnya di room multiplayer diputuskan bersama
-  // lewat fase keputusan (bukan lagi uno_new_round sepihak dari host)
-  for (const p of ps) p.send('decide', { play: true });
+  // 2026-11-06 (Sensei): the decision phase is GONE — after game over
+  // the room returns to its lobby, and a rematch is decided there via
+  // the normal Ready flow. A game started from the lobby is always
+  // round 1 (see session.test.js: 'game baru dari lobby selalu ronde 1').
+  const lobbyBack = await ps[0].next('lobby_update').catch(() => null);
+  check('room kembali ke lobby setelah ronde selesai', !!lobbyBack && lobbyBack.status === 'lobby', lobbyBack && `status=${lobbyBack.status}`);
+  // Drain any stale round-1 game states before waiting for the new game.
+  for (const p of ps) peek(p);
+  for (const p of ps) p.send('ready', { ready: true });
   const ng = await ps[0].next('game_state').catch(() => null);
-  check('ronde baru dimulai (round 2)', !!ng && ng.round === 2, ng && `round=${ng.round}`);
+  check('rematch dimulai dari lobby (game baru)', !!ng && ng.status === 'playing' && ng.round === 1 && !ng.state.over, ng && `status=${ng.status} round=${ng.round}`);
   for (const p of ps) p.close();
 }
 
@@ -180,12 +196,12 @@ async function scenarioDisconnect() {
   const b = new Sim('B');
   await a.connect(); await b.connect();
   await a.next('welcome'); await b.next('welcome');
-  a.send('create_room', { game: 'chess' });
-  const lobby = await a.next('lobby_update');
+  const lobby = await joinPoolRoom(a, 'chess');
   const pidB = b.playerId;
   b.send('join_room', { code: lobby.code });
   await b.next('lobby_update');
-  a.send('start_game');
+  a.send('ready', { ready: true });
+  b.send('ready', { ready: true });
   await a.next('game_state');
   b.kill(); // disconnect brutal
   await new Promise((r) => setTimeout(r, 1200));

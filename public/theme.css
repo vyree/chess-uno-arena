@@ -1,0 +1,782 @@
+/* MABAR.io — Minimalista theme (Sensei, 2026-11-04)
+   Flat 2D ala kartu UNO Minimalista. Mobile-first; ≥1024px = layout laptop.
+   File ini me-override style.css tanpa mengubahnya. Logika game tidak disentuh. */
+
+:root {
+  --paper: #faf7f2;
+  --page-desk: #efe9df;
+  --ink: #2b2b33;
+  --ink-soft: #64646f; /* v40b: was #6e6e7a (4.17:1 on beige #efe9df, e.g. shop coin row) — now 4.84:1 there, 5.7:1 on white */
+  --ink-faint: #a8a8b3;
+  --line: #e8e2d8;
+  --card: #ffffff;
+  --m-red: #c43c2a;
+  --m-blue: #4177b5;
+  --m-green: #9cbf46;
+  --m-yellow: #f3d149;
+  --m-purple: #9b59b6;
+  --m-orange: #e67e22;
+  --m-teal: #0e9f8a;
+  --m-pink: #d63384;
+  --m-slate: #5b6470;
+  --ok: #22c55e; /* ready/speaking green (matches the lobby ready ring) */
+  --on-accent: #ffffff; /* text on a filled accent surface (mic-on purple, red badge) — same in both themes */
+  --arona-soft: #eaf6ff; /* shop pill bg: Arona pale sky blue (Sensei 2026-12-17) — same in both themes, pops on dark */
+  --arona-blue: #4db2e8; /* shop pill border: Arona light blue */
+  --arona-ink: #1668ad; /* shop pill text/icon: deep Arona blue, ~5.2:1 on --arona-soft */
+  --ink-on-light: #2b2b33; /* fixed dark ink for text on light accent surfaces (yellow earphone hint) — same in both themes */
+  --r-lg: 18px;
+  --r-md: 14px;
+  --shadow: 0 4px 14px rgba(43, 43, 51, .10);
+  --shadow-big: 0 18px 50px rgba(43, 43, 51, .22);
+}
+
+/* ---------- base ---------- */
+body {
+  font-family: 'Nunito', system-ui, 'Segoe UI', sans-serif;
+  background: var(--paper);
+  color: var(--ink);
+}
+#app { max-width: 560px; }
+
+/* ---------- header ---------- */
+#app-header {
+  background: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
+  padding: 10px 16px;
+}
+#hdr-title { font-weight: 800; font-size: 15px; }
+.logo { display: inline-flex; align-items: center; gap: 8px; font-weight: 900; font-size: 20px; letter-spacing: .03em; }
+.logo em { font-style: normal; color: var(--m-red); }
+.logo-mark { width: 30px; height: 30px; }
+.logo.big { font-size: 30px; }
+.logo.big .logo-mark { width: 44px; height: 44px; }
+.logo-io { color: var(--m-red); }
+
+/* ---------- home ---------- */
+.home-hero { text-align: center; padding: 18px 0 14px; }
+.tagline { color: var(--ink-soft); font-weight: 600; margin: 8px 0 0; }
+
+.game-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 12px;
+  margin-bottom: 14px;
+}
+.game-card {
+  position: relative; border: none; cursor: pointer;
+  border-radius: var(--r-lg); padding: 20px 10px 14px;
+  display: flex; flex-direction: column; align-items: center; text-align: center; gap: 2px;
+  color: #fff; box-shadow: var(--shadow);
+  font-family: inherit;
+  transition: transform .15s ease;
+}
+.game-card:active { transform: scale(.96); }
+.game-card.g-purple { background: var(--m-purple); }
+.game-card.g-red { background: var(--m-red); }
+.game-card.g-green { background: var(--m-green); }
+.game-card.g-blue { background: var(--m-blue); }
+/* 2026-11-09 (Sensei): 4 kartu game "dalam pengembangan" — warna
+   baru yang berbeda dari keempat kartu yang sudah ada. */
+.game-card.g-orange { background: var(--m-orange); }
+.game-card.g-teal { background: var(--m-teal); }
+.game-card.g-pink { background: var(--m-pink); }
+.game-card.g-slate { background: var(--m-slate); }
+.game-card.is-uc { filter: saturate(.6); }
+.gicon { width: 54px; height: 54px; margin-bottom: 6px; }
+.gicon svg { width: 100%; height: 100%; display: block; }
+.gc-name { font-size: 14px; font-weight: 900; letter-spacing: .06em; }
+.gc-sub { font-size: 11px; font-weight: 700; opacity: .88; line-height: 1.4; }
+.gc-go {
+  margin-top: 8px; font-size: 10px; font-weight: 900; letter-spacing: .12em;
+  background: rgba(255, 255, 255, .24); padding: 6px 16px; border-radius: 999px;
+}
+.gc-badge {
+  position: absolute; top: 8px; left: 8px; right: 8px;
+  font-size: 8.5px; font-weight: 900; letter-spacing: .06em;
+  padding: 4px 6px; border-radius: 8px;
+  background: rgba(0, 0, 0, .30); color: #fff;
+}
+/* 2026-11-09 (Sensei): Truth is still under construction — its badge
+   must be unmissable, not the faint translucent bar Beta used. Solid
+   amber bar, dark bold text, high contrast on the blue card. */
+.gc-badge.uc { top: auto; bottom: 8px; background: #ffb020; color: #3a2500; font-size: 9.5px; border: 1px solid rgba(255, 255, 255, .6); }
+.landing-note { color: var(--ink-faint); font-weight: 600; }
+
+/* ---------- cards, buttons, inputs ---------- */
+.card {
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: var(--r-lg); box-shadow: var(--shadow);
+}
+.card-title { font-weight: 900; }
+.muted { color: var(--ink-soft); }
+label { color: var(--ink-soft); font-weight: 700; }
+input, select, textarea {
+  font-family: inherit; color: var(--ink);
+  border: 2px solid var(--line); border-radius: var(--r-md);
+}
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--ink); }
+.field-error { color: var(--m-red); }
+
+.btn { font-family: inherit; font-weight: 800; border-radius: var(--r-md); border: 2px solid transparent; }
+.btn.primary { background: var(--ink); color: #fff; }
+.btn.danger { background: var(--m-red); color: #fff; }
+.btn.warning { background: var(--m-yellow); color: var(--ink); }
+.btn.secondary { background: var(--card); color: var(--ink); border-color: var(--line); }
+.btn.ghost { background: transparent; color: var(--ink-soft); }
+.btn.big { border-radius: 16px; }
+.divider span { background: var(--card); color: var(--ink-faint); font-weight: 700; }
+.code-input { text-align: center; font-weight: 900; letter-spacing: .2em; }
+
+/* ---------- game chrome ---------- */
+.game-bar {
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: var(--r-lg); box-shadow: var(--shadow);
+}
+.timer, .turn-badge {
+  background: var(--paper); border: 1px solid var(--line);
+  border-radius: 999px; font-weight: 800; color: var(--ink-soft);
+}
+.timer.low { background: var(--m-red); border-color: var(--m-red); color: #fff; }
+/* Status pill: teks putih agar terbaca di atas bg hijau/merah (Sensei, 2026-11-04);
+   pill peringatan (+4 dkk) berkedip. low-gfx otomatis mematikan animasi. */
+.status-line { color: #fff; font-weight: 700; }
+@keyframes statusblink { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+.status-line.penalty { animation: statusblink 1s ease-in-out infinite; }
+.extreme-badge { background: var(--ink); color: #fff; border-radius: 6px; font-weight: 900; }
+.beta-pill { background: var(--m-blue); color: #fff; border-radius: 999px; font-weight: 800; }
+.host-badge { background: var(--m-red); color: #fff; border-radius: 999px; font-weight: 800; font-size: 11px; padding: 2px 10px; }
+.decision-chip { border-radius: 999px; font-weight: 800; border: 1px solid var(--line); background: var(--paper); color: var(--ink-soft); }
+.decision-chip.in { background: var(--m-green); border-color: var(--m-green); color: #fff; }
+.decision-chip.out { background: var(--m-red); border-color: var(--m-red); color: #fff; }
+
+/* ---------- chat: FAB + floating panel (Opsi B) ---------- */
+.chat-fab {
+  position: fixed; z-index: 60;
+  right: 16px; bottom: calc(20px + env(safe-area-inset-bottom));
+  width: 58px; height: 58px; border: none; border-radius: 50%;
+  background: var(--ink); color: #fff; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: var(--shadow-big);
+  font-family: inherit;
+}
+.chat-fab svg { width: 28px; height: 28px; }
+.chat-fab:active { transform: scale(.92); }
+.fab-badge {
+  position: absolute; top: 2px; right: 2px;
+  min-width: 18px; height: 18px; padding: 0 4px; border-radius: 999px;
+  background: var(--m-red); border: 2px solid #fff;
+  color: #fff; font-size: 11px; font-weight: 800; line-height: 14px;
+  display: flex; align-items: center; justify-content: center;
+}
+/* ---------- chat: preview bubble pesan terbaru (Sensei 2026-11-06) ---------- */
+/* Isi singkat (maks ~70 karakter, bukan full) — klik untuk buka chat. */
+.chat-preview {
+  position: fixed; z-index: 65;
+  right: 16px; bottom: calc(86px + env(safe-area-inset-bottom));
+  max-width: min(320px, calc(100vw - 32px));
+  background: var(--card); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--shadow-big);
+  padding: 10px 12px; font-size: 13px; line-height: 1.4;
+  cursor: pointer; animation: sheetup .22s ease;
+}
+.chat-panel {
+  position: fixed; z-index: 70;
+  left: 0; right: 0; bottom: 0;
+  height: 70dvh; max-height: 560px;
+  background: rgba(255, 255, 255, 0.92);
+  border-radius: 20px 20px 0 0;
+  box-shadow: var(--shadow-big);
+  display: flex; flex-direction: column; overflow: hidden;
+  animation: sheetup .22s ease;
+  /* 2026-11-09 (Sensei): dynamic transparent — frosted glass so the
+     game stays visible behind the chat. Active (hover / focus /
+     recent interaction) = nearly solid for reading; idle 5s =
+     more see-through. ui-shell.js toggles .chat-idle. */
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition: background-color .45s ease;
+}
+/* Idle state: more see-through so the game shows through. */
+.chat-panel.chat-idle { background: rgba(255, 255, 255, 0.58); }
+body.dark .chat-panel { background: rgba(36, 36, 47, 0.92); }
+body.dark .chat-panel.chat-idle { background: rgba(36, 36, 47, 0.58); }
+/* Tap outside to close (Sensei 2026-11-09): invisible scrim shown
+   only while a chat panel is open (ui-shell.js toggles .hidden).
+   Below the panel (z 70) so panel taps are unaffected. */
+.chat-scrim { position: fixed; inset: 0; z-index: 69; background: transparent; }
+@keyframes sheetup { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
+.chat-panel-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 16px; border-bottom: 1px solid var(--line); font-weight: 900;
+}
+/* Message list is transparent so the panel's frosted glass shows
+   through; message bubbles keep their solid v86 backgrounds, so
+   text contrast (WCAG AA) is unchanged in both modes. */
+.chat-panel .chat-box { flex: 1; min-height: 0; overflow-y: auto; background: transparent; border: none; border-radius: 0; }
+/* v86 set body.dark #chat-box-uno to var(--card); the panel's frosted
+   glass replaces it so the game shows through — the UNO message
+   bubbles keep their solid dark backgrounds. */
+body.dark .chat-panel #chat-box-uno { background: transparent; }
+.chat-panel .chat-row { padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+.chat-box .sys { color: var(--ink-faint); }
+.icon-btn { font-family: inherit; }
+
+/* ---------- tab bar ---------- */
+#tabbar {
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -4px 16px rgba(43, 43, 51, .08);
+  align-items: stretch;
+}
+#tabbar .tab { color: var(--ink-faint); font-weight: 800; }
+#tabbar .tab-ic { width: 22px; height: 22px; }
+#tabbar .tab.active { background: transparent; color: var(--ink); box-shadow: none; }
+#tabbar .tab.active .tab-label { color: var(--m-red); }
+#tabbar .tab.active .tab-ic { color: var(--m-red); }
+.tabbar-logo { display: none; }
+
+/* ---------- arena screens: one viewport column (mobile) ---------- */
+#screen-chess:not(.hidden), #screen-uno:not(.hidden),
+#screen-truth:not(.hidden), #screen-ludo:not(.hidden),
+#screen-lobby:not(.hidden) {
+  display: flex; flex-direction: column; min-height: 100dvh;
+}
+#screen-chess:not(.hidden) .board { width: min(480px, 100%, 56dvh); }
+#screen-uno:not(.hidden) .uno-arena { flex: 1 1 auto; min-height: 300px; }
+#screen-truth:not(.hidden) .truth-wheel-wrap { width: min(320px, 86vw, 44dvh); }
+/* 2026-11-07 FIX (board overflow on phones): the wrap must leave room
+   for the side margins (style.css mobile rule) that house the
+   corner avatars hanging off the board. width 100% + 14% margins =
+   114% of the stage, so the board's right edge (and the right names)
+   ran off the viewport. 2026-11-07 (Sensei: bigger board, thin
+   margins): the wrap is 91% with 4.5% side margins (was 86% + 7%).
+   The avatars are 16.2cqw with centres shifted 4cqw inward, so they
+   hang only 4.1cqw off each edge: 91% x (1 + 2 x 4.1%) = 98.5% of the
+   stage — the board is as big as it can be without the avatars
+   clipping at the viewport edge. */
+#screen-ludo:not(.hidden) .ludo-wrap { width: min(480px, 91%, 52dvh); }
+.arena-actions { flex-wrap: wrap; }
+.hand-title { font-weight: 900; margin: 10px 0 0; }
+
+/* ---------- modal / toast / overlays ---------- */
+.modal { background: rgba(43, 43, 51, .45); z-index: 100; }
+/* 2026-11-08 (Sensei: confirm popup hidden under the picker): #modal
+   (confirm dialogs) must sit above #picker-modal and any other list
+   overlay — both share .modal (z-index 100) and the picker comes later
+   in the DOM, so it wins ties. 110 keeps it below the toast (120). */
+#modal { z-index: 110; }
+.modal-box { border-radius: 20px; box-shadow: var(--shadow-big); }
+#toast { background: var(--ink); color: #fff; border-radius: 999px; font-weight: 700; z-index: 120; box-shadow: var(--shadow-big); }
+.spectate-badge { z-index: 50; background: var(--card); border: 1px solid var(--line); color: var(--ink-soft); box-shadow: var(--shadow); }
+.truth-popup { z-index: 80; }
+.ludo-bubble { z-index: 80; }
+
+/* ================= LAPTOP (≥1024px) ================= */
+@media (min-width: 1024px) {
+  body { background: var(--page-desk); padding: 28px 24px 60px; }
+  #app { max-width: 1120px; }
+
+  /* top nav replaces bottom tab bar */
+  /* v39: body.on-tabs is needed here — style.css hides #app-header
+     with "body.on-tabs #app-header { display: flex }", which
+     outranks a bare "#app-header" rule, so the inner header used
+     to show on desktop too (duplicate "Masuk" chip). */
+  body.on-tabs #app-header { display: none; }
+  body.on-tabs { padding-bottom: 0; }
+  #tabbar {
+    display: none;
+    position: fixed; top: 0; left: 0; right: 0; bottom: auto; z-index: 40;
+    flex-direction: row; align-items: center; gap: 6px;
+    height: 64px; padding: 0 28px;
+    border-top: none; border-bottom: 1px solid var(--line);
+    box-shadow: 0 4px 16px rgba(43, 43, 51, .08);
+  }
+  body.on-tabs #tabbar { display: flex; }
+  body.on-tabs { padding-top: 92px; }
+  .tabbar-logo {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-weight: 900; font-size: 19px; letter-spacing: .03em;
+    margin-right: auto;
+  }
+  .tabbar-logo em { font-style: normal; color: var(--m-red); }
+  .tabbar-logo .logo-mark { width: 28px; height: 28px; }
+  #tabbar .tab { flex: 0 1 auto; flex-direction: row; gap: 8px; padding: 10px 18px; border-radius: 999px; }
+  #tabbar .tab.active { background: var(--paper); }
+
+  /* home: 4 across */
+  .game-grid { grid-template-columns: repeat(4, 1fr); gap: 16px; max-width: 1000px; margin: 0 auto 16px; }
+  .home-hero { padding: 26px 0 20px; }
+  .landing-note { text-align: center; }
+
+  /* forms read well narrow */
+  #screen-gamemenu:not(.hidden) .card, #screen-gamemenu:not(.hidden) .gm-header,
+  #screen-profile:not(.hidden) .card, #screen-settings:not(.hidden) .card {
+    max-width: 720px; margin-left: auto; margin-right: auto;
+  }
+  #screen-lobby:not(.hidden) .card { max-width: 720px; margin-left: auto; margin-right: auto; }
+  /* Lobby grid cells are ~164px squares on desktop, so the avatars
+     grow with them (mobile keeps the 40px override in style.css).
+     Emoji avatars scale with the circle too (46px ≈ 55% of 84px). */
+  #lobby-players .avatar-wrap { width: 84px; height: 84px; }
+  #lobby-players .avatar-initials { font-size: 38px; }
+  #lobby-players .avatar-emoji { font-size: 46px; }
+  #lobby-players .player-name { font-size: 15px; }
+
+  /* arenas breathe */
+  #screen-chess:not(.hidden) .board { width: min(620px, 100%, 64dvh); }
+  #screen-uno:not(.hidden) .uno-arena { min-height: 420px; max-width: 860px; margin-left: auto; margin-right: auto; width: 100%; }
+  #screen-uno:not(.hidden) .uno-hand { max-width: 860px; margin-left: auto; margin-right: auto; }
+  #screen-truth:not(.hidden) .truth-wheel-wrap { width: min(380px, 60vw, 52dvh); }
+  #screen-ludo:not(.hidden) .ludo-wrap { width: min(560px, 100%, 60dvh); }
+  .game-bar { max-width: 860px; margin-left: auto; margin-right: auto; }
+  #screen-chess:not(.hidden) .game-bar, #screen-lobby:not(.hidden) .card { max-width: 720px; }
+
+  /* chat: edge-docked panel, not full screen (Sensei) */
+  .chat-fab { right: 28px; bottom: 28px; }
+  .chat-panel {
+    left: auto; right: 28px; bottom: 28px;
+    width: 380px; height: min(68vh, 600px); max-height: none;
+    border-radius: var(--r-lg);
+    animation: panelin .2s ease;
+  }
+  @keyframes panelin { from { transform: translateY(16px) scale(.98); opacity: 0; } to { transform: none; opacity: 1; } }
+}
+
+/* ============ UNO desktop: table naik + info pindah ke frame box samping (Sensei, 2026-11-04) ============
+   Revisi: judul + status ikut pindah ke frame box kanan; meja diperbesar. */
+@media (min-width: 1024px) {
+  #screen-uno:not(.hidden) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 232px;
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto auto auto;
+    grid-template-areas:
+      "arena side1"
+      "arena side2"
+      "arena side3"
+      "actions side3"
+      "handtitle side3"
+      "hand side3"
+      "leave side3";
+    gap: 0 18px;
+    height: 100dvh;
+    min-height: 620px;
+    overflow: hidden;
+    align-content: start;
+  }
+  /* game-bar dibubarkan: judul + status + info menyatu jadi SATU frame box kanan */
+  #screen-uno .game-bar { display: contents; }
+  #screen-uno .game-bar > div:first-child {
+    grid-area: side1;
+    background: var(--card);
+    border: 1px solid var(--line); border-bottom: none;
+    border-radius: 18px 18px 0 0;
+    padding: 14px 16px 6px;
+    display: flex; align-items: center; gap: 10px;
+    font-weight: 900; font-size: 17px;
+  }
+  #screen-uno #uno-status {
+    grid-area: side2; margin: 0;
+    background: var(--card);
+    border-left: 1px solid var(--line);
+    border-right: 1px solid var(--line);
+    border-radius: 0;
+    padding: 4px 16px 10px;
+    width: auto; max-width: none;
+  }
+  #screen-uno .game-bar-right {
+    grid-area: side3; align-self: start;
+    display: flex; flex-direction: column; gap: 12px;
+    background: var(--card);
+    border: 1px solid var(--line); border-top: none;
+    border-radius: 0 0 18px 18px;
+    box-shadow: var(--shadow);
+    padding: 6px 14px 16px; margin: 0;
+  }
+  #screen-uno .game-bar-right::before {
+    content: "INFO GAME";
+    font-size: 10px; font-weight: 900; letter-spacing: .18em;
+    color: var(--ink-faint);
+  }
+  #screen-uno .game-bar-right > * { display: flex; flex-direction: column; gap: 2px; margin: 0; }
+  #screen-uno .game-bar-right > *::before {
+    font-size: 10px; font-weight: 800; letter-spacing: .1em;
+    text-transform: uppercase; color: var(--ink-faint);
+  }
+  #screen-uno .game-bar-right #uno-play-meta::before { content: "Turn"; }
+  #screen-uno .game-bar-right #uno-timer::before { content: "Timer"; }
+  #screen-uno .game-bar-right #btn-sound::before { content: "Suara"; }
+  #screen-uno .game-bar-right #uno-play-meta,
+  #screen-uno .game-bar-right #uno-timer {
+    background: none; border: none; padding: 0;
+    font-size: 21px; font-weight: 900; color: var(--ink);
+    /* 2026-11-07: undo the mobile fixed sizes — the desktop panel is a
+       labelled column, so the timer is a natural-width row again and the
+       turn value stays left-aligned under its label, as before. */
+    width: auto; height: auto; text-align: left;
+  }
+  #screen-uno .game-bar-right #btn-sound {
+    flex-direction: row; justify-content: space-between; align-items: center;
+    width: 100%; font-size: 15px;
+  }
+  /* area stage: meja lebih besar */
+  #screen-uno:not(.hidden) #uno-arena {
+    grid-area: arena; min-height: 0; margin: 0 0 10px;
+    max-width: none; width: auto;
+  }
+  #screen-uno:not(.hidden) .uno-arena .uno-card { width: 80px; height: 116px; font-size: 30px; }
+  #screen-uno .uno-table { top: 47%; } /* meja sedikit dinaikkan */
+  #screen-uno .uno-actions { grid-area: actions; margin: 0 0 10px; }
+  #screen-uno .hand-title { grid-area: handtitle; margin: 0 0 6px; }
+  #screen-uno #uno-hand { grid-area: hand; margin: 0 0 10px; max-width: none; }
+  #screen-uno .arena-actions { grid-area: leave; margin: 0; }
+  /* chat tetap floating */
+  #screen-uno .chat-fab { right: 28px; bottom: 28px; }
+}
+
+/* ============ UNO emotes (Sensei, 2026-11-04) ============ */
+#screen-uno { position: relative; }
+.emote-strip {
+  flex: 1; min-width: 0;
+  display: flex; gap: 8px; align-items: center;
+  overflow: hidden;
+  padding: 4px 2px;
+}
+.emote-btn {
+  position: relative; flex: 0 0 auto;
+  width: 46px; height: 46px; padding: 4px;
+  border-radius: 14px; border: 2px solid var(--line);
+  background: #fff; cursor: pointer; overflow: hidden;
+  font-family: inherit;
+}
+.emote-btn img { width: 100%; height: 100%; display: block; pointer-events: none; }
+.emote-btn:active { transform: scale(.92); }
+.emote-btn .cd-dim, .emote-btn .cd-bar {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  display: none; pointer-events: none;
+}
+/* Cooldown 8 dtk: tombol menggelap + bar naik dari bawah ke atas */
+.emote-btn.cooling { cursor: default; }
+.emote-btn.cooling:active { transform: none; }
+.emote-btn.cooling .cd-dim { display: block; top: 0; background: rgba(43, 43, 51, .5); }
+.emote-btn.cooling .cd-bar {
+  display: block; height: 0;
+  background: rgba(255, 255, 255, .45);
+  animation: cdrise 8s linear forwards;
+}
+@keyframes cdrise { from { height: 0%; } to { height: 100%; } }
+/* Tombol (more sticker) / see more */
+.emote-more {
+  flex: 0 0 auto; height: 46px; padding: 0 14px;
+  border-radius: 14px; border: 2px dashed var(--line);
+  background: #fff; color: var(--ink-soft);
+  font-weight: 800; font-size: 12px; font-family: inherit;
+  cursor: pointer; white-space: nowrap;
+}
+.emote-more.mini { width: 46px; padding: 0 2px; font-size: 9px; line-height: 1.2; }
+/* Popup semua stiker — melayang di atas area tangan, tidak menutupi meja */
+.emote-popup {
+  position: absolute; left: 12px; right: 12px; bottom: 78px;
+  max-height: 46%; z-index: 30;
+  background: var(--paper); border: 2px solid var(--line); border-radius: 18px;
+  box-shadow: 0 12px 32px rgba(43, 43, 51, .25);
+  display: flex; flex-direction: column; overflow: hidden;
+  animation: emotepopupin .18s ease;
+}
+.emote-popup.hidden { display: none; }
+.emote-popup-head {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 10px 14px 6px; font-weight: 800; color: var(--ink);
+}
+.emote-popup-x {
+  border: none; background: none; font-size: 15px; cursor: pointer;
+  color: var(--ink-soft); font-family: inherit; padding: 4px 8px;
+}
+.emote-grid {
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px;
+  padding: 4px 14px 14px; overflow-y: auto;
+}
+.emote-grid .emote-btn { width: 100%; height: auto; aspect-ratio: 1 / 1; }
+@keyframes emotepopupin { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; } }
+/* Emote numpuk di chip pemain (di dalam frame meja) */
+.seat-chip .emote-pop {
+  position: absolute; left: 50%; top: 50%;
+  width: 78px; height: 78px; z-index: 6; pointer-events: none;
+  transform: translate(-50%, -50%);
+  animation: emotepop2 .25s ease;
+  background: radial-gradient(circle, rgba(255, 255, 255, .95) 55%, rgba(255, 255, 255, 0) 72%);
+  border-radius: 50%;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, .35));
+}
+/* Re-attached emote (after a re-render): no pop-in animation. */
+.seat-chip .emote-pop.reattached { animation: none; }
+.seat-chip .emote-pop img { width: 100%; height: 100%; display: block; }
+@keyframes emotepop2 {
+  from { transform: translate(-50%, -50%) scale(.2); opacity: 0; }
+  to { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+}
+@media (min-width: 1024px) {
+  .emote-popup { left: auto; right: 12px; width: 400px; bottom: 92px; }
+}
+
+/* Layar sempit: tombol emote mengecil agar 3 + see more muat */
+@media (max-width: 480px) {
+  .emote-strip { gap: 6px; }
+  .emote-btn { width: 40px; height: 40px; border-radius: 12px; }
+  .emote-more.mini { width: 40px; height: 40px; }
+}
+
+/* ============ Chess: log langkah + ghost animasi bidak (Sensei, 2026-11-04) ============ */
+.chess-log {
+  width: 100%; max-width: 620px; margin: 6px auto 12px;
+  max-height: 170px; overflow-y: auto; scrollbar-width: thin;
+  background: var(--paper); border: 2px solid var(--line); border-radius: 14px;
+  padding: 8px 14px; font-size: 13px; color: var(--ink);
+}
+.chess-log:empty { display: none; }
+.chess-log .log-row { padding: 4px 0; border-bottom: 1px dashed var(--line); }
+.chess-log .log-row:last-child { border-bottom: none; }
+.chess-log .log-row.log-end { font-weight: 800; color: var(--m-red); }
+/* Bidak "terbang" pelan dari petak asal ke tujuan (ala Ludo) */
+.chess-ghost {
+  position: absolute; z-index: 5; pointer-events: none;
+  display: flex; align-items: center; justify-content: center;
+  font-size: clamp(26px, 8vw, 44px);
+  transition: transform .55s cubic-bezier(.45, 0, .25, 1);
+  will-change: transform;
+}
+@media (max-width: 1023px) {
+  .chess-log { max-height: 128px; font-size: 12.5px; }
+}
+
+/* ============ Chess: skakmat interstitial bar (Sensei, 2026-11-04) ============ */
+.matebar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; max-width: 620px; margin: 6px auto;
+  background: var(--paper); border: 2px solid var(--m-red); border-radius: 14px;
+  padding: 8px 14px; font-size: 14px; color: var(--ink);
+  box-shadow: 0 4px 14px rgba(196, 60, 42, .25);
+}
+.matebar.hidden { display: none; }
+
+/* Ludo quick sticker strip (Sensei 2026-11-05): 3 stickers + more.
+   Desktop & mobile: same compact row. */
+.ludo-quick-emotes { display:flex; gap:8px; align-items:center; }
+.ludo-quick-emotes .emote-btn {
+  width:46px; height:46px; padding:4px; border-radius:10px;
+  border:1px solid #e2ddd2; background:#fff; cursor:pointer;
+}
+.ludo-quick-emotes .emote-btn img { width:100%; height:100%; object-fit:contain; }
+.ludo-quick-emotes .emote-more {
+  font-family:Nunito,sans-serif; font-weight:800; font-size:13px; color:#2b2b33;
+}
+.ludo-emote-row { display:flex; gap:10px; align-items:center; justify-content:center; }
+
+/* ============ FASE 6 — Skin Theme + Dekorasi (Sensei, 2026-11-07) ============ */
+
+/* ---- Dark mode (gratis, preferensi perangkat — localStorage) ----
+   Only the palette flips (paper/ink/card/line). Layout, game boards
+   (chess squares, UNO card faces, Ludo board) keep their colors —
+   they are game content, not chrome. */
+body.dark {
+  --paper: #1b1b22;
+  --page-desk: #131318;
+  --ink: #f0ede6;
+  --ink-soft: #b8b8c2;
+  --ink-faint: #8b8b97;
+  --line: #34343f;
+  --card: #24242f;
+  --shadow: 0 4px 14px rgba(0, 0, 0, .35);
+  --shadow-big: 0 18px 50px rgba(0, 0, 0, .5);
+  /* v40: muted text lightened for dark cards (6.26:1 on #24242f,
+     7.55:1 on #131318) — the light value would be 3.59:1 here. */
+  --color-text-muted: #a8a0cc;
+}
+/* Plain .btn uses --color-text-muted as its BACKGROUND, so the light
+   dark-mode value above would make white button text unreadable
+   (2.45:1) — keep the dark muted purple as the button fill (5.71:1).
+   Scoped to PLAIN .btn only: .btn.primary etc. have their own dark
+   backgrounds (ink) + dark text, which this rule must not override. */
+body.dark .btn:not(.primary):not(.secondary):not(.danger):not(.warning):not(.ghost) { background: #6a5f94; }
+/* Ink becomes light in dark mode, so ink-filled controls need dark text. */
+body.dark .btn.primary { color: #1b1b22; }
+body.dark .btn.warning { color: #1b1b22; }
+body.dark #toast { color: #1b1b22; }
+body.dark .chat-fab { color: #1b1b22; }
+/* Hardcoded-white surfaces from style.css that must follow the theme. */
+body.dark .modal-box { background: var(--card); color: var(--ink); }
+body.dark .seat-chip { background: var(--card); }
+body.dark .shop-card { background: var(--card); }
+body.dark .emote-btn, body.dark .emote-more,
+body.dark .ludo-quick-emotes .emote-btn { background: var(--card); color: var(--ink); }
+/* 2026-11-08 (Sensei): yard-name pill in dark mode — black translucent
+   (the name text is light there, so the light-mode white pill would
+   wash it out). Same subtle padding/radius as the light rule. */
+body.dark .ludo-base-name .player-name { background: rgba(0,0,0,.3); }
+/* BUG #9 (2026-11-07): the VS AI picker buttons (Chess lobby) kept
+   their light lavender background (#f4f1fd) in dark mode while the
+   text followed the theme to near-white — the four names were
+   unreadable. Dark card + ink text restores contrast; the hover
+   override stops the button flashing back to light lavender. */
+body.dark .ai-btn { background: var(--card); color: var(--ink); }
+body.dark .ai-btn:hover { background: #2e2e3d; }
+/* Results rows (Sensei 2026-11-10, item 7): .rank-row kept its light
+   --color-bg (#f4f1fd) in dark mode while the names went bright for
+   dark surfaces (1.4-2.1:1) — near-invisible. Dark rows restore the
+   contrast for every name color and the default ink name (5.8:1 and
+   up on #2e2e3d). The first row keeps its gold identity via the
+   border + gold badge, not a gold fill: no gold fill passes 4.5:1
+   with the bright names. The Ludo detail box had the same
+   light-surface bug (ink text 1.17:1 on white); the results meta
+   line was 4.1:1 on the dark modal. Same surface as the UNO bubbles. */
+body.dark .rank-row { background: #2e2e3d; }
+body.dark .rank-row.first { background: #2e2e3d; border: 1px solid #f5c542; }
+body.dark .rank-row .rank-pts { color: var(--color-text-muted); }
+body.dark .rank-row .rank-num { color: var(--color-text-muted); }
+body.dark .ludo-rank-detail { background: #2e2e3d; }
+body.dark .results-meta { color: var(--color-text-muted); }
+body.dark input, body.dark select, body.dark textarea { background: var(--card); }
+body.dark .fab-badge { border-color: var(--card); }
+/* v39 (Sensei 7 Nov 14:41): dark-mode contrast — pale text on light
+   surfaces was unreadable. Light mode is untouched: every rule
+   below is scoped to body.dark.
+   - Room cards, lobby rows, chat box, room-code box: hardcoded
+     light lavender (#f3eefc, style.css) kept its light background
+     while the text went near-white (var(--ink) in dark mode).
+   - Segmented controls (Graphic, UNO back, Ludo accent): the light
+     lavender track stayed a white pill; the button text must go
+     light too once the track goes dark.
+   - "KODE ROOM" placeholder: pale lavender (#a79dc9) on the dark input.
+   - Big room code + error text: mid purple/red too dim on dark. */
+body.dark .chat-box, body.dark .room-item,
+body.dark .room-code-box, body.dark .player-list li { background: var(--card); }
+/* 2026-11-09 (Sensei): in-game chat text invisible in dark mode —
+   UNO message bubbles (var(--color-bg), never redefined for dark)
+   and the spectator tint (#f3e8ff) stayed light while the text
+   followed the theme to near-white (1.05:1 / 1.01:1). Same pattern
+   as BUG #9. The UNO box itself is also white by ID specificity,
+   so it gets the dark card too. Bubble #2e2e3d (11.41:1) and
+   spectator purple #4a3573 (8.77:1) both pass WCAG AA 4.5:1. */
+body.dark #chat-box-uno { background: var(--card); }
+body.dark #chat-box-uno div:not(.sys):not(.chat-spectator) { background: #2e2e3d; }
+body.dark .chat-spectator { background: #4a3573; }
+body.dark .chat-row input { color: var(--ink); }
+/* The lobby slots are transparent (Sensei, 2026-11-08) — no card
+   in either mode, so the dark override keeps them transparent too
+   instead of painting a card. (The old is-me ink outline is gone
+   with the card; self is marked by "(kamu)" after the name.) */
+body.dark #lobby-players li { background: transparent; }
+body.dark .seg { background: var(--card); border: 1px solid var(--line); }
+body.dark .seg-btn { color: var(--ink-soft); }
+/* The dark .seg-btn color above would also recolor the ACTIVE
+   button (it outranks .seg-btn.active) — restore white text on
+   the primary pill, or the active choice becomes unreadable.
+   The pill itself goes one shade deeper in dark mode: white on
+   the regular primary is 4.39:1, just under the 4.5 bar. */
+body.dark .seg-btn.active { color: #fff; background: var(--color-primary-deep); }
+body.dark input::placeholder { color: var(--ink-soft); }
+body.dark .big-code { color: #a99aed; }
+body.dark .field-error { color: #ff8a7a; }
+body.dark .divider { color: var(--ink-soft); }
+body.dark .divider span { background: var(--card); }
+/* Picker section labels use the muted purple, too dim on dark. */
+body.dark .picker-label { color: var(--ink-soft); }
+/* v40 (Sensei 7 Nov 15:14-15:16): profil HoYoLAB + picker modal di
+   dark mode — kartu pick + opsi menu + tab aktif mengikuti kartu
+   gelap; badge Lv pakai primary-deep (putih di atasnya 5.9:1). */
+body.dark .pf-lv-badge { background: var(--color-primary-deep); }
+body.dark .pf-title-badge { background: #3a3220; color: #f0d48a; border-color: #6b5a2a; }
+body.dark .pf-stats { border-color: var(--line); }
+body.dark .pf-tab { color: var(--ink-soft); }
+body.dark .pf-tab.active { color: #b7a8f5; border-bottom-color: #b7a8f5; }
+body.dark .pf-avatar-badge { border-color: var(--card); }
+body.dark .avatar-pick { background: #2e2e3d; }
+body.dark .avatar-pick.active { background: #37335a; border-color: #9d8ae8; box-shadow: 0 0 0 2px rgba(157, 138, 232, .3); }
+body.dark .avatar-menu-opt { background: var(--card); border-color: var(--line); color: var(--ink); }
+body.dark .avatar-menu-opt small { color: var(--ink-soft); }
+body.dark .avatar-menu-opt:hover { border-color: var(--color-secondary); }
+/* Brand red (#c43c2a) on the dark card is just under 3:1 for the
+   logo ".io" and the active tab label/icon — lighten the red. */
+body.dark .logo em, body.dark .logo-io, body.dark .tabbar-logo em { color: #ff8a75; }
+body.dark #tabbar .tab.active .tab-label, body.dark #tabbar .tab.active .tab-ic { color: #ff8a75; }
+/* 2026-11-19 (Sensei): lobby contrast — the bot stepper pill and
+   the leader-settings rows use var(--color-bg) (#f4f1fd), which is
+   never redefined for dark, so near-white text sat on a light pill
+   (~1.2:1). Same #2e2e3d surface as the UNO bubbles (11.41:1). */
+body.dark .stepper { background: #2e2e3d; }
+body.dark .lobby-card .extreme-row,
+body.dark .lobby-card .ludo-color-row,
+body.dark .lobby-card .truth-rules { background: #2e2e3d; }
+
+/* ---- Name colors (Fase 6): allowlist ids only, via CSS classes ----
+   The server sends an id; the client maps it here. Dark variants are
+   lighter so the name stays readable on the dark paper. */
+.player-name.name-color-merah, .pf-name.name-color-merah,
+.skin-swatch.name-color-merah { color: #c43c2a; }
+.player-name.name-color-biru, .pf-name.name-color-biru,
+.skin-swatch.name-color-biru { color: #4177b5; }
+.player-name.name-color-hijau, .pf-name.name-color-hijau,
+.skin-swatch.name-color-hijau { color: #3d7a26; }
+.player-name.name-color-ungu, .pf-name.name-color-ungu,
+.skin-swatch.name-color-ungu { color: #9b59b6; }
+.player-name.name-color-emas, .pf-name.name-color-emas,
+.skin-swatch.name-color-emas { color: #b8860b; }
+body.dark .player-name.name-color-merah, body.dark .pf-name.name-color-merah,
+body.dark .skin-swatch.name-color-merah { color: #ff8a75; }
+body.dark .player-name.name-color-biru, body.dark .pf-name.name-color-biru,
+body.dark .skin-swatch.name-color-biru { color: #8ab8ea; }
+body.dark .player-name.name-color-hijau, body.dark .pf-name.name-color-hijau,
+body.dark .skin-swatch.name-color-hijau { color: #9ed07e; }
+body.dark .player-name.name-color-ungu, body.dark .pf-name.name-color-ungu,
+body.dark .skin-swatch.name-color-ungu { color: #cf9fe8; }
+body.dark .player-name.name-color-emas, body.dark .pf-name.name-color-emas,
+body.dark .skin-swatch.name-color-emas { color: #f0c94e; }
+
+/* Title badge above the name (lobby / board / results). */
+.player-title {
+  display: block; font-size: 10px; font-weight: 800; line-height: 1.5;
+  color: var(--ink-soft); background: var(--paper);
+  border: 1px solid var(--line); border-radius: 999px;
+  padding: 0 7px; margin-bottom: 2px; white-space: nowrap;
+}
+
+/* ---- Skin picker (Me screen) ---- */
+.skin-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 10px; }
+.skin-swatch, .skin-title-btn {
+  font-family: inherit; font-weight: 800; font-size: 13px;
+  padding: 7px 12px; border-radius: 999px;
+  border: 2px solid var(--line); background: var(--card);
+  color: var(--ink); cursor: pointer;
+}
+.skin-swatch.active, .skin-title-btn.active { border-color: var(--ink); }
+.skin-swatch:disabled, .skin-title-btn:disabled { opacity: .45; cursor: default; }
+
+/* ---- Victory confetti (Fase 6): client-only, rank 1 / win only ---- */
+.confetti-layer {
+  position: fixed; inset: 0; z-index: 200;
+  pointer-events: none; overflow: hidden;
+}
+.confetti-piece {
+  position: absolute; top: -16px; width: 8px; height: 14px;
+  border-radius: 2px; animation: confetti-fall linear forwards;
+}
+@keyframes confetti-fall {
+  to { transform: translateY(105vh) rotate(720deg); }
+}
+
+/* ---- UNO card backs (Fase 6): local-only, seen by the player alone ---- */
+#screen-uno.uno-back-bintang .uno-card.deck { background: #1d3a8a; }
+#screen-uno.uno-back-bintang .uno-card.deck .unologo span { color: #fff; }
+#screen-uno.uno-back-pelangi .uno-card.deck {
+  background: linear-gradient(135deg, #c43c2a 0 20%, #f3d149 20% 40%,
+    #9cbf46 40% 60%, #4177b5 60% 80%, #9b59b6 80% 100%);
+}
+#screen-uno.uno-back-pelangi .uno-card.deck small { text-shadow: 0 1px 3px rgba(0, 0, 0, .6); }
+
+/* ---- Ludo board accents (Fase 6): local-only, seen by the player alone ---- */
+#screen-ludo.ludo-accent-pink .ludo-board { border-color: #ff5da2; }
+#screen-ludo.ludo-accent-laut .ludo-board { border-color: #2a9d8f; }
+#screen-ludo.ludo-accent-pink #btn-ludo-next { background: #ff5da2; color: #fff; }
+#screen-ludo.ludo-accent-laut #btn-ludo-next { background: #2a9d8f; color: #fff; }

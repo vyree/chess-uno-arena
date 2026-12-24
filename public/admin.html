@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MABAR.io — Admin Panel</title>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+<style>
+  body { font-family: 'Nunito', system-ui, sans-serif; background: #faf7f2; color: #2b2b33; max-width: 640px; margin: 0 auto; padding: 20px 16px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 6px; }
+  .muted { color: #6b6580; font-size: 13px; }
+  .card { background: #fff; border: 1px solid #e8e2d8; border-radius: 16px; padding: 16px; margin-top: 14px; box-shadow: 0 4px 16px rgba(43,43,51,.06); }
+  label { display: block; font-weight: 800; font-size: 13px; margin: 12px 0 4px; }
+  input, select, textarea { width: 100%; box-sizing: border-box; font-family: inherit; font-size: 14px; padding: 9px 10px; border: 1.5px solid #d9d2c7; border-radius: 10px; background: #fff; color: inherit; }
+  textarea { min-height: 80px; resize: vertical; }
+  input[type="checkbox"] { width: auto; padding: 0; }
+  .row { display: flex; gap: 10px; }
+  .row > div { flex: 1; }
+  .btn { font-family: inherit; font-weight: 800; font-size: 14px; padding: 10px 18px; border-radius: 999px; border: none; cursor: pointer; background: #6553c2; color: #fff; margin-top: 14px; }
+  .btn.secondary { background: #f3eefc; color: #6553c2; }
+  .btn.danger { background: #e5484d; color: #fff; padding: 6px 12px; margin-top: 0; font-size: 12px; }
+  .btn.small { padding: 8px 14px; margin-top: 0; font-size: 13px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  #status, #inbox-status { margin-top: 12px; font-weight: 700; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+  #status.ok, #inbox-status.ok { color: #1d7a3d; }
+  #status.err, #inbox-status.err { color: #c0392b; }
+  .msg { border-bottom: 1px solid #eee; padding: 10px 0; }
+  .msg:last-child { border-bottom: none; }
+  .msg-title { font-weight: 800; }
+  .msg-meta { font-size: 12px; color: #6b6580; }
+  .msg-body { font-size: 13px; margin: 2px 0; white-space: pre-wrap; word-break: break-word; }
+  .msg-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .gift-only.hidden { display: none; }
+  .type-pick { display: flex; gap: 8px; margin-top: 4px; }
+  .type-pick label { margin: 0; font-weight: 700; }
+  .switch-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+  .switch-row label { margin: 0; }
+  .switch-row input { width: 20px; height: 20px; accent-color: #6553c2; }
+  .wl-item { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #f0ece4; font-size: 14px; }
+  .wl-item:last-child { border-bottom: none; }
+  .wl-item input { width: 18px; height: 18px; accent-color: #6553c2; }
+  .wl-uid { color: #6b6580; font-size: 12px; }
+  .head-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+</style>
+</head>
+<body>
+<div class="head-row">
+  <div>
+    <h1>🛠️ Admin Panel</h1>
+    <p class="muted">Maintenance server + kotak masuk pemain MABAR.io. Halaman ini TIDAK ditautkan dari aplikasi.</p>
+  </div>
+  <button id="btn-logout" class="btn secondary small">Keluar</button>
+</div>
+
+<div class="card">
+  <h2>🔧 Maintenance Server</h2>
+  <p class="muted">Saat mode maintenance aktif, pemain yang tidak ada di whitelist tidak bisa masuk — mereka melihat layar maintenance. Pemain whitelist tetap bisa bermain untuk pengujian.</p>
+  <div class="switch-row">
+    <input id="maint-enabled" type="checkbox">
+    <label for="maint-enabled">Mode maintenance aktif</label>
+  </div>
+  <label for="maint-scheduled">Matikan server pada (jadwal shutdown)</label>
+  <input id="maint-scheduled" type="datetime-local">
+  <label for="maint-return">Perkiraan kembali</label>
+  <input id="maint-return" type="datetime-local">
+  <label for="maint-announcement">Teks pengumuman</label>
+  <input id="maint-announcement" type="text" maxlength="200" value="server will be maintenance" placeholder="server will be maintenance">
+  <label>Whitelist — akun yang tetap bisa masuk saat maintenance</label>
+  <div id="whitelist"><p class="muted">Memuat akun…</p></div>
+  <div class="row" style="margin-top:10px">
+    <div><input id="wl-uid" type="text" placeholder="Tambah UID manual"></div>
+    <div style="flex:0 0 auto"><button id="btn-wl-add" class="btn small">+ Tambah</button></div>
+  </div>
+  <button id="btn-save-maint" class="btn">💾 Simpan Maintenance</button>
+  <div id="status"></div>
+</div>
+
+<div class="card">
+  <h2>📬 Inbox — Kirim Pesan ke Pemain</h2>
+  <p class="muted">Kirim pengumuman (broadcast) atau hadiah gratis (gift) ke semua pemain atau ke satu pemain tertentu.</p>
+  <label for="recipient">Penerima</label>
+  <select id="recipient"><option value="">Semua pemain (broadcast)</option></select>
+  <div class="row">
+    <div>
+      <label>Tipe pesan</label>
+      <div class="type-pick">
+        <label><input type="radio" name="msg-type" value="broadcast" checked> 📢 Broadcast</label>
+        <label><input type="radio" name="msg-type" value="gift"> 🎁 Gift</label>
+      </div>
+    </div>
+  </div>
+  <label for="title">Judul (maks 80 karakter)</label>
+  <input id="title" type="text" maxlength="80" placeholder="cth: Hadiah Kompensasi">
+  <label for="body">Isi (maks 1000 karakter)</label>
+  <textarea id="body" maxlength="1000" placeholder="cth: Maaf atas gangguan tadi — ini hadiah untukmu!"></textarea>
+  <div id="gift-fields" class="gift-only hidden">
+    <div class="row">
+      <div>
+        <label for="coins">Coin hadiah</label>
+        <input id="coins" type="number" min="0" max="100000" value="0">
+      </div>
+      <div>
+        <label for="avatar">Avatar hadiah (opsional)</label>
+        <select id="avatar"><option value="">— tidak ada —</option></select>
+      </div>
+      <div>
+        <label for="frame">Bingkai hadiah (opsional)</label>
+        <select id="frame"><option value="">— tidak ada —</option></select>
+      </div>
+    </div>
+    <p class="muted">Isi Coin dan/atau pilih avatar/bingkai — minimal satu hadiah. Avatar hewan gratis tidak ada di daftar (sudah gratis untuk semua).</p>
+  </div>
+  <label for="expires">Kedaluarsa (opsional — kosong = tidak pernah)</label>
+  <input id="expires" type="datetime-local">
+  <button id="btn-send" class="btn">📨 Kirim Pesan</button>
+  <button id="btn-refresh" class="btn secondary">🔄 Muat Ulang Daftar</button>
+  <div id="inbox-status"></div>
+</div>
+
+<div class="card">
+  <h2>Pesan Terkirim</h2>
+  <div id="list"><p class="muted">Memuat…</p></div>
+</div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const statusEl = $('status');
+const inboxStatusEl = $('inbox-status');
+function setStatus(msg, ok) {
+  statusEl.textContent = msg;
+  statusEl.className = ok === true ? 'ok' : ok === false ? 'err' : '';
+}
+function setInboxStatus(msg, ok) {
+  inboxStatusEl.textContent = msg;
+  inboxStatusEl.className = ok === true ? 'ok' : ok === false ? 'err' : '';
+}
+// Session cookie (same-origin): no token input, no server-URL input.
+async function api(path, method, body) {
+  const res = await fetch(path, {
+    method: method || 'GET',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch { /* plain-text error */ }
+  if (!res.ok) throw new Error(data && data.message ? data.message : (text || ('HTTP ' + res.status)));
+  return data;
+}
+// datetime-local shows local browser time; the server stores ms epoch.
+function toLocalInput(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  return new Date(ms - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+function fromLocalInput(value) {
+  return value ? new Date(value).getTime() : null;
+}
+function shortUid(uid) {
+  return uid.length > 14 ? uid.slice(0, 8) + '…' + uid.slice(-4) : uid;
+}
+
+// ---------- Maintenance ----------
+const whitelist = new Set();
+let accounts = [];
+function renderWhitelist() {
+  const box = $('whitelist');
+  box.innerHTML = '';
+  const rows = [];
+  for (const a of accounts) rows.push({ uid: a.uid, nickname: a.nickname });
+  for (const uid of whitelist) {
+    if (!rows.some((r) => r.uid === uid)) rows.push({ uid, nickname: null });
+  }
+  if (!rows.length) { box.innerHTML = '<p class="muted">Belum ada akun yang pernah login.</p>'; return; }
+  for (const r of rows) {
+    const div = document.createElement('div');
+    div.className = 'wl-item';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = whitelist.has(r.uid);
+    cb.onchange = () => {
+      if (cb.checked) whitelist.add(r.uid); else whitelist.delete(r.uid);
+    };
+    div.appendChild(cb);
+    const label = document.createElement('span');
+    label.textContent = (r.nickname || '—') + ' ';
+    const uidSpan = document.createElement('span');
+    uidSpan.className = 'wl-uid';
+    uidSpan.textContent = shortUid(r.uid);
+    label.appendChild(uidSpan);
+    div.appendChild(label);
+    box.appendChild(div);
+  }
+}
+async function loadMaintenance() {
+  try {
+    const data = await api('/admin/maintenance', 'GET');
+    const m = data.maintenance || {};
+    $('maint-enabled').checked = !!m.enabled;
+    $('maint-scheduled').value = toLocalInput(m.scheduledAt);
+    $('maint-return').value = toLocalInput(m.estimatedReturnAt);
+    if (typeof m.announcement === 'string' && m.announcement) $('maint-announcement').value = m.announcement;
+    whitelist.clear();
+    for (const uid of (m.whitelist || [])) whitelist.add(uid);
+    renderWhitelist();
+  } catch (e) {
+    setStatus('Gagal memuat maintenance: ' + e.message, false);
+  }
+}
+async function loadAccounts() {
+  try {
+    const data = await api('/admin/accounts', 'GET');
+    accounts = data.accounts || [];
+    renderWhitelist();
+    renderRecipientSelect();
+  } catch (e) {
+    $('whitelist').innerHTML = '<p class="muted">Gagal memuat akun: ' + e.message + '</p>';
+  }
+}
+// Personal message recipient (Sensei 2026-11-08): broadcast by
+// default, or one player as "nickname - uid - coins".
+function renderRecipientSelect() {
+  const sel = $('recipient');
+  const current = sel.value;
+  sel.innerHTML = '';
+  const all = document.createElement('option');
+  all.value = '';
+  all.textContent = 'Semua pemain (broadcast)';
+  sel.appendChild(all);
+  for (const a of accounts) {
+    const o = document.createElement('option');
+    o.value = a.uid;
+    o.textContent = a.nickname + ' - ' + a.uid + ' - ' + (a.coins || 0) + ' Coin';
+    sel.appendChild(o);
+  }
+  if (current && accounts.some((a) => a.uid === current)) sel.value = current;
+}
+$('btn-wl-add').onclick = () => {
+  const uid = $('wl-uid').value.trim();
+  if (!uid) return;
+  whitelist.add(uid);
+  $('wl-uid').value = '';
+  renderWhitelist();
+};
+$('btn-save-maint').onclick = async () => {
+  $('btn-save-maint').disabled = true;
+  try {
+    const body = {
+      enabled: $('maint-enabled').checked,
+      scheduledAt: fromLocalInput($('maint-scheduled').value),
+      estimatedReturnAt: fromLocalInput($('maint-return').value),
+      announcement: $('maint-announcement').value.trim() || 'server will be maintenance',
+      whitelist: Array.from(whitelist),
+    };
+    await api('/admin/maintenance', 'POST', body);
+    setStatus('Maintenance tersimpan.', true);
+  } catch (e) {
+    setStatus('Gagal simpan: ' + e.message, false);
+  } finally {
+    $('btn-save-maint').disabled = false;
+  }
+};
+$('btn-logout').onclick = async () => {
+  try { await api('/admin/session/logout', 'POST', {}); } catch { /* session already gone */ }
+  location.reload();
+};
+
+// ---------- Inbox (ported from the old admin inbox page) ----------
+function giftLabel(m) {
+  if (m.type !== 'gift' || !m.gift) return '';
+  const parts = [];
+  if (m.gift.coins > 0) parts.push('+' + m.gift.coins.toLocaleString('id-ID') + ' Coin');
+  if (m.gift.avatarId) parts.push('avatar ' + m.gift.avatarId);
+  if (m.gift.frameId) parts.push('bingkai ' + m.gift.frameId);
+  return parts.length ? '🎁 ' + parts.join(' + ') : '';
+}
+async function loadList() {
+  const box = $('list');
+  try {
+    const data = await api('/admin/inbox', 'GET');
+    const list = data.messages || [];
+    if (!list.length) { box.innerHTML = '<p class="muted">Belum ada pesan.</p>'; return; }
+    box.innerHTML = '';
+    for (const m of list) {
+      const div = document.createElement('div');
+      div.className = 'msg';
+      const when = m.createdAt ? new Date(m.createdAt).toLocaleString('id-ID') : '';
+      const exp = m.expiresAt ? ' · kedaluwarsa ' + new Date(m.expiresAt).toLocaleString('id-ID') : '';
+      const rc = m.recipientUid ? ' · untuk ' + shortUid(m.recipientUid) : '';
+      const head = document.createElement('div');
+      head.className = 'msg-head';
+      const t = document.createElement('div');
+      const title = document.createElement('span');
+      title.className = 'msg-title';
+      title.textContent = (m.type === 'gift' ? '🎁 ' : '📢 ') + m.title;
+      t.appendChild(title);
+      const meta = document.createElement('div');
+      meta.className = 'msg-meta';
+      meta.textContent = when + exp + rc;
+      t.appendChild(meta);
+      head.appendChild(t);
+      const del = document.createElement('button');
+      del.className = 'btn danger';
+      del.textContent = 'Hapus';
+      del.onclick = async () => {
+        if (!confirm('Hapus pesan "' + m.title + '"? Pemain yang belum klaim tidak akan bisa klaim lagi.')) return;
+        try {
+          await api('/admin/inbox', 'POST', { action: 'delete', msgId: m.id });
+          setInboxStatus('Pesan dihapus.', true);
+          loadList();
+        } catch (e) { setInboxStatus('Gagal hapus: ' + e.message, false); }
+      };
+      head.appendChild(del);
+      div.appendChild(head);
+      const body = document.createElement('div');
+      body.className = 'msg-body';
+      body.textContent = m.body;
+      div.appendChild(body);
+      const g = giftLabel(m);
+      if (g) {
+        const gl = document.createElement('div');
+        gl.className = 'msg-meta';
+        gl.textContent = g;
+        div.appendChild(gl);
+      }
+      box.appendChild(div);
+    }
+  } catch (e) {
+    box.innerHTML = '<p class="muted">Gagal memuat daftar: ' + e.message + '</p>';
+  }
+}
+async function loadManifests() {
+  try {
+    const av = await (await fetch('/assets/avatars/avatars.json', { credentials: 'same-origin' })).json();
+    for (const a of (av.avatars || [])) {
+      if (!a.file) continue; // hewan gratis tidak dihadiahkan
+      const o = document.createElement('option');
+      o.value = a.id;
+      // Unreleased items (Sensei 2026-11-08) CAN be gifted — label
+      // them so the admin knows they are not in the shop yet.
+      o.textContent = a.name + ' (' + (a.tier || '') + ')' + (a.available === false ? ' — belum rilis' : '');
+      $('avatar').appendChild(o);
+    }
+  } catch (e) { console.warn('[cPanel] gagal memuat /assets/avatars/avatars.json:', e && e.message ? e.message : e); }
+  try {
+    const fr = await (await fetch('/assets/frames/frames.json', { credentials: 'same-origin' })).json();
+    for (const f of (fr.frames || [])) {
+      const o = document.createElement('option');
+      o.value = f.id;
+      o.textContent = f.name + ' (' + (f.tier || '') + ')';
+      $('frame').appendChild(o);
+    }
+  } catch (e) { console.warn('[cPanel] gagal memuat /assets/frames/frames.json:', e && e.message ? e.message : e); }
+}
+function currentType() {
+  return document.querySelector('input[name="msg-type"]:checked').value;
+}
+document.querySelectorAll('input[name="msg-type"]').forEach((r) => {
+  r.addEventListener('change', () => {
+    $('gift-fields').classList.toggle('hidden', currentType() !== 'gift');
+  });
+});
+$('btn-send').onclick = async () => {
+  const type = currentType();
+  const message = {
+    type,
+    title: $('title').value.trim(),
+    body: $('body').value.trim(),
+    recipientUid: $('recipient').value || null,
+    gift: type === 'gift' ? {
+      coins: Math.max(0, parseInt($('coins').value || '0', 10) || 0),
+      avatarId: $('avatar').value || null,
+      frameId: $('frame').value || null,
+    } : null,
+    expiresAt: $('expires').value ? new Date($('expires').value).getTime() : null,
+  };
+  $('btn-send').disabled = true;
+  try {
+    const r = await api('/admin/inbox', 'POST', { action: 'send', message });
+    setInboxStatus('Terkirim! ID: ' + r.message.id, true);
+    $('title').value = '';
+    $('body').value = '';
+    loadList();
+  } catch (e) {
+    setInboxStatus('Gagal kirim: ' + e.message, false);
+  } finally {
+    $('btn-send').disabled = false;
+  }
+};
+$('btn-refresh').onclick = () => loadList();
+
+loadMaintenance();
+loadAccounts();
+loadManifests();
+loadList();
+// Default expiry (Sensei 2026-11-08): tomorrow, so the admin can
+// send quickly; still editable or clearable (empty = never expires).
+$('expires').value = toLocalInput(Date.now() + 86400000);
+</script>
+</body>
+</html>

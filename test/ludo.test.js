@@ -1,16 +1,16 @@
 'use strict';
+// Ludo classic engine tests (rebuilt 2026-11-04, Sensei):
+// no cards — classic rules + phase machine + animation events.
 const test = require('node:test');
 const assert = require('node:assert');
 const ludo = require('../game/ludo');
 
-function fresh() { return ludo.newGame(() => 0.5); }
+function fresh() { return ludo.newGame(); }
 function setTrack(st, player, token, progress) {
   st.players[player].tokens[token].progress = progress;
 }
-function handOf(st, player, kinds) {
-  st.players[player].hand = kinds.map((kind, i) => ({ id: `h${player}-${i}`, kind, group: ludo.CARD_DEFS[kind].group }));
-}
 
+// ---------- classic rules ----------
 test('dadu 6: jalan dulu, lalu giliran yang sama kocok lagi', () => {
   const st = fresh();
   st.dice = 6; st.sixCount = 1;
@@ -20,22 +20,7 @@ test('dadu 6: jalan dulu, lalu giliran yang sama kocok lagi', () => {
   const f = ludo.afterMoveFlow(st, r);
   assert.equal(f.extra, true);
   assert.equal(st.turn, 0);
-  assert.equal(st.phase, 'roll');
-});
-
-test('afterMoveFlow tanpa extra: kembalikan endTurn:true, engine tidak oper giliran sendiri', () => {
-  const st = fresh();
-  st.phase = 'move'; st.dice = 3; st.sixCount = 0;
-  setTrack(st, 0, 0, 10);
-  const r = ludo.applyMove(st, 0, 0, 3, 3);
-  assert.equal(r.ok, true);
-  const f = ludo.afterMoveFlow(st, r);
-  assert.equal(f.endTurn, true);
-  assert.equal(f.extra, false);
-  // Engine tidak lagi memajukan giliran sendiri; server yang
-  // menjalankan ceremony 'end' -> 'standby' -> 'roll'.
-  assert.equal(st.turn, 0);
-  assert.equal(st.phase, 'move');
+  assert.equal(st.phase, ludo.PHASE_ROLL);
 });
 
 test('cap 6 tersembunyi: kocokan ke-4 setelah 3x enam bukan 6', () => {
@@ -43,393 +28,322 @@ test('cap 6 tersembunyi: kocokan ke-4 setelah 3x enam bukan 6', () => {
   st.sixCount = 3;
   for (let i = 0; i < 50; i++) {
     const d = ludo.rollDice(st, () => 0.999);
-    assert.ok(d >= 1 && d <= 5, `kocokan ke-4 harus 1-5, dapat ${d}`);
+    assert.ok(d >= 1 && d <= 5, `dadu harus 1-5, dapat ${d}`);
   }
-  const st2 = fresh();
-  st2.sixCount = 2;
-  assert.equal(ludo.rollDice(st2, () => 0.999), 6);
+});
+
+// ---------- weighted "lucky" dice v3 (Sensei 2026-11-06, P1) ----------
+// Tujuan: percepat game — bidak lebih cepat keluar dari sangkar.
+// HANYA dadu yang diubah (animasi + timer + aturan tidak disentuh).
+// Single random call, distribusi eksplisit.
+test('dadu hoki v3: 4 di sangkar -> 6:75%, 1-5:5% each', () => {
+  const st = fresh();
+  st.turn = 0; // all 4 in base
+  assert.equal(ludo.rollDice(st, () => 0.0), 6);   // <0.75 -> 6
+  assert.equal(ludo.rollDice(st, () => 0.74), 6);  // <0.75 -> 6
+  assert.equal(ludo.rollDice(st, () => 0.75), 1);  // 0.75-0.80 -> 1
+  assert.equal(ludo.rollDice(st, () => 0.79), 1);
+  assert.equal(ludo.rollDice(st, () => 0.80), 2);  // 0.80-0.85 -> 2
+  assert.equal(ludo.rollDice(st, () => 0.84), 2);
+  assert.equal(ludo.rollDice(st, () => 0.85), 3);  // 0.85-0.90 -> 3
+  assert.equal(ludo.rollDice(st, () => 0.89), 3);
+  assert.equal(ludo.rollDice(st, () => 0.90), 4);  // 0.90-0.95 -> 4
+  assert.equal(ludo.rollDice(st, () => 0.94), 4);
+  assert.equal(ludo.rollDice(st, () => 0.95), 5);  // 0.95-1.0 -> 5
+  assert.equal(ludo.rollDice(st, () => 0.99), 5);
+});
+
+test('dadu hoki v3: 3 di sangkar -> 6:60%, 1-5:8% each', () => {
+  const st = fresh();
+  st.turn = 0;
+  setTrack(st, 0, 0, 10); // 1 out, 3 in base
+  assert.equal(ludo.rollDice(st, () => 0.0), 6);   // <0.60 -> 6
+  assert.equal(ludo.rollDice(st, () => 0.59), 6);
+  assert.equal(ludo.rollDice(st, () => 0.60), 1);  // 0.60-0.68 -> 1
+  assert.equal(ludo.rollDice(st, () => 0.67), 1);
+  assert.equal(ludo.rollDice(st, () => 0.68), 2);  // 0.68-0.76 -> 2
+  assert.equal(ludo.rollDice(st, () => 0.75), 2);
+  assert.equal(ludo.rollDice(st, () => 0.76), 3);  // 0.76-0.84 -> 3
+  assert.equal(ludo.rollDice(st, () => 0.83), 3);
+  assert.equal(ludo.rollDice(st, () => 0.84), 4);  // 0.84-0.92 -> 4
+  assert.equal(ludo.rollDice(st, () => 0.91), 4);
+  assert.equal(ludo.rollDice(st, () => 0.92), 5);  // 0.92-1.0 -> 5
+  assert.equal(ludo.rollDice(st, () => 0.99), 5);
+});
+
+test('dadu hoki v3: 2 di sangkar -> 6:40%, 1-5:12% each', () => {
+  const st = fresh();
+  st.turn = 0;
+  setTrack(st, 0, 0, 10);
+  setTrack(st, 0, 1, 20); // 2 out, 2 in base
+  assert.equal(ludo.rollDice(st, () => 0.0), 6);   // <0.40 -> 6
+  assert.equal(ludo.rollDice(st, () => 0.39), 6);
+  assert.equal(ludo.rollDice(st, () => 0.40), 1);  // 0.40-0.52 -> 1
+  assert.equal(ludo.rollDice(st, () => 0.51), 1);
+  assert.equal(ludo.rollDice(st, () => 0.52), 2);  // 0.52-0.64 -> 2
+  assert.equal(ludo.rollDice(st, () => 0.63), 2);
+  assert.equal(ludo.rollDice(st, () => 0.64), 3);  // 0.64-0.76 -> 3
+  assert.equal(ludo.rollDice(st, () => 0.75), 3);
+  assert.equal(ludo.rollDice(st, () => 0.76), 4);  // 0.76-0.88 -> 4
+  assert.equal(ludo.rollDice(st, () => 0.87), 4);
+  assert.equal(ludo.rollDice(st, () => 0.88), 5);  // 0.88-1.0 -> 5
+  assert.equal(ludo.rollDice(st, () => 0.99), 5);
+});
+
+test('dadu hoki v3: 1 di sangkar -> normal uniform (1/6 tiap angka)', () => {
+  const st = fresh();
+  st.turn = 0;
+  setTrack(st, 0, 0, 10);
+  setTrack(st, 0, 1, 20);
+  setTrack(st, 0, 2, 30); // 3 out -> no weighting
+  // Unified formula (Sensei 2026-11-10): the same 1/6 distribution,
+  // only the rand->face mapping moved (6 first, then 1-5 in order).
+  assert.equal(ludo.rollDice(st, () => 0.0), 6);
+  assert.equal(ludo.rollDice(st, () => 0.16), 6);
+  assert.equal(ludo.rollDice(st, () => 0.17), 1);
+  assert.equal(ludo.rollDice(st, () => 0.33), 1);
+  assert.equal(ludo.rollDice(st, () => 0.34), 2);
+  assert.equal(ludo.rollDice(st, () => 0.5), 3);
+  assert.equal(ludo.rollDice(st, () => 0.67), 4);
+  assert.equal(ludo.rollDice(st, () => 0.84), 5);
+  assert.equal(ludo.rollDice(st, () => 0.99), 5);
+});
+
+test('dadu hoki v2: 6-cap tetap berlaku', () => {
+  const st = fresh();
+  st.turn = 0;
+  st.sixCount = 3;
+  for (let i = 0; i < 50; i++) {
+    const d = ludo.rollDice(st, () => 0.0);
+    assert.ok(d >= 1 && d <= 5, `6-cap: harus 1-5, dapat ${d}`);
+  }
 });
 
 test('keluar base hanya dadu asli 6', () => {
   const st = fresh();
-  assert.equal(ludo.legalMoves(st, 0, 3, 3).length, 0);
-  const moves = ludo.legalMoves(st, 0, 3, 6);
+  assert.equal(ludo.legalMoves(st, 0, 5, 5).length, 0);
+  const moves = ludo.legalMoves(st, 0, 6, 6);
   assert.equal(moves.length, 4);
-  assert.equal(moves[0].kind, 'exit');
+  assert.ok(moves.every((m) => m.kind === 'exit' && m.from === -1 && m.to === 0));
 });
 
-test('makan: mendarat tepat di token lawan non-aman memicu stomp defense (Sensei 2026-11-03)', () => {
+test('makan: mendarat tepat di token lawan non-aman memulangkannya', () => {
   const st = fresh();
-  setTrack(st, 0, 0, 9); // abs 9, +1 -> abs 10
-  setTrack(st, 1, 0, 49); // green offset 13 + 49 = 62 % 52 = 10
+  setTrack(st, 0, 0, 8); // abs 8 -> +1 = abs 9
+  setTrack(st, 1, 0, 48); // player 1 abs (13+48)%52 = 9
   const r = ludo.applyMove(st, 0, 0, 1, 1);
   assert.equal(r.ok, true);
-  assert.equal(r.needsStompDefense, true);
-  assert.equal(r.victims.length, 1);
-  // Victim accepts (no defense card): goes home.
-  const r2 = ludo.resolveDefenseStep(st, { attack: { kind: 'stomp', attacker: 0, targetPlayer: 1, targetToken: 0 }, defender: 1, victim: { player: 1, token: 0 } }, null);
-  assert.equal(r2.done, true);
-  assert.equal(r2.killed.length, 1);
+  assert.equal(r.captured.length, 1);
   assert.equal(st.players[1].tokens[0].progress, -1);
 });
 
-test('stomp defense: AntiStep membatalkan injakan, kedua bidak menumpuk', () => {
+test('P5: capture dihitung per pemain (st.captures)', () => {
   const st = fresh();
-  setTrack(st, 0, 0, 9);
-  setTrack(st, 1, 0, 49);
-  handOf(st, 1, ['antistep']);
+  assert.deepEqual(st.captures, [0, 0, 0, 0], 'awal: belum ada yang makan');
+  setTrack(st, 0, 0, 8); // abs 8 -> +1 = abs 9
+  setTrack(st, 1, 0, 48); // player 1 abs (13+48)%52 = 9
   const r = ludo.applyMove(st, 0, 0, 1, 1);
-  assert.equal(r.needsStompDefense, true);
-  const r2 = ludo.resolveDefenseStep(st, { attack: { kind: 'stomp', attacker: 0, targetPlayer: 1, targetToken: 0 }, defender: 1, victim: { player: 1, token: 0 } }, 'h1-0');
-  assert.equal(r2.done, true);
-  assert.equal(r2.defended, true);
-  // Both pawns stay on the square.
-  assert.equal(st.players[0].tokens[0].progress, 10);
-  assert.equal(st.players[1].tokens[0].progress, 49);
+  assert.equal(r.captured.length, 1);
+  assert.equal(st.captures[0], 1, 'pemakan tercatat 1×');
+  assert.equal(st.captures[1], 0, 'korban tidak tercatat');
+  // Petak aman: tidak ada yang dimakan, counter tidak naik.
+  const st2 = fresh();
+  setTrack(st2, 0, 0, 7); // abs 7 -> +1 = abs 8 (safe)
+  setTrack(st2, 1, 0, 47); // player 1 abs (13+47)%52 = 8 (safe)
+  const r2 = ludo.applyMove(st2, 0, 0, 1, 1);
+  assert.equal(r2.captured.length, 0);
+  assert.equal(st2.captures[0], 0, 'petak aman: counter tetap 0');
 });
 
 test('petak aman: token di petak aman tidak bisa dimakan', () => {
   const st = fresh();
-  setTrack(st, 0, 0, 7); // abs 7, +1 -> abs 8 = bintang aman
-  setTrack(st, 1, 0, 47); // green 13+47=60%52=8
+  setTrack(st, 0, 0, 7); // abs 7 -> +1 = abs 8 (safe)
+  setTrack(st, 1, 0, 47); // player 1 abs (13+47)%52 = 8 (safe)
   const r = ludo.applyMove(st, 0, 0, 1, 1);
+  assert.equal(r.ok, true);
   assert.equal(r.captured.length, 0);
   assert.equal(st.players[1].tokens[0].progress, 47);
 });
 
 test('masuk home butuh angka pas: overshoot ditolak', () => {
   const st = fresh();
+  setTrack(st, 0, 0, 55);
+  assert.equal(ludo.legalMoves(st, 0, 2, 2).filter((m) => m.token === 0).length, 0);
+  const ok = ludo.legalMoves(st, 0, 1, 1).find((m) => m.token === 0);
+  assert.equal(ok.kind, 'home');
+  const r = ludo.applyMove(st, 0, 0, 1, 1);
+  assert.equal(r.enteredHome, true);
+});
+
+test('token di 56 sudah finish: tidak ada langkah legal (Sensei 2026-11-06)', () => {
+  const st = fresh();
   setTrack(st, 0, 0, 56);
-  assert.equal(ludo.legalMoves(st, 0, 2, 2).length, 0);
-  const moves = ludo.legalMoves(st, 0, 1, 1);
-  assert.equal(moves[0].kind, 'home');
-  ludo.applyMove(st, 0, 0, 1, 1);
-  assert.equal(st.players[0].tokens[0].progress, 57);
+  assert.equal(ludo.homeCount(st, 0), 1);
+  assert.equal(ludo.legalMoves(st, 0, 1, 1).filter((m) => m.token === 0).length, 0);
+  assert.equal(ludo.legalMoves(st, 0, 6, 6).filter((m) => m.token === 0).length, 0);
 });
 
-test('block skill: hanya mendarat tepat, bukan lewat, dan bukan aman', () => {
+test('extra turn saat makan', () => {
   const st = fresh();
-  setTrack(st, 0, 0, 4); // abs 4, +1 -> abs 5 = block
-  let r = ludo.applyMove(st, 0, 0, 1, 1);
-  assert.equal(r.landedSkill, true);
-  const st2 = fresh();
-  setTrack(st2, 0, 0, 4);
-  r = ludo.applyMove(st2, 0, 0, 2, 2); // lewat 5, mendarat 6
-  assert.equal(r.landedSkill, false);
-  assert.equal(ludo.SAFE_SQUARES.includes(5), false);
-  // token di block bisa dimakan: lawan mendarat di abs 5
-  // (Sensei 2026-11-03: stomp now requires defense, not auto-capture).
-  setTrack(st, 1, 0, 43); // green 13+43=56%52=4, +1 -> abs 5
-  const r2 = ludo.applyMove(st, 1, 0, 1, 1);
-  assert.equal(r2.needsStompDefense, true);
-  assert.equal(r2.victims.length, 1);
-  assert.equal(r2.victims[0].player, 0);
+  setTrack(st, 0, 0, 8);
+  setTrack(st, 1, 0, 48);
+  st.dice = 1;
+  const r = ludo.applyMove(st, 0, 0, 1, 1);
+  const f = ludo.afterMoveFlow(st, r);
+  assert.equal(f.extra, true);
+  assert.equal(st.turn, 0);
 });
 
-test('deck 64 kartu: attack/defense 4 copy, netral bervariasi (Sensei 2026-11-03)', () => {
+test('extra turn saat masuk home', () => {
   const st = fresh();
-  assert.equal(st.deck.length, 64);
-  const counts = {};
-  for (const c of st.deck) counts[c.kind] = (counts[c.kind] || 0) + 1;
-  assert.equal(Object.keys(counts).length, 13); // 4 attack + 4 defense + 5 netral
-  // Attack & defense: 4 copy each.
-  for (const k of ['sniper', 'ranjau', 'seret', 'beku', 'perisai', 'antistep', 'teleport', 'escape']) {
-    assert.equal(counts[k], 4, k);
-  }
-  // Neutral: x2/+1/+2/+3 @6, bebas @8.
-  assert.equal(counts['x2'], 6);
-  assert.equal(counts['plus1'], 6);
-  assert.equal(counts['plus2'], 6);
-  assert.equal(counts['plus3'], 6);
-  assert.equal(counts['bebas'], 8);
-  // minus1/2/3 and cermin are gone.
-  assert.equal(counts['minus1'], undefined);
-  assert.equal(counts['cermin'], undefined);
+  setTrack(st, 0, 0, 55);
+  st.dice = 1;
+  const r = ludo.applyMove(st, 0, 0, 1, 1);
+  const f = ludo.afterMoveFlow(st, r);
+  assert.equal(f.extra, true);
 });
 
-test('attack instan: tidak bisa disimpan, dipakai langsung atau hangus', () => {
-  const st = fresh();
-  const card = st.deck.find((c) => c.kind === 'sniper');
-  assert.equal(card.group, 'attack');
-  // attack tidak pernah masuk hand lewat draw biasa: server hanya
-  // menaruh defense/netral ke hand; attack diproses di fase attack.
-  // Di sini diuji: hand pemain tidak menerima attack dari helper draw
-  // bila server mengikuti kontrak (hand hanya defense/netral).
-  const drawn = ludo.drawCard(st);
-  assert.ok(drawn);
-  assert.equal(st.deck.length, 63);
-});
-
-test('simpanan gabungan maks 3 + tukar', () => {
-  const st = fresh();
-  handOf(st, 0, ['perisai', 'teleport', 'plus1']);
-  assert.equal(st.players[0].hand.length, 3);
-  // tukar: buang plus1, ambil cermin
-  const old = st.players[0].hand.find((c) => c.kind === 'plus1');
-  st.players[0].hand = st.players[0].hand.filter((c) => c.id !== old.id);
-  ludo.returnHangus(st, old);
-  st.players[0].hand.push({ id: 'new1', kind: 'antistep', group: 'defense' });
-  assert.equal(st.players[0].hand.length, 3);
-  assert.ok(st.players[0].hand.some((c) => c.kind === 'antistep'));
-  assert.ok(st.deck.some((c) => c.id === old.id));
-});
-
-test('hangus balik deck, terpakai hilang', () => {
-  const st = fresh();
-  const before = st.deck.length;
-  const card = ludo.drawCard(st);
-  ludo.returnHangus(st, card);
-  assert.equal(st.deck.length, before);
-  assert.ok(st.deck.some((c) => c.id === card.id));
-  // terpakai: kartu yang sudah dipakai tidak dikembalikan — deck tetap
-  const used = ludo.drawCard(st);
-  assert.equal(st.deck.length, before - 1);
-  assert.ok(!st.deck.some((c) => c.id === used.id));
-});
-
-test('deck habis: draw mengembalikan null, game tetap jalan', () => {
-  const st = fresh();
-  st.deck = [];
-  assert.equal(ludo.drawCard(st), null);
-  assert.equal(st.over, false);
-});
-
-test('defense trigger: Perisai membatalkan Sniper, kartu habis', () => {
+test('giliran pindah kalau tidak ada extra (via Next manual)', () => {
   const st = fresh();
   setTrack(st, 0, 0, 10);
-  setTrack(st, 1, 0, 10);
-  handOf(st, 1, ['perisai']);
-  const card = { id: 'a1', kind: 'sniper', group: 'attack' };
-  const b = ludo.beginAttack(st, 0, card, { player: 1, token: 0 });
-  assert.equal(b.needsDefense, true);
-  const r = ludo.resolveDefenseStep(st, { attack: b.attack, defender: 1 }, 'h1-0');
-  assert.equal(r.done, true);
-  assert.equal(st.players[1].tokens[0].progress, 10);
-  assert.equal(st.players[1].hand.length, 0);
+  st.dice = 3;
+  const r = ludo.applyMove(st, 0, 0, 3, 3);
+  assert.equal(r.captured.length, 0);
+  const f = ludo.afterMoveFlow(st, r);
+  assert.equal(f.extra, false);
+  // Manual Next (Sensei 2026-11-04): turn TIDAK auto pindah
+  assert.equal(st.phase, ludo.PHASE_NEXT);
+  assert.equal(st.turn, 0);
+  // Setelah klik Next -> pindah
+  assert.equal(ludo.passTurn(st), true);
+  assert.equal(st.turn, 1);
+  assert.equal(st.phase, ludo.PHASE_ROLL);
 });
 
-test('AntiStep tidak berlaku untuk Ranjau (hanya untuk injak)', () => {
+test('pemenang: 4 token home → over', () => {
   const st = fresh();
-  setTrack(st, 1, 0, 10);
-  handOf(st, 1, ['antistep']);
-  const r = ludo.resolveDefense(st, { attack: { kind: 'ranjau', attacker: 0, targetPlayer: 1, targetToken: 0 }, defender: 1 }, 'h1-0');
-  assert.equal(r.ok, false);
+  for (let t = 0; t < 3; t++) setTrack(st, 2, t, 56);
+  setTrack(st, 2, 3, 55);
+  st.dice = 1;
+  const r = ludo.applyMove(st, 2, 3, 1, 1);
+  const f = ludo.afterMoveFlow(st, r);
+  assert.equal(f.over, true);
+  assert.equal(st.winner, 2);
+  assert.equal(st.phase, ludo.PHASE_OVER);
 });
 
-test('Ranjau: tanam di petak valid, meledak saat diinjak', () => {
+// ---------- phase machine ----------
+test('phase: roll -> move -> next -> roll (manual)', () => {
   const st = fresh();
-  // Plant ranjau at abs 10.
-  st.phase = 'attack';
-  st.pendingAttack = { kind: 'ranjau', attacker: 0, card: { id: 'a2', kind: 'ranjau', group: 'attack' } };
-  st.players[0].hand.push({ id: 'a2', kind: 'ranjau', group: 'attack' });
-  const b = ludo.beginAttack(st, 0, { id: 'a2', kind: 'ranjau', group: 'attack' }, {});
-  assert.equal(b.needsPlant, true);
-  assert.equal(st.phase, 'plantRanjau');
-  const pr = ludo.plantRanjau(st, 0, 'a2', 10);
-  assert.equal(pr.ok, true);
-  assert.equal(st.mines.length, 1);
-  assert.equal(st.mines[0].abs, 10);
-  // Mine icon removed after explosion (Sensei 2026-11-03).
-  ludo.consumeMine(st, st.mines[0].id);
-  assert.equal(st.mines.length, 0);
-});
-
-test('Ranjau: tidak bisa tanam di petak aman', () => {
-  const st = fresh();
-  st.phase = 'plantRanjau';
-  st.pendingPlant = { player: 0, cardId: 'a2' };
-  st.players[0].hand.push({ id: 'a2', kind: 'ranjau', group: 'attack' });
-  const r = ludo.plantRanjau(st, 0, 'a2', 0); // abs 0 is safe
-  assert.equal(r.ok, false);
-});
-
-test('always-defense: target tanpa kartu defense tetap ditanya (Sensei 2026-11-03)', () => {
-  const st = fresh();
+  assert.equal(st.phase, ludo.PHASE_ROLL);
+  st.dice = 3; st.steps = 3; st.phase = ludo.PHASE_MOVE;
   setTrack(st, 0, 0, 10);
-  setTrack(st, 1, 0, 10); // korban: tangan kosong, tanpa kartu defense
-  const b = ludo.beginAttack(st, 0, { id: 'a5', kind: 'sniper', group: 'attack' }, { player: 1, token: 0 });
-  assert.equal(b.needsDefense, true); // tetap prompt, bukan auto-kill
-  const r = ludo.resolveDefenseStep(st, { attack: b.attack, defender: 1 }, null); // terima serangan
-  assert.equal(r.done, true);
-  assert.equal(st.players[1].tokens[0].progress, -1); // sniper membunuh
+  const r = ludo.applyMove(st, 0, 0, 3, 3);
+  ludo.afterMoveFlow(st, r);
+  // Manual Next (Sensei 2026-11-04): move -> next, bukan langsung roll
+  assert.equal(st.phase, ludo.PHASE_NEXT);
+  assert.equal(st.turn, 0);
+  ludo.passTurn(st);
+  assert.equal(st.phase, ludo.PHASE_ROLL);
+  assert.equal(st.turn, 1);
 });
 
-test('TURN phase machine: myPhase eksplisit per pemain (Sensei 2026-11-03)', () => {
+test('myPhase: pemegang giliran dapat phase, lainnya waiting', () => {
   const st = fresh();
-  st.phase = 'move'; st.turn = 0;
-  // Pemegang giliran: fasenya = st.phase.
-  assert.equal(ludo.toClient(st, 0).myPhase, 'move');
-  // Bukan giliran, tidak diserang: waiting.
-  assert.equal(ludo.toClient(st, 1).myPhase, 'waiting');
-  // Korban defense: defense (bukan waiting).
-  st.phase = 'defense';
-  st.pendingDefense = { defender: 1, attack: { kind: 'sniper', attacker: 0, targetPlayer: 1, targetToken: 0 } };
-  assert.equal(ludo.toClient(st, 1).myPhase, 'defense');
-  // Penyerang (pemegang giliran) tetap di fase defense global.
-  assert.equal(ludo.toClient(st, 0).myPhase, 'defense');
-  // Pemain ketiga yang tidak terlibat: waiting.
-  assert.equal(ludo.toClient(st, 2).myPhase, 'waiting');
+  st.phase = ludo.PHASE_MOVE;
+  assert.equal(ludo.toClient(st, 0).myPhase, ludo.PHASE_MOVE);
+  assert.equal(ludo.toClient(st, 1).myPhase, ludo.PHASE_WAITING);
+  assert.equal(ludo.toClient(st, 3).myPhase, ludo.PHASE_WAITING);
 });
 
-test('lastRoll: angka dadu no-move roll tersedia untuk animasi klien', () => {
+test('endTurn: giliran pindah + phase roll + sixCount reset', () => {
   const st = fresh();
-  assert.equal(st.lastRoll, null);
-  // Simulasi doLudoRoll no-move: lastRoll diset sebelum endTurn.
-  st.dice = 4; st.lastRoll = st.dice;
+  st.sixCount = 2; st.dice = 4; st.steps = 4;
   ludo.endTurn(st);
-  assert.equal(st.dice, null); // endTurn tetap membersihkan dice...
-  assert.equal(st.lastRoll, 4); // ...tapi lastRoll bertahan
-  assert.equal(ludo.toClient(st, 0).lastRoll, 4);
+  assert.equal(st.turn, 1);
+  assert.equal(st.phase, ludo.PHASE_ROLL);
+  assert.equal(st.sixCount, 0);
+  assert.equal(st.dice, null);
 });
 
-test('netral hanya langkah: +3 dari 3 tidak menciptakan keluar base/kocok lagi', () => {
+// ---------- animation events ----------
+test('animEvents: id monotonik naik', () => {
   const st = fresh();
-  st.phase = 'move'; st.turn = 0; st.dice = 3; st.steps = 3;
-  handOf(st, 0, ['plus3']);
-  const r = ludo.useNeutral(st, 0, 'h0-0');
-  assert.equal(r.ok, true);
-  assert.equal(r.steps, 6);
-  assert.equal(st.dice, 3); // dadu asli tidak berubah
-  // token di base tetap tidak bisa keluar dengan langkah 6 hasil +3
-  const moves = ludo.legalMoves(st, 0, r.steps, st.dice);
-  assert.equal(moves.length, 0);
+  ludo.pushAnim(st, { kind: 'dice', player: 0, value: 4 });
+  ludo.pushAnim(st, { kind: 'move', player: 0, token: 1, from: 10, to: 14 });
+  assert.equal(st.animEvents.length, 2);
+  assert.ok(st.animEvents[1].id > st.animEvents[0].id);
 });
 
-test('netral: kartu - tidak boleh membuat langkah < 1; maks 1 per kocokan', () => {
+test('animEvents: dibersihkan tiap transisi baru', () => {
   const st = fresh();
-  st.phase = 'move'; st.turn = 0; st.dice = 1; st.steps = 1;
-  handOf(st, 0, ['bebas', 'plus1']);
-  assert.equal(ludo.useNeutral(st, 0, 'h0-0').ok, false);
-  st.dice = 5; st.steps = 5;
-  assert.equal(ludo.useNeutral(st, 0, 'h0-1').ok, true);
-  assert.equal(ludo.useNeutral(st, 0, 'h0-0').ok, false);
+  ludo.pushAnim(st, { kind: 'dice', player: 0, value: 4 });
+  ludo.clearAnim(st);
+  assert.equal(st.animEvents.length, 0);
+  ludo.pushAnim(st, { kind: 'dice', player: 1, value: 2 });
+  assert.equal(st.animEvents.length, 1);
+  assert.equal(st.animEvents[0].player, 1);
 });
 
-test('bebas pilih = langkah 1-6, bukan angka dadu', () => {
-  assert.deepEqual(ludo.neutralSteps('bebas', 2, 6), { steps: 6 });
-  assert.ok(ludo.neutralSteps('bebas', 2, 7).error);
-  assert.ok(ludo.neutralSteps('bebas', 2, 0).error);
-});
-
-test('Beku: token beku tidak bisa digerakkan selama 2 giliran (Sensei 2026-11-03)', () => {
+test('toClient membawa animEvents + playerRolls + log', () => {
   const st = fresh();
-  setTrack(st, 1, 0, 20);
-  st.frozen.push({ player: 1, token: 0, turns: 2 });
-  assert.equal(ludo.legalMoves(st, 1, 3, 3).filter((m) => m.token === 0).length, 0);
-  ludo.clearFrozenForTurn(st, 1); // giliran 1 selesai: masih beku
-  assert.equal(ludo.isFrozen(st, 1, 0), true);
-  assert.equal(ludo.legalMoves(st, 1, 3, 3).filter((m) => m.token === 0).length, 0);
-  ludo.clearFrozenForTurn(st, 1); // giliran 2 selesai: cair
-  assert.equal(ludo.isFrozen(st, 1, 0), false);
+  st.playerRolls[0] = 5;
+  ludo.pushAnim(st, { kind: 'dice', player: 0, value: 5 });
+  ludo.pushLog(st, 'tes log');
+  const c = ludo.toClient(st, 0);
+  assert.equal(c.animEvents.length, 1);
+  assert.equal(c.animEvents[0].kind, 'dice');
+  assert.deepEqual(c.playerRolls, [5, null, null, null]);
+  assert.deepEqual(c.log, ['tes log']);
 });
 
-test('toClient tidak membocorkan tangan lawan atau urutan deck', () => {
+test('log: maksimal 50 entri', () => {
   const st = fresh();
-  handOf(st, 0, ['perisai']);
-  handOf(st, 1, ['antistep']);
-  const snap = ludo.toClient(st, 0);
-  assert.deepEqual(snap.players[0].hand.map((c) => c.kind), ['perisai']);
-  assert.equal(snap.players[1].hand, undefined);
-  assert.equal(snap.players[1].handCount, 1);
-  assert.equal(snap.deckCount, 64);
-  assert.ok(!('deck' in snap));
+  for (let i = 0; i < 70; i++) ludo.pushLog(st, `e${i}`);
+  assert.equal(st.log.length, 50);
+  assert.equal(st.log[0], 'e20');
 });
 
-test('bot attack: format mentah bot gagal, format terjemahan server berhasil (Sniper + Perisai)', () => {
-  // Regression test for the Oct 2026 bot-attack hang. The server's
-  // doLudoAttack builds the engine target from the HUMAN-client
-  // shape {targetPlayer, targetToken}: passing the bot shape
-  // {player, token} through raw (as ludoBotStep used to do) makes
-  // it read targetPlayer/targetToken as undefined, so beginAttack
-  // rejects the target — and the caller ignored the failure without
-  // a sync or a new timer, hanging the game until the 60s timeout.
+test('legalMoves hanya untuk pemegang giliran di phase move', () => {
   const st = fresh();
-  setTrack(st, 0, 0, 10);
-  setTrack(st, 1, 0, 10);
-  handOf(st, 1, ['perisai']);
-  const card = { id: 'a1', kind: 'sniper', group: 'attack' };
-  const rawBot = ludo.botChooseAttack(st, 0, card);
-  assert.deepEqual(rawBot, { player: 1, token: 0 });
-  // Old server path: doLudoAttack would build
-  // {player: rawBot.targetPlayer, token: rawBot.targetToken} =
-  // {player: undefined, token: undefined} for beginAttack.
-  assert.equal(ludo.beginAttack(st, 0, card, { player: rawBot.targetPlayer, token: rawBot.targetToken }).ok, false);
-  // Fixed server path (ludoBotStep translates bot -> client shape,
-  // doLudoAttack translates client -> engine shape):
-  const translated = { player: rawBot.player, token: rawBot.token };
-  const b = ludo.beginAttack(st, 0, card, translated);
-  assert.equal(b.needsDefense, true);
-  assert.equal(b.defender, 1);
-  const r = ludo.resolveDefenseStep(st, { attack: b.attack, defender: 1 }, 'h1-0');
-  assert.equal(r.done, true);
-  assert.equal(st.players[1].tokens[0].progress, 10);
-  assert.equal(st.players[1].hand.length, 0);
+  st.phase = ludo.PHASE_MOVE; st.dice = 6; st.steps = 6;
+  assert.ok(ludo.toClient(st, 0).legalMoves.length > 0);
+  assert.equal(ludo.toClient(st, 1).legalMoves.length, 0);
+  st.phase = ludo.PHASE_ROLL;
+  assert.equal(ludo.toClient(st, 0).legalMoves.length, 0);
 });
 
-test('bot attack Ranjau: botChooseAttack menemukan petak strategis', () => {
+// ---------- bot ----------
+test('bot: prioritas keluar base, lalu makan', () => {
   const st = fresh();
-  setTrack(st, 0, 0, 10);
-  setTrack(st, 1, 0, 15); // enemy at abs 15
-  const rawBot = ludo.botChooseAttack(st, 0, { id: 'a2', kind: 'ranjau', group: 'attack' });
-  assert.ok(rawBot && Number.isInteger(rawBot.abs));
-  // Bot prefers blocks near enemies.
-  assert.ok(rawBot.abs >= 0 && rawBot.abs < 52);
+  const moves = ludo.legalMoves(st, 0, 6, 6);
+  const mv = ludo.botChooseMove(st, 0, moves);
+  assert.equal(mv.kind, 'exit');
+  setTrack(st, 0, 0, 8);
+  setTrack(st, 1, 0, 48);
+  const mv2 = ludo.botChooseMove(st, 0, ludo.legalMoves(st, 0, 1, 1));
+  assert.equal(mv2.token, 0); // makan
 });
 
-test('AntiStep tidak berlaku untuk Seret (hanya untuk injak)', () => {
-  const st = fresh();
-  setTrack(st, 0, 0, 20);
-  setTrack(st, 1, 0, 10);
-  handOf(st, 1, ['antistep']);
-  const r = ludo.resolveDefense(st, { attack: { kind: 'seret', attacker: 0, targetPlayer: 1, targetToken: 0 }, defender: 1 }, 'h1-0');
-  assert.equal(r.ok, false);
+// ---------- active seats: game 2-3 pemain tanpa bot (bug Sensei 6 Nov) ----------
+test('newGame 2 warna: hanya 2 kursi aktif, giliran bolak-balik 0<->1', () => {
+  const st = ludo.newGame(['red', 'blue']);
+  assert.deepEqual(st.players.map((p) => p.active), [true, false, false, true]);
+  assert.deepEqual(st.players.map((p) => p.color), ['red', 'green', 'yellow', 'blue']);
+  // Giliran: 0 -> 1 (blue) -> 0, tidak pernah ke kursi kosong 1/2.
+  st.turn = 0;
+  ludo.endTurn(st);
+  assert.equal(st.turn, 3, 'dari red (0) langsung ke blue (3), skip green+yellow');
+  ludo.endTurn(st);
+  assert.equal(st.turn, 0, 'dari blue (3) kembali ke red (0)');
 });
 
-test('Teleport: butuh pilih destinasi (maks 3 maju/mundur)', () => {
-  const st = fresh();
-  setTrack(st, 1, 0, 10);
-  handOf(st, 1, ['teleport']);
-  const r = ludo.resolveDefense(st, { attack: { kind: 'beku', attacker: 0, targetPlayer: 1, targetToken: 0 }, defender: 1 }, 'h1-0');
-  assert.equal(r.ok, true);
-  assert.equal(r.needsDest, 'teleport');
-  const dests = ludo.validTeleportDests(st, 1, 0);
-  assert.ok(dests.length > 0);
-  assert.ok(dests.every((d) => Math.abs(d.progress - 10) <= 3 && Math.abs(d.progress - 10) >= 1));
-});
-
-test('Escape: mundur maks 3 petak', () => {
-  const st = fresh();
-  setTrack(st, 1, 0, 10);
-  handOf(st, 1, ['escape']);
-  const r = ludo.resolveDefense(st, { attack: { kind: 'sniper', attacker: 0, targetPlayer: 1, targetToken: 0 }, defender: 1 }, 'h1-0');
-  assert.equal(r.ok, true);
-  assert.equal(r.needsDest, 'escape');
-  const dests = ludo.validEscapeDests(st, 1, 0);
-  assert.deepEqual(dests.map((d) => d.progress), [9, 8, 7]);
-});
-
-test('bot defense: bot defender memilih kartu defense sesuai jenis serangan', () => {
-  const st = fresh();
-  handOf(st, 1, ['perisai', 'antistep', 'teleport']);
-  // Sniper: perisai diprioritaskan.
-  assert.equal(ludo.botChooseDefense(st, 1, { attack: { kind: 'sniper' } }), 'h1-0');
-  // Seret tanpa perisai: teleport diprioritaskan (antistep tidak berlaku).
-  handOf(st, 1, ['antistep', 'teleport']);
-  assert.equal(ludo.botChooseDefense(st, 1, { attack: { kind: 'seret' } }), 'h1-1');
-  // Ranjau: antistep TIDAK berlaku, jadi teleport yang dipilih.
-  handOf(st, 1, ['antistep', 'teleport']);
-  assert.equal(ludo.botChooseDefense(st, 1, { attack: { kind: 'ranjau' } }), 'h1-1');
-  // Stomp: perisai > antistep > teleport.
-  handOf(st, 1, ['antistep', 'teleport']);
-  assert.equal(ludo.botChooseDefense(st, 1, { attack: { kind: 'stomp' } }), 'h1-0');
-  // Tanpa kartu defense: null (terima serangan).
-  handOf(st, 1, ['plus1']);
-  assert.equal(ludo.botChooseDefense(st, 1, { attack: { kind: 'sniper' } }), null);
-});
-
-test('pemenang: semua 4 token home', () => {
-  const st = fresh();
-  for (let i = 0; i < 4; i++) setTrack(st, 2, i, 57);
-  assert.equal(ludo.checkWinner(st), 2);
-  assert.equal(st.over, true);
+test('checkWinner: kursi kosong tidak bisa menang', () => {
+  const st = ludo.newGame(['red', 'blue']);
+  // Isi SEMUA bidak kursi kosong (green) ke home — tetap bukan pemenang.
+  st.players[1].tokens.forEach((t) => { t.progress = 56; });
+  assert.equal(ludo.checkWinner(st), null);
+  // Pemenang sah: red 4 bidak home.
+  st.players[0].tokens.forEach((t) => { t.progress = 56; });
+  assert.equal(ludo.checkWinner(st), 0);
 });

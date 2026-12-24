@@ -107,13 +107,23 @@ async function plainTurn(a, b, label) {
   ans.send('truth_next');
 }
 
+
+// Opsi B: pick an empty pool room for the game and join it (no create_room).
+async function joinPoolRoom(client, game) {
+  client.send('list_rooms');
+  const list = await client.next('room_list');
+  const room = list.rooms.find((r) => r.game === game && r.status === 'lobby' && r.players.length === 0);
+  if (!room) throw new Error(`tidak ada pool room ${game} yang kosong`);
+  client.send('join_room', { code: room.code });
+  return client.next('lobby_update');
+}
+
 async function scenarioA() {
   console.log('Skenario A: game normal 2 pemain + Set Aturan + MC');
   const a = new Sim('Andini');
   const b = new Sim('Bagas');
   await a.connect(); await b.connect();
-  a.send('create_room', { game: 'truth' });
-  const lobby = await a.next('lobby_update');
+  const lobby = await joinPoolRoom(a, 'truth');
   const code = lobby.code;
   check('room truth terbuat', !!code);
   check('Set Aturan default di lobby', lobby.truthSettings
@@ -124,14 +134,15 @@ async function scenarioA() {
 
   b.send('truth_set_rules', { totalQuestions: 12 });
   const err = await b.next('error');
-  check('non-host tidak bisa set aturan', /Hanya pembuat room/.test(err.message), err.message);
+  check('non-leader tidak bisa set aturan', /Hanya leader/.test(err.message), err.message);
   a.send('truth_set_rules', { totalQuestions: 8 });
   const lobby2 = await until(
     () => a.lobby && a.lobby.truthSettings.totalQuestions === 8 && a.lobby,
     'lobby_update aturan baru');
-  check('host set batas 8 pertanyaan', lobby2.truthSettings.totalQuestions === 8);
+  check('leader set batas 8 pertanyaan', lobby2.truthSettings.totalQuestions === 8);
 
-  a.send('start_game');
+  a.send('ready', { ready: true });
+  b.send('ready', { ready: true });
   await until(() => a.state && a.state.game === 'truth', 'game_state truth');
   check('totalTurns = 8 dari Set Aturan', snap(a).totalTurns === 8);
   check('mode eksplisit mati', snap(a).explicitMode === false);
@@ -204,8 +215,7 @@ async function scenarioB() {
   const a = new Sim('Citra');
   const b = new Sim('Dimas');
   await a.connect(); await b.connect();
-  a.send('create_room', { game: 'truth' });
-  const lobby = await a.next('lobby_update');
+  const lobby = await joinPoolRoom(a, 'truth');
   b.send('join_room', { code: lobby.code });
   await b.next('lobby_update');
   a.send('truth_set_rules', { explicitMode: true, totalQuestions: 8 });
@@ -214,7 +224,8 @@ async function scenarioB() {
     'lobby_update eksplisit');
   check('toggle eksplisit tersimpan', lobby2.truthSettings.explicitMode === true);
 
-  a.send('start_game');
+  a.send('ready', { ready: true });
+  b.send('ready', { ready: true });
   await until(() => a.state && a.state.game === 'truth', 'game_state truth B');
   check('snapshot explicitMode = true', snap(a).explicitMode === true);
   check('totalTurns = 8', snap(a).totalTurns === 8);
