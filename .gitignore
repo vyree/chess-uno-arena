@@ -1,0 +1,7 @@
+node_modules/
+*.log
+.env
+.firebase/
+ai/state.json
+test/ai-server.log
+test/ai-agent.log

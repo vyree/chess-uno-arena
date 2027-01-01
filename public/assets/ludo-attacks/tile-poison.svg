@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60" width="60" height="60" role="img">
+  <defs>
+    <linearGradient id="tileBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7f1d1d"/><stop offset="1" stop-color="#b91c1c"/>
+    </linearGradient>
+  </defs>
+  <!-- Attack block tile: dark red, clearly distinct from cream star and normal dark cells -->
+  <rect x="1" y="1" width="58" height="58" rx="6" fill="url(#tileBg)" stroke="#ff5a5a" stroke-width="2.5"/>
+  <rect x="5.5" y="5.5" width="49" height="49" rx="4" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1"/>
+<g transform="translate(2.4,4) scale(1.15)">
+    <circle cx="30" cy="26" r="19" fill="#4ade80" opacity="0.18"/>
+    <path d="M24 8 C31.5 8 37 13.5 37 20.5 C37 25 34.8 28.5 31.5 29.8 L31.5 34.5 L16.5 34.5 L16.5 29.8 C13.2 28.5 11 25 11 20.5 C11 13.5 16.5 8 24 8 Z" fill="#ffffff" stroke="#ffffff" stroke-opacity="0.9" stroke-width="1.5" stroke-linejoin="round"/>
+    <ellipse cx="19.5" cy="21" rx="2.6" ry="3" fill="#7f1d1d"/>
+    <ellipse cx="28.5" cy="21" rx="2.6" ry="3" fill="#7f1d1d"/>
+    <path d="M24 25 L22.3 28.5 L25.7 28.5 Z" fill="#7f1d1d"/>
+    <line x1="21" y1="30.5" x2="21" y2="34.5" stroke="#c4b5fd" stroke-width="1"/>
+    <line x1="24" y1="30.5" x2="24" y2="34.5" stroke="#c4b5fd" stroke-width="1"/>
+    <line x1="27" y1="30.5" x2="27" y2="34.5" stroke="#c4b5fd" stroke-width="1"/>
+    <g stroke="#ffffff" stroke-width="2.5" stroke-linecap="round">
+      <line x1="14" y1="39" x2="34" y2="44"/><line x1="34" y1="39" x2="14" y2="44"/>
+    </g>
+    <g fill="#ffffff"><circle cx="14" cy="39" r="2.2"/><circle cx="34" cy="44" r="2.2"/><circle cx="34" cy="39" r="2.2"/><circle cx="14" cy="44" r="2.2"/></g>
+  </g>
+</svg>

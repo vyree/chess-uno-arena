@@ -1,0 +1,14 @@
+{
+ "_howto": "RILIS BARU: edit file ini saja — naikkan version ke 1.<nomor-rilis>.<tanggal>.<bulan> (contoh: rilis v55 tanggal 15 Nov 2026 -> 1.55.15.11), ganti date, dan tulis ulang items dengan garis besar fitur barunya (satu baris per fitur, singkat). Simpan + deploy: pemain yang belum pernah lihat versi itu akan melihat popup ini sekali saat membuka game.",
+ "date": "11 Nov 2026",
+ "items": [
+  "😈 Ludo Jahat: 4 block serangan — Api, Racun, Petir, Es",
+  "🔥 Burning + ❄️ Chill: efek baru serangan Api & Es",
+  "🃏 Booster ×2 jadi 16 kartu di deck Ludo",
+  "🚪 2 tombol baru: Keluar Game + Menyerah (bisa Masuk Lagi)",
+  "👁️ Fix tiba-tiba jadi penonton + tombol Keluar saat nonton",
+  "🎲 Mode Ludo pindah ke atas lobby, biar nggak salah pilih"
+ ],
+ "title": "Yang Baru di MABAR.io",
+ "version": "1.98.11.11"
+}

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img">
+  <defs>
+    <linearGradient id="boltGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ffd54a"/>
+    </linearGradient>
+  </defs>
+  <!-- Lightning strike over a stunned avatar. Flicker is done by JS (opacity), not CSS. -->
+  <polygon points="60,44 66,56 60,56 72,66 60,66 66,78 54,78 48,66 58,66 50,56 56,56 52,44" fill="#ffffff" opacity="0.22"/>
+  <path d="M68 6 L40 66 L56 66 L46 114 L84 48 L64 48 L76 6 Z" fill="url(#boltGrad)" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M56 60 L38 78 L48 76 L40 92" fill="none" stroke="#ffd54a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M70 52 L88 66 L78 68 L90 84" fill="none" stroke="#ffd54a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="30" cy="30" r="2" fill="#ffffff" opacity="0.9"/>
+  <circle cx="94" cy="28" r="2" fill="#ffffff" opacity="0.9"/>
+  <circle cx="96" cy="100" r="1.6" fill="#ffd54a" opacity="0.9"/>
+</svg>

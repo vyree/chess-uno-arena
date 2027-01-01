@@ -1,0 +1,94 @@
+{
+ "cards": [
+  {
+   "desc": "Profile card Ichigo — gradasi pastel + motif, tema Chibi Tidur",
+   "file": "card-chibi-ichigo.png",
+   "id": "chibi-ichigo",
+   "name": "Ichigo Card",
+   "pack": "Chibi Tidur",
+   "price": 2999,
+   "tier": "standard"
+  },
+  {
+   "desc": "Profile card Midori — gradasi pastel + motif, tema Chibi Tidur",
+   "file": "card-chibi-midori.png",
+   "id": "chibi-midori",
+   "name": "Midori Card",
+   "pack": "Chibi Tidur",
+   "price": 2999,
+   "tier": "standard"
+  },
+  {
+   "desc": "Profile card Yume — gradasi pastel + motif, tema Chibi Tidur",
+   "file": "card-chibi-yume.png",
+   "id": "chibi-yume",
+   "name": "Yume Card",
+   "pack": "Chibi Tidur",
+   "price": 2999,
+   "tier": "standard"
+  },
+  {
+   "desc": "Profile card Umi — gradasi pastel + motif, tema Chibi Tidur",
+   "file": "card-chibi-umi.png",
+   "id": "chibi-umi",
+   "name": "Umi Card",
+   "pack": "Chibi Tidur",
+   "price": 2999,
+   "tier": "standard"
+  },
+  {
+   "desc": "Profile card Mikan — gradasi pastel + motif, tema Chibi Tidur",
+   "file": "card-chibi-mikan.png",
+   "id": "chibi-mikan",
+   "name": "Mikan Card",
+   "pack": "Chibi Tidur",
+   "price": 2999,
+   "tier": "standard"
+  },
+  {
+   "desc": "Profile card Yoru — gradasi pastel + motif, tema Chibi Tidur",
+   "file": "card-chibi-yoru.png",
+   "id": "chibi-yoru",
+   "name": "Yoru Card",
+   "pack": "Chibi Tidur",
+   "price": 2999,
+   "tier": "standard"
+  },
+  {
+   "desc": "Profile card Hikari — gradasi pastel + motif, tema Chibi Tidur",
+   "file": "card-chibi-hikari.png",
+   "id": "chibi-hikari",
+   "name": "Hikari Card",
+   "pack": "Chibi Tidur",
+   "price": 2999,
+   "tier": "standard"
+  },
+  {
+   "desc": "Profile card Oto — gradasi pastel + motif, tema Chibi Tidur",
+   "file": "card-chibi-oto.png",
+   "id": "chibi-oto",
+   "name": "Oto Card",
+   "pack": "Chibi Tidur",
+   "price": 2999,
+   "tier": "standard"
+  },
+  {
+   "desc": "Profile card Ringo — gradasi pastel + motif, tema Chibi Tidur",
+   "file": "card-chibi-ringo.png",
+   "id": "chibi-ringo",
+   "name": "Ringo Card",
+   "pack": "Chibi Tidur",
+   "price": 2999,
+   "tier": "standard"
+  },
+  {
+   "desc": "Profile card Gin — gradasi pastel + motif, tema Chibi Tidur",
+   "file": "card-chibi-gin.png",
+   "id": "chibi-gin",
+   "name": "Gin Card",
+   "pack": "Chibi Tidur",
+   "price": 2999,
+   "tier": "standard"
+  }
+ ]
+}
